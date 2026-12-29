@@ -114,7 +114,6 @@ internal fun HomeScreen(
     goalCard: (@Composable (BookLanguage) -> Unit)? = null,
     reviewCard: (@Composable () -> Unit)? = null,
     bookStyleRatings: Map<String, BookStyleRatingInfo> = emptyMap(),
-    styleWeight: Float = 1.0f,
     onEditGoal: (() -> Unit)? = null,
     onOpenAnki: (() -> Unit)? = null,
     onOpenVocab: (() -> Unit)? = null,
@@ -223,7 +222,7 @@ internal fun HomeScreen(
                     val timeLeft = timeLeftFor(current)
                     val covPct = shelfSummaries[current.id]?.coveragePercent
                     val styleInfo = bookStyleRatings[current.id]
-                    val diffBand = effectiveDifficultyBand(covPct, styleInfo?.styleOffset ?: 0.0, styleWeight)
+                    val diffBand = effectiveDifficultyBand(covPct, styleInfo?.styleOffset ?: 0.0)
                     if (wide) {
                         Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
                             ContinueCard(
@@ -635,13 +634,13 @@ internal enum class BookDifficultyBand(val label: String) {
     VeryHard("Very hard"),
 }
 
+/** [styleOffset] already has the style weight in it ([BookStyleRatingInfo]). */
 internal fun effectiveDifficultyBand(
     coveragePercent: Float?,
     styleOffset: Double = 0.0,
-    styleWeight: Float = 1.0f,
 ): BookDifficultyBand? {
     val cov = coveragePercent ?: return null
-    val eff = (cov - styleOffset * styleWeight).coerceIn(0.0, 100.0)
+    val eff = (cov - styleOffset).coerceIn(0.0, 100.0)
     return when {
         eff >= 98.0 -> BookDifficultyBand.Easy
         eff >= 95.0 -> BookDifficultyBand.Moderate
@@ -1147,7 +1146,6 @@ internal fun LibraryScreen(
     readingPathContent: (@Composable () -> Unit)? = null,
     cataloguesContent: (@Composable () -> Unit)? = null,
     bookStyleRatings: Map<String, BookStyleRatingInfo> = emptyMap(),
-    styleWeight: Float = 1.0f,
     batchReanalysing: Boolean = false,
     onReanalyzeBooks: ((List<ImportedBook>) -> Unit)? = null,
     onPrepare: ((List<ImportedBook>) -> Unit)? = null,
@@ -1201,7 +1199,7 @@ internal fun LibraryScreen(
         customFilterValue = ""
     }
 
-    val filter = remember(library, sort, sortAscending, query, language, statusFilter, coverageFilter, difficultyFilter, series, summaries, bookSeconds, customColumns, activeCustomSortCol?.id, activeCustomFilterCol?.id, customFilterValue, bookStyleRatings, styleWeight, places, trackerSettings, measuredCpmByLang) {
+    val filter = remember(library, sort, sortAscending, query, language, statusFilter, coverageFilter, difficultyFilter, series, summaries, bookSeconds, customColumns, activeCustomSortCol?.id, activeCustomFilterCol?.id, customFilterValue, bookStyleRatings, places, trackerSettings, measuredCpmByLang) {
         ShelfFilter(
             library.books, sort, sortAscending, query, language, statusFilter, coverageFilter,
             series, summaries, bookSeconds, customColumns,
@@ -1210,7 +1208,6 @@ internal fun LibraryScreen(
             customFilterValue = customFilterValue,
             difficultyFilter = difficultyFilter,
             bookStyleRatings = bookStyleRatings,
-            styleWeight = styleWeight,
             places = places,
             trackerSettings = trackerSettings,
             measuredCpmByLang = measuredCpmByLang,
@@ -1620,7 +1617,6 @@ internal fun LibraryScreen(
                                             secs = secs,
                                             seriesLabel = series[book.id],
                                             styleInfo = bookStyleRatings[book.id],
-                                            styleWeight = styleWeight,
                                             place = places[book.id],
                                             trackerSettings = trackerSettings,
                                             measuredCpmByLang = measuredCpmByLang,
@@ -1737,7 +1733,7 @@ internal fun LibraryScreen(
                                     )
                                     if (summary != null) {
                                         val sInfo = bookStyleRatings[book.id]
-                                        val band = effectiveDifficultyBand(summary.coveragePercent, sInfo?.styleOffset ?: 0.0, styleWeight)
+                                        val band = effectiveDifficultyBand(summary.coveragePercent, sInfo?.styleOffset ?: 0.0)
                                         if (band != null && sInfo != null) {
                                             StatusBadge("${band.label} · ${summary.coveragePercent.roundToInt()}%", accent = difficultyBandColor(band))
                                         } else {
@@ -1872,7 +1868,6 @@ internal fun LibraryScreen(
                                             secs = secs,
                                             seriesLabel = series[book.id],
                                             styleInfo = bookStyleRatings[book.id],
-                                            styleWeight = styleWeight,
                                             place = places[book.id],
                                             trackerSettings = trackerSettings,
                                             measuredCpmByLang = measuredCpmByLang,
@@ -2245,7 +2240,6 @@ private fun formatShelfColumnValue(
     secs: Int,
     seriesLabel: String?,
     styleInfo: BookStyleRatingInfo?,
-    styleWeight: Float,
     place: ImportedPlace?,
     trackerSettings: ReadingTrackerSettings,
     measuredCpmByLang: Map<String, Int?>,
@@ -2268,7 +2262,7 @@ private fun formatShelfColumnValue(
         }
         ShelfColumn.Progress -> if (imp?.read == true) "100%" else "${book.progress}%"
         ShelfColumn.Coverage -> summary?.let { "${it.coveragePercent.roundToInt()}% known" }
-        ShelfColumn.Difficulty -> effectiveDifficultyBand(summary?.coveragePercent, styleInfo?.styleOffset ?: 0.0, styleWeight)?.label
+        ShelfColumn.Difficulty -> effectiveDifficultyBand(summary?.coveragePercent, styleInfo?.styleOffset ?: 0.0)?.label
         ShelfColumn.WritingStyle -> styleInfo?.let { "%.1f/9".format(it.score) }
         ShelfColumn.Characters -> summary?.let { "${formatCompactCount(it.totalCharacters.toLong())} ${book.language.countUnitShort}" }
         ShelfColumn.Words -> summary?.let { "${formatCompactCount(it.totalWords.toLong())} words" }
@@ -2318,7 +2312,6 @@ internal data class ShelfFilter(
     val customFilterValue: String = "",
     val difficultyFilter: BookDifficultyBand? = null,
     val bookStyleRatings: Map<String, BookStyleRatingInfo> = emptyMap(),
-    val styleWeight: Float = 1.0f,
     val places: Map<String, ImportedPlace> = emptyMap(),
     val trackerSettings: ReadingTrackerSettings = ReadingTrackerSettings(),
     val measuredCpmByLang: Map<String, Int?> = emptyMap(),
@@ -2359,7 +2352,6 @@ internal data class ShelfFilter(
             val diffOk = difficultyFilter == null || effectiveDifficultyBand(
                 cov,
                 bookStyleRatings[book.id]?.styleOffset ?: 0.0,
-                styleWeight,
             ) == difficultyFilter
             val filterCol = customFilterColumnId?.let { id -> customColumns.columns.firstOrNull { it.id == id } }
             val customOk = filterCol == null || customColumns.matchesTypedFilter(book.id, filterCol, customFilterValue)
@@ -2392,7 +2384,7 @@ internal data class ShelfFilter(
             ShelfSort.Difficulty -> sortByKey {
                 val cov = summaries[it.id]?.coveragePercent?.toDouble() ?: it.coverageValue().toDouble()
                 val off = bookStyleRatings[it.id]?.styleOffset ?: 0.0
-                (cov - off * styleWeight)
+                (cov - off)
             }
             ShelfSort.WritingStyle -> sortByKey { bookStyleRatings[it.id]?.score ?: -1.0 }
             ShelfSort.Progress -> sortByKey { if (it.imported?.read == true) 100 else it.progress }

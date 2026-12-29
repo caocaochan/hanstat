@@ -458,7 +458,6 @@ internal fun CollectionPreview(
     }
     val booksById = remember(books) { books.associateBy { it.id } }
     val collectionStyleRatings = remember(offlineLibrary.statsVersion) { offlineLibrary.loadBookStyleRatingInfos() }
-    val collectionStyleW = remember(offlineLibrary.statsVersion) { offlineLibrary.styleWeight() }
 
     PagedLazyColumn(
         contentPadding = PaddingValues(22.dp),
@@ -515,12 +514,11 @@ internal fun CollectionPreview(
                             )
                         }
                         val styleRatings = remember(offlineLibrary.statsVersion) { offlineLibrary.loadBookStyleRatingInfos() }
-                        val styleW = remember(offlineLibrary.statsVersion) { offlineLibrary.styleWeight() }
-                        val diffCounts = remember(importedInLang, offlineLibrary.shelfSummaries, styleRatings, styleW) {
+                        val diffCounts = remember(importedInLang, offlineLibrary.shelfSummaries, styleRatings) {
                             val counts = IntArray(BookDifficultyBand.entries.size)
                             importedInLang.forEach { b ->
                                 val cov = offlineLibrary.shelfSummaries[b.id]?.coveragePercent
-                                val band = effectiveDifficultyBand(cov, styleRatings[b.id]?.styleOffset ?: 0.0, styleW)
+                                val band = effectiveDifficultyBand(cov, styleRatings[b.id]?.styleOffset ?: 0.0)
                                 if (band != null) counts[band.ordinal]++
                             }
                             counts
@@ -633,7 +631,7 @@ internal fun CollectionPreview(
             }
             val longest = lengths.first().second.totalCharacters.toFloat()
             items(lengths.take(if (showAllLengths) lengths.size else 20), key = { "len/${it.first.id}" }) { (b, s) ->
-                val band = effectiveDifficultyBand(s.coveragePercent, collectionStyleRatings[b.id]?.styleOffset ?: 0.0, collectionStyleW)
+                val band = effectiveDifficultyBand(s.coveragePercent, collectionStyleRatings[b.id]?.styleOffset ?: 0.0)
                 val colour = if (band != null) difficultyBandColor(band) else p.muted
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(b.title, Modifier.width(110.dp), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
@@ -1190,11 +1188,9 @@ internal fun ReadingPathPreview(
                     )
                     val moreOpen = moreBook == book.id
                     val styleRatings = remember(offlineLibrary.statsVersion) { offlineLibrary.loadBookStyleRatingInfos() }
-                    val styleW = remember(offlineLibrary.statsVersion) { offlineLibrary.styleWeight() }
                     val stepBand = effectiveDifficultyBand(
                         step.afterCoveragePercent,
                         styleRatings[book.id]?.styleOffset ?: 0.0,
-                        styleW,
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

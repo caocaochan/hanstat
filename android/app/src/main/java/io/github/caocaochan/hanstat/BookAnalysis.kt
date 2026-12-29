@@ -548,7 +548,7 @@ private fun RealBookAnalysisScreen(
                         offlineLibrary.loadBookStyleRatingInfos()[imported.id]
                     }
                     val styleW = remember(offlineLibrary.statsVersion) { offlineLibrary.styleWeight() }
-                    val effBand = effectiveDifficultyBand(covPct, styleInfo?.styleOffset ?: 0.0, styleW)
+                    val effBand = effectiveDifficultyBand(covPct, styleInfo?.styleOffset ?: 0.0)
                     val (bandLabel, bandIdx) = if (effBand != null) {
                         effBand.label to effBand.ordinal
                     } else {
@@ -593,7 +593,7 @@ private fun RealBookAnalysisScreen(
                         if (styleInfo != null) {
                             val sign = if (styleInfo.styleOffset >= 0.0) "+" else ""
                             Text(
-                                "AI Writing Style: ${"%.2f".format(styleInfo.score)} / 9 · style offset ${sign}${"%.1f".format(styleInfo.styleOffset)} pts (weight ${"%.1f".format(styleW)}×)",
+                                "AI Writing Style: ${"%.2f".format(styleInfo.score)} / 9 · style offset ${sign}${"%.1f".format(styleInfo.styleOffset)} pts${styleW?.let { " (weight ${"%.1f".format(it)}×)" }.orEmpty()}",
                                 color = p.muted,
                                 style = MaterialTheme.typography.bodySmall,
                             )

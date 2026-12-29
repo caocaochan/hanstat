@@ -7545,11 +7545,11 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         if (t.manualSpanishWpm > 0) speeds.put("es", t.manualSpanishWpm)
         if (t.manualIndonesianWpm > 0) speeds.put("id", t.manualIndonesianWpm)
         val shelfPrefs = libraryMetaStore.loadPreferences()
-        val styleWeightH = appContext.getSharedPreferences("reading_stats", Context.MODE_PRIVATE)
-            .getInt("style_weight_hundredths", 100)
+        val styleWeight = styleWeight()
         return JSONObject()
             .put("speeds", speeds)
-            .put("style_weight_hundredths", styleWeightH)
+            // Only a weight the computer sent: a made-up one would replace the computer's own.
+            .apply { if (styleWeight != null) put("style_weight_hundredths", (styleWeight * 100).roundToInt()) }
             .put("match_script_variants", vocabulary.matchScriptVariants)
             .put("match_word_forms", vocabulary.matchWordForms)
             .put("read_mark_percent", shelfPrefs.readPercent)
@@ -7599,7 +7599,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         if (incoming.has("style_weight_hundredths")) {
             val sw = incoming.optInt("style_weight_hundredths", 100).coerceIn(0, 300)
             val sp = appContext.getSharedPreferences("reading_stats", Context.MODE_PRIVATE)
-            if (sp.getInt("style_weight_hundredths", 100) != sw) {
+            if (sp.getInt("style_weight_hundredths", -1) != sw) {
                 sp.edit().putInt("style_weight_hundredths", sw).apply()
                 changed = true
             }
@@ -7792,45 +7792,19 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val f = bookStyleRatingsFile()
         if (!f.isFile) return emptyMap()
         return runCatching {
-            val root = JSONObject(f.readText(Charsets.UTF_8))
-            val out = LinkedHashMap<String, BookStyleRatingInfo>()
-            root.optJSONObject("books")?.let { booksObj ->
-                booksObj.keys().forEach { bid ->
-                    val o = booksObj.optJSONObject(bid) ?: return@forEach
-                    val scoreH = o.optInt("score_hundredths", 0)
-                    if (scoreH > 0) {
-                        val offsetH = o.optInt("style_offset_hundredths", 0)
-                        out[bid] = BookStyleRatingInfo(
-                            score = scoreH / 100.0,
-                            styleOffset = offsetH / 100.0,
-                        )
-                    }
-                }
-            }
-            if (out.isEmpty()) {
-                root.optJSONObject("ratings")?.let { ratings ->
-                    ratings.keys().forEach { bid ->
-                        val o = ratings.optJSONObject(bid) ?: return@forEach
-                        val score = o.optDouble("score", Double.NaN)
-                        if (!score.isNaN()) {
-                            val offset = o.optDouble("style_offset", 0.0).takeIf { !it.isNaN() } ?: 0.0
-                            out[bid] = BookStyleRatingInfo(score = score, styleOffset = offset)
-                        }
-                    }
-                }
-            }
-            out
+            readBookStyleRatings(JSONObject(f.readText(Charsets.UTF_8)), styleWeight())
         }.getOrDefault(emptyMap())
     }
 
     internal fun loadBookStyleRatings(): Map<String, Double> =
         loadBookStyleRatingInfos().mapValues { it.value.score }
 
-    internal fun styleWeight(): Float {
-        val h = appContext.getSharedPreferences("reading_stats", Context.MODE_PRIVATE)
-            .getInt("style_weight_hundredths", 100)
-        return (h.coerceIn(0, 300) / 100f)
-    }
+    /** The computer's style weight, or null when none has been synced yet. */
+    internal fun styleWeight(): Float? =
+        appContext.getSharedPreferences("reading_stats", Context.MODE_PRIVATE)
+            .getInt("style_weight_hundredths", -1)
+            .takeIf { it >= 0 }
+            ?.let { it.coerceAtMost(300) / 100f }
 
     private fun exportBookStyleRatingsSyncJson(): JSONObject? {
         val f = bookStyleRatingsFile()
@@ -8109,6 +8083,21 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             places = places + (bookId to pending)
         }
         unhideFromRecent(bookId)
+    }
+
+    fun flushAllLivePlaces() {
+        val pendingIds = livePlaces.keys.toList()
+        if (pendingIds.isEmpty()) return
+        pendingSavePlaceJob?.cancel()
+        pendingSavePlaceJob = null
+        for (bookId in pendingIds) {
+            val (book, pending) = livePlaces.remove(bookId) ?: continue
+            storage.savePlace(book, pending, commit = true)
+            if (places[bookId] != pending) {
+                places = places + (bookId to pending)
+            }
+            unhideFromRecent(bookId)
+        }
     }
 
     fun savePosition(
@@ -8522,10 +8511,40 @@ private fun hexIsDark(hex: String): Boolean {
     return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0 < 0.4
 }
 
+/** A book's writing-style rating. [styleOffset] is in points of coverage, the weight included. */
 internal data class BookStyleRatingInfo(
     val score: Double,
     val styleOffset: Double,
 )
+
+/**
+ * The synced ratings by book. The offset is worked out from [weight], as a rating keeps the offset
+ * of the day it was sent; without a weight that sent offset, which has the computer's in it, counts.
+ */
+internal fun readBookStyleRatings(root: JSONObject, weight: Float?): Map<String, BookStyleRatingInfo> {
+    val out = LinkedHashMap<String, BookStyleRatingInfo>()
+    fun add(id: String, score: Double, sent: Double) {
+        val offset = if (weight != null) {
+            io.github.caocaochan.hanstat.readerbridge.styleOffset(score.toFloat(), weight)
+        } else sent
+        out[id] = BookStyleRatingInfo(score, offset)
+    }
+    root.optJSONObject("books")?.let { books ->
+        books.keys().forEach { id ->
+            val o = books.optJSONObject(id) ?: return@forEach
+            val score = o.optInt("score_hundredths", 0)
+            if (score > 0) add(id, score / 100.0, o.optInt("style_offset_hundredths", 0) / 100.0)
+        }
+    }
+    if (out.isEmpty()) root.optJSONObject("ratings")?.let { ratings ->
+        ratings.keys().forEach { id ->
+            val o = ratings.optJSONObject(id) ?: return@forEach
+            val score = o.optDouble("score", Double.NaN)
+            if (!score.isNaN()) add(id, score, o.optDouble("style_offset", 0.0).takeIf { !it.isNaN() } ?: 0.0)
+        }
+    }
+    return out
+}
 
 /** What an error says, without the field name the Rust bridge puts before it. */
 internal val Throwable.told: String?

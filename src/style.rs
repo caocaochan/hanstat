@@ -69,9 +69,7 @@ pub const POSITIONS: [f64; 4] = [0.30, 0.45, 0.60, 0.75];
 pub const SAMPLE_HAN: usize = 3000;
 /// A book with fewer Chinese characters in its body is not rated.
 pub const MIN_HAN: usize = 2000;
-/// The rating that counts as typical: the median of the 20 novels measured.
-/// The reading path asks more of a book above it and less below.
-pub const TYPICAL: f32 = 5.95;
+pub use hanstat_reading_core::vocab::{TYPICAL_STYLE as TYPICAL, style_offset as target_offset};
 
 /// What a rating was made with; one made otherwise is out of date.
 pub fn method() -> &'static str {
@@ -1152,14 +1150,6 @@ fn run(
 /// for, by default. Not measured: a judgment that a book rated a point above
 /// typical (plain → literary) reads about like one with 2% fewer words known.
 pub const DEFAULT_WEIGHT: f32 = 2.0;
-
-/// How much harder a book's writing makes it, in percentage points of running
-/// words known: `weight` for each point its rating is above [`TYPICAL`]
-/// (negative below). Its difficulty counts it as that much less known, and
-/// the reading path raises its target by as much.
-pub fn target_offset(score: f32, weight: f32) -> f64 {
-    ((score - TYPICAL) * weight) as f64
-}
 
 #[cfg(test)]
 mod tests {

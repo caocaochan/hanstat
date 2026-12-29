@@ -615,13 +615,12 @@ internal class LibraryProgressHost(private val model: OfflineLibraryModel, priva
         val cpm = (model.trackerSettings.manualCpm(language).takeIf { it > 0 } ?: model.measuredCpm(language)
             ?: model.trackerSettings.fallbackSpeed(language)).coerceAtLeast(30)
         val styles = model.loadBookStyleRatingInfos()
-        val weight = model.styleWeight()
         return JSONArray(of(language).map { b ->
             val s = model.shelfSummaries[b.id]
             val units = s?.totalCharacters?.toLong() ?: 0L
             json("id" to b.id, "title" to b.title, "units" to units, "ms" to units * 60_000L / cpm,
                 "state" to if (b.read) "finished" else if ((model.places[b.id]?.progress ?: 0) > 0) "reading" else "new",
-                "band" to effectiveDifficultyBand(s?.coveragePercent, styles[b.id]?.styleOffset ?: 0.0, weight)?.ordinal)
+                "band" to effectiveDifficultyBand(s?.coveragePercent, styles[b.id]?.styleOffset ?: 0.0)?.ordinal)
         })
     }
 

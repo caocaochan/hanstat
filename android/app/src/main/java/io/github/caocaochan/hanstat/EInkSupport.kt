@@ -418,6 +418,8 @@ internal data class EInkSettings(
     val menuKeysEnabled: Boolean = true,
     /** Always open books in full-screen mode (off by default). */
     val openReaderFullscreen: Boolean = false,
+    /** Open the last read book straight in the reader when the app starts (e-reader edition, off by default). */
+    val openLastBookOnStart: Boolean = false,
     /** Persistent full-screen top status bar. */
     val fullscreenTopBar: Boolean = false,
     /** Persistent full-screen bottom status bar. */
@@ -557,6 +559,7 @@ internal class EInkSettingsStore(context: Context) {
             swapHardwareKeys = prefs.getBoolean("swap_hardware_keys", false),
             menuKeysEnabled = prefs.getBoolean("menu_keys_enabled", true),
             openReaderFullscreen = prefs.getBoolean("open_reader_fullscreen", false),
+            openLastBookOnStart = prefs.getBoolean("open_last_book_on_start", false),
             fullscreenTopBar = topBar,
             fullscreenBottomBar = bottomBar,
             fullscreenItemSlots = itemSlots,
@@ -593,6 +596,7 @@ internal class EInkSettingsStore(context: Context) {
             putBoolean("swap_hardware_keys", settings.swapHardwareKeys)
             putBoolean("menu_keys_enabled", settings.menuKeysEnabled)
             putBoolean("open_reader_fullscreen", settings.openReaderFullscreen)
+            putBoolean("open_last_book_on_start", settings.openLastBookOnStart)
             putBoolean("fullscreen_top_bar", settings.fullscreenTopBar)
             putBoolean("fullscreen_bottom_bar", settings.fullscreenBottomBar)
             putString("fullscreen_item_slots", encodedSlots)

@@ -526,6 +526,13 @@ pub fn difficulty_band_for_coverage(coverage_percent: f32) -> DifficultyBandInfo
     }
 }
 
+/// Percentage points a book's writing-style rating takes off its coverage,
+/// the weight included ([`vocab::style_offset`]).
+#[uniffi::export]
+pub fn style_offset(score: f32, weight: f32) -> f64 {
+    vocab::style_offset(score, weight)
+}
+
 #[uniffi::export]
 pub fn difficulty_explanation_for_index(band_index: u8) -> String {
     vocab::Difficulty::from_index(band_index)

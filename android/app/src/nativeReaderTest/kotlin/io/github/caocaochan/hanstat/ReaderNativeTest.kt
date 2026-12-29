@@ -3600,6 +3600,13 @@ class ReaderNativeTest {
             assertEquals("Hard", difficultyBandForCoverage(85.0f).first)
             assertEquals("Very hard", difficultyBandForCoverage(72.0f).first)
 
+            // The computer's offsets have the style weight in them: it counts once, and a changed weight counts at once.
+            val rated = JSONObject("{\"books\":{\"b\":{\"score_hundredths\":795,\"style_offset_hundredths\":400}}}")
+            assertEquals(4.0, readBookStyleRatings(rated, null).getValue("b").styleOffset, 1e-4)
+            assertEquals(4.0, readBookStyleRatings(rated, 2f).getValue("b").styleOffset, 1e-4)
+            assertEquals(1.0, readBookStyleRatings(rated, 0.5f).getValue("b").styleOffset, 1e-4)
+            assertEquals(BookDifficultyBand.Challenging, effectiveDifficultyBand(96f, 4.0))
+
             val parsedNames = parseBatchNamesInput("林黛玉，贾宝玉\n薛宝钗、王熙凤,林黛玉")
             assertEquals(listOf("林黛玉", "贾宝玉", "薛宝钗", "王熙凤"), parsedNames)
             state = vocabStore.addNames(parsedNames, "zh")
@@ -4468,6 +4475,7 @@ class ReaderNativeTest {
             assertEquals(BuildConfig.EREADER_BUILD, defaults.tapZonesEnabled)
             assertEquals(true, defaults.swipeToTurn)
             assertEquals(false, defaults.openReaderFullscreen)
+            assertEquals(false, defaults.openLastBookOnStart)
             assertEquals(BuildConfig.EREADER_BUILD, defaults.fullscreenStatusBar)
             assertEquals(0, defaults.boldEnhancement)
             assertEquals(BuildConfig.EREADER_BUILD, defaults.hardwareKeysEnabled)
@@ -4493,6 +4501,7 @@ class ReaderNativeTest {
                 hardwareKeysEnabled = true,
                 swapHardwareKeys = true,
                 openReaderFullscreen = true,
+                openLastBookOnStart = true,
                 fullscreenTopBar = true,
                 fullscreenBottomBar = true,
                 fullscreenItemSlots = linkedMapOf(

@@ -287,4 +287,37 @@ class EInkPagesTest {
         assertEquals(1f, sliderStep(0f..30f, 0), 0f)
         assertEquals(1f, sliderStep(16f..35f, 18), 0f)
     }
+
+    @Test
+    fun lastReadBookToResumePicksMostRecentVisiblePlace() {
+        val books = PreviewLibrary.books.take(3)
+        require(books.size == 3)
+        val first = books[0]
+        val second = books[1]
+        val third = books[2]
+        fun place(openedAt: Long) = ImportedPlace(
+            io.github.caocaochan.hanstat.readerbridge.SourcePosition(1u, 42u),
+            progress = 25,
+            openedAt = openedAt,
+            revision = "rev-$openedAt",
+            base = null,
+        )
+
+        // Never opened any book -> nothing to auto-open.
+        assertNull(lastReadBookToResume(books, emptyMap()))
+        assertNull(lastReadBookToResume(books, mapOf(first.id to place(0L))))
+
+        // Picks the most recently opened book present in the library, ignoring deleted/missing IDs.
+        val places = mapOf(
+            "deleted-book" to place(9_000L),
+            first.id to place(1_000L),
+            second.id to place(3_000L),
+            third.id to place(2_000L),
+        )
+        assertEquals(second.id, lastReadBookToResume(books, places)?.id)
+
+        // Respects hidden recent IDs and falls back to the next most recent book.
+        assertEquals(third.id, lastReadBookToResume(books, places, hiddenRecentIds = setOf(second.id))?.id)
+        assertNull(lastReadBookToResume(books, places, hiddenRecentIds = setOf(first.id, second.id, third.id)))
+    }
 }

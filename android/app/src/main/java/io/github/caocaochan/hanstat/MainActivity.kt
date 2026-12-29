@@ -130,6 +130,7 @@ internal class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        offlineLibrary.flushAllLivePlaces()
         offlineLibrary.lan.onAppBackground()
         offlineLibrary.dropbox.onAppBackground()
         if (!isChangingConfigurations) {
@@ -458,8 +459,19 @@ private fun YeduApp(
         )
     }
     // Whoever used 夜读 before it had flashcards is asked once: after what is new, and not over a book.
+    var autoOpenChecked by rememberSaveable { mutableStateOf(false) }
+    val canAutoOpenLastBook = BuildConfig.EREADER_BUILD &&
+        offlineLibrary.einkSettings.openLastBookOnStart &&
+        !autoOpenChecked &&
+        !showFirstRunWizard &&
+        activeWizardMode == null &&
+        detail == null &&
+        offlineLibrary.incoming == null &&
+        !offlineLibrary.review.wanted &&
+        offlineLibrary.dropbox.openScreenTick == 0 &&
+        offlineLibrary.lastingTales.openSettingsTick == 0
     val unasked = offlineLibrary.review
-    val quiet = newsRead && whatsNewReleases.isEmpty() && startupUpdate == null && !showFirstRunWizard && activeWizardMode == null && !unasked.asked
+    val quiet = newsRead && whatsNewReleases.isEmpty() && startupUpdate == null && !showFirstRunWizard && activeWizardMode == null && !unasked.asked && !canAutoOpenLastBook
     var offering by rememberSaveable { mutableStateOf<Boolean?>(null) }
     LaunchedEffect(quiet) { if (quiet && offering == null) offering = detail == null }
     if (quiet && offering == true) {
@@ -609,6 +621,17 @@ private fun YeduApp(
         readerVisitNonce++
         fullscreen = offlineLibrary.einkSettings.openReaderFullscreen
         detail = DetailScreen.Reader
+    }
+    LaunchedEffect(offlineLibrary.ready) {
+        if (!offlineLibrary.ready || autoOpenChecked) return@LaunchedEffect
+        autoOpenChecked = true
+        if (canAutoOpenLastBook) {
+            lastReadBookToResume(
+                books = importedBooks,
+                places = offlineLibrary.places,
+                hiddenRecentIds = offlineLibrary.hiddenRecentIds,
+            )?.let(openReader)
+        }
     }
     var passagePlace by remember { mutableStateOf<Pair<String, ImportedPlace>?>(null) }
     var savedToShow by remember { mutableStateOf<Pair<String, ReaderSavedItem>?>(null) }
@@ -1291,6 +1314,8 @@ private fun YeduApp(
         Box(Modifier.fillMaxSize().background(p.base).windowInsetsPadding(WindowInsets.safeDrawing), contentAlignment = Alignment.Center) {
             Text("Loading library…")
         }
+    } else if (canAutoOpenLastBook) {
+        Box(Modifier.fillMaxSize().background(p.base).windowInsetsPadding(WindowInsets.safeDrawing))
     } else {
         val windowSize = LocalWindowSizeClass.current
         val useRail = windowSize.useRail
@@ -1541,7 +1566,6 @@ private fun YeduApp(
                         )
                     },
                     bookStyleRatings = remember(offlineLibrary.statsVersion) { offlineLibrary.loadBookStyleRatingInfos() },
-                    styleWeight = remember(offlineLibrary.statsVersion) { offlineLibrary.styleWeight() },
                     batchReanalysing = offlineLibrary.batchReanalysing,
                     onReanalyzeBooks = offlineLibrary::reanalyzeBooks,
                     onPrepare = { picked ->
@@ -2145,7 +2169,6 @@ private fun YeduApp(
                                             offlineLibrary.vocabularyHistory = lang to progressDay(day.toLong())
                                         },
                                         bookStyleRatings = homeStyleRatings,
-                                        styleWeight = remember(offlineLibrary.statsVersion) { offlineLibrary.styleWeight() },
                                         onEditGoal = {
                                             settingsGroup = SettingsGroup.Goals
                                             detail = DetailScreen.SettingsDetail
@@ -2363,6 +2386,20 @@ private fun YeduApp(
             } else null,
         )
     }
+}
+
+internal fun lastReadBookToResume(
+    books: List<LibraryBook>,
+    places: Map<String, ImportedPlace>,
+    hiddenRecentIds: Set<String> = emptySet(),
+): LibraryBook? {
+    val byId = books.associateBy { it.id }
+    return places.entries
+        .asSequence()
+        .filter { (id, place) -> id !in hiddenRecentIds && place.openedAt > 0L }
+        .sortedByDescending { it.value.openedAt }
+        .mapNotNull { byId[it.key] }
+        .firstOrNull()
 }
 
 @Composable

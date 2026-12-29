@@ -53,6 +53,7 @@ internal fun EInkSettingsTabs(
             { EInkToggleRow("Greyscale pictures", "Covers and pictures without colour, with more contrast", settings.grayscaleImages) { v -> onUpdate { it.copy(grayscaleImages = v) } } },
             { EInkToggleRow("Keep screen on while reading", null, settings.keepScreenOn) { v -> onUpdate { it.copy(keepScreenOn = v) } } },
             { EInkToggleRow("Pages instead of scrolling", "Turn settings, lists and lookup page by page", settings.paginatedLists) { v -> onUpdate { it.copy(paginatedLists = v) } } },
+            { EInkToggleRow("Open last book on start", "Go straight to the book and page where you left off", settings.openLastBookOnStart) { v -> onUpdate { it.copy(openLastBookOnStart = v) } } },
         )
     }
     PageSection("Page turns", 0.dp) {

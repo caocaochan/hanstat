@@ -658,6 +658,19 @@ impl Difficulty {
     }
 }
 
+/// The writing-style rating (1–9) that counts as typical: the median of the 20
+/// novels measured. The reading path asks more of a book above it and less below.
+pub const TYPICAL_STYLE: f32 = 5.95;
+
+/// How much harder a book's writing makes it, in percentage points of running
+/// words known: `weight` for each point its rating is above [`TYPICAL_STYLE`]
+/// (negative below). Its difficulty counts it as that much less known, and
+/// the reading path raises its target by as much. The weight is in the result:
+/// never multiply by it again.
+pub fn style_offset(score: f32, weight: f32) -> f64 {
+    f64::from((score - TYPICAL_STYLE) * weight)
+}
+
 /// Compute projected running-word coverage (%) after excluding proper-name occurrences.
 pub fn projected_coverage_excluding_names(
     total_words: u64,
@@ -872,6 +885,10 @@ mod tests {
         assert_eq!(Difficulty::from_percent(92.0), Difficulty::Challenging);
         assert_eq!(Difficulty::from_percent(85.0), Difficulty::Hard);
         assert_eq!(Difficulty::from_percent(72.0), Difficulty::VeryHard);
+        // The weight counts once: two points above typical at 2x is 4% less known.
+        assert!((style_offset(7.95, 2.0) - 4.0).abs() < 1e-4);
+        assert!((style_offset(4.95, 1.5) + 1.5).abs() < 1e-4);
+        assert_eq!(style_offset(9.0, 0.0), 0.0);
         assert!((projected_coverage_excluding_names(100, 90, 10) - 100.0).abs() < 1e-6);
         let csv = format_word_list_csv(&["渡口".into(), "a,b".into()]);
         assert!(csv.starts_with('\u{FEFF}'));

@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- **E-reader: open the last book on start.** A new toggle in E-Ink settings (off by default) goes straight to the reader at the book and page where you left off when the app starts.
+
+### Fixed
+
+- **Android: writing-style ratings from the computer counted too much or too little in a book's difficulty.** The weight was applied twice. Difficulty now matches the computer, also after the weight is changed there, and a phone no longer sends the computer a weight of its own.
+
 ## [2026.12.29.02] - 2026-12-29
 
 ### Added
