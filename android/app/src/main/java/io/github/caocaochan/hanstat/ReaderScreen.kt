@@ -1217,16 +1217,16 @@ internal fun ReaderScreen(
     val einkSettings = LocalEInkSettings.current
     val hostView = LocalView.current
     val einkRefresh = remember { EInkRefreshState() }
-    // Observe lookupState.visible via snapshotFlow instead of reading it in ReaderScreen composition,
-    // so tapping/dismissing a word never recomposes the 4,290-line ReaderScreen body.
-    val nonLookupOverlayOpen by rememberUpdatedState(panel != null || guideOpen || mascotCheerVisible || selectedText.isNotEmpty())
+    // The dictionary popup is not one of these: it stays in the reading refresh mode. Going from Regal to a fast (DU)
+    // mode makes Boox flash the whole screen black, and the popup turns pages, so it needs no fast mode.
+    val menuOpen by rememberUpdatedState(panel != null || guideOpen || mascotCheerVisible || selectedText.isNotEmpty())
     val einkSettingsState by rememberUpdatedState(einkSettings)
     LaunchedEffect(hostView) {
         if (!EInkEpdBridge.isOnyxAvailable) return@LaunchedEffect
         var prevOverlay = false
         androidx.compose.runtime.snapshotFlow {
             val es = einkSettingsState
-            val overlay = nonLookupOverlayOpen || lookupState.visible
+            val overlay = menuOpen
             val mode = when {
                 !es.useOnyxEpd -> BooxRefreshMode.SystemDefault
                 overlay && es.booxUiRefreshMode != BooxRefreshMode.SystemDefault -> es.booxUiRefreshMode
@@ -1254,7 +1254,7 @@ internal fun ReaderScreen(
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
                     if (es.useOnyxEpd) {
-                        val overlay = nonLookupOverlayOpen || lookupState.visible
+                        val overlay = menuOpen
                         val mode = if (overlay && es.booxUiRefreshMode != BooxRefreshMode.SystemDefault) es.booxUiRefreshMode else es.booxRefreshMode
                         EInkEpdBridge.applyRefreshMode(targetView, mode)
                     }

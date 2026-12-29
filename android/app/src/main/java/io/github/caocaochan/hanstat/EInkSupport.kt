@@ -434,7 +434,7 @@ internal data class EInkSettings(
     val refreshAfterIllustration: Boolean = BuildConfig.EREADER_BUILD,
     val useOnyxEpd: Boolean = BuildConfig.EREADER_BUILD,
     val booxRefreshMode: BooxRefreshMode = if (BuildConfig.EREADER_BUILD) BooxRefreshMode.Regal else BooxRefreshMode.SystemDefault,
-    /** Fast refresh mode used automatically for menus, sheets, popup dictionary, and non-reader screens. */
+    /** Fast refresh mode used automatically for menus, sheets, and non-reader screens. The dictionary popup over a book keeps [booxRefreshMode]. */
     val booxUiRefreshMode: BooxRefreshMode = if (BuildConfig.EREADER_BUILD) BooxRefreshMode.Balanced else BooxRefreshMode.SystemDefault,
     val booxDeepGc: Boolean = false,
     val booxDither: Boolean = false,
@@ -1176,13 +1176,13 @@ internal fun BooxHardwareControls(
             BooxRefreshMode.SystemDefault to if (BuildConfig.EREADER_BUILD) "Same" else "Same as reading",
         )
         BooxModes(
-            if (BuildConfig.EREADER_BUILD) "In menus and lookup" else "Menus & popup dictionary refresh mode", uiModes, settings.booxUiRefreshMode,
+            if (BuildConfig.EREADER_BUILD) "In menus" else "Menu refresh mode", uiModes, settings.booxUiRefreshMode,
         ) { mode -> onUpdate { it.copy(booxUiRefreshMode = mode) } }
         Text(
             if (settings.booxUiRefreshMode == BooxRefreshMode.SystemDefault) {
-                "Keeps your reading refresh mode across menus and popups"
+                "Keeps your reading refresh mode in menus too"
             } else {
-                "Automatically uses ${settings.booxUiRefreshMode.title} in Library, Settings, sheets, and the popup dictionary, then restores ${settings.booxRefreshMode.title} for reading"
+                "Automatically uses ${settings.booxUiRefreshMode.title} in Library, Settings, and sheets, and ${settings.booxRefreshMode.title} for reading and the popup dictionary"
             },
             color = p.muted,
             style = MaterialTheme.typography.bodySmall,

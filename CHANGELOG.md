@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- **Boox: the screen flashed black when you tapped a word.** Opening the dictionary switched the Boox to its fast refresh mode, which clears the whole screen. The dictionary now keeps the refresh mode you read with. The setting *In menus and lookup* is now *In menus*.
+
 ## [2026.12.29.00] - 2026-12-29
 
 ### Changed
