@@ -11,6 +11,17 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalView
 
+/** The steps of a start, for android/benchmarks/measure-startup.ps1. Does nothing in a release. */
+internal object StartSteps {
+    private val seen = HashSet<String>()
+
+    fun mark(step: String) {
+        if (!BuildConfig.PERFORMANCE_BENCHMARK) return
+        val now = SystemClock.elapsedRealtime()
+        if (synchronized(seen) { seen.add(step) }) Log.i("YeduStart", "$step ${now - android.os.Process.getStartElapsedRealtime()}")
+    }
+}
+
 // Each instance has one in-flight interaction on the UI thread.
 internal class ReaderPerformance {
     private data class Span(val name: String, val id: Int, val started: Long, val traced: Boolean)

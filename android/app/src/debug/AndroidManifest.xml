@@ -9,5 +9,9 @@
         <activity android:name=".CardGallery" android:exported="true" android:launchMode="singleTask"
             android:theme="@style/Theme.Yedu"
             android:configChanges="orientation|screenSize|uiMode|density|fontScale" />
+        <!-- Fills and sets up the app for android/benchmarks/measure-startup.ps1. Not in a release. -->
+        <activity android:name=".StartupBench" android:exported="true" android:theme="@android:style/Theme.DeviceDefault" />
+        <provider android:name=".SlowCores" android:authorities="${applicationId}.slowcores"
+            android:exported="false" android:initOrder="1000" />
     </application>
 </manifest>

@@ -25,6 +25,7 @@
 use crate::script;
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::OnceLock;
 
 /// Minimum count for a token to be kept whole when no raw book text is
@@ -71,10 +72,87 @@ pub fn extra_words() -> &'static HashSet<&'static str> {
     SET.get_or_init(|| list(include_str!("../../../data/extra-words.txt")))
 }
 
-/// Idioms of 4+ characters in Simplified, from `data/chengyu.txt` (examples/headwords.rs).
+/// Idioms of 4+ characters in Simplified, from `data/chengyu.txt`
+/// (examples/headwords.rs), which is sorted.
 pub fn chengyu() -> &'static [&'static str] {
     static LIST: OnceLock<Vec<&'static str>> = OnceLock::new();
-    LIST.get_or_init(|| chengyu_set().iter().copied().collect())
+    LIST.get_or_init(|| {
+        let mut list: Vec<_> = include_str!("../../../data/chengyu.txt")
+            .lines()
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .collect();
+        // At once when it is sorted already.
+        list.sort_unstable();
+        list
+    })
+}
+
+/// The idioms in `text` (Simplified) as byte ranges, from left to right: the
+/// longest that starts at a place, and none that overlaps the one before.
+pub fn idioms_in(text: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        while let Some(rest) = text.get(at..).filter(|r| !r.is_empty()) {
+            let start = at;
+            if let Some(idiom) = idiom_at(rest) {
+                at += idiom.len();
+                return Some((start, at));
+            }
+            at += rest.chars().next().map_or(1, char::len_utf8);
+        }
+        None
+    })
+}
+
+/// The first two characters of an idiom as one number.
+fn idiom_key(text: &str) -> Option<u64> {
+    let mut chars = text.chars();
+    Some((u64::from(chars.next()?) << 32) | u64::from(chars.next()?))
+}
+
+/// The longest idiom `text` begins with. Idioms with the same first two
+/// characters stand together in the list, three on average. A search
+/// automaton over all of them would take a second to build on an e-reader.
+fn idiom_at(text: &str) -> Option<&'static str> {
+    static GROUPS: OnceLock<HashMap<u64, (u32, u32), BuildHasherDefault<KeyHasher>>> =
+        OnceLock::new();
+    let groups = GROUPS.get_or_init(|| {
+        let mut groups = HashMap::with_capacity_and_hasher(32_768, Default::default());
+        for (i, idiom) in (0u32..).zip(chengyu()) {
+            if let Some(key) = idiom_key(idiom) {
+                groups.entry(key).or_insert((i, i)).1 = i;
+            }
+        }
+        groups
+    });
+    let &(first, last) = groups.get(&idiom_key(text)?)?;
+    // A longer one comes after the one it begins with.
+    chengyu()[first as usize..=last as usize]
+        .iter()
+        .rev()
+        .find(|idiom| text.starts_with(**idiom))
+        .copied()
+}
+
+/// For the keys of [`idiom_at`], looked up at every character of a book.
+#[derive(Default)]
+struct KeyHasher(u64);
+
+impl Hasher for KeyHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u64(u64::from(b));
+        }
+    }
+
+    fn write_u64(&mut self, key: u64) {
+        let mixed = (self.0 ^ key).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        self.0 = mixed ^ (mixed >> 32);
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
 }
 
 fn chengyu_set() -> &'static HashSet<&'static str> {
@@ -818,9 +896,84 @@ mod tests {
         v.iter().map(|(w, n)| (w.to_string(), *n)).collect()
     }
 
+    /// Same matches as the search automaton this replaced.
+    #[test]
+    fn idioms_are_found_leftmost_longest() {
+        let automaton = aho_corasick::AhoCorasick::builder()
+            .match_kind(aho_corasick::MatchKind::LeftmostLongest)
+            .build(chengyu())
+            .unwrap();
+        let check = |text: &str| {
+            let want: Vec<_> = automaton
+                .find_iter(text)
+                .map(|m| (m.start(), m.end()))
+                .collect();
+            assert_eq!(idioms_in(text).collect::<Vec<_>>(), want, "{text}");
+            want.len()
+        };
+        assert_eq!(check(""), 0);
+        assert_eq!(check("若"), 0);
+        assert_eq!(check("他若有所思，A若有所思b若有所"), 2);
+        // Pieces of idioms run into each other: false starts, overlaps, longer ones over shorter ones.
+        let list = chengyu();
+        let mut seed = 7u64;
+        let mut next = |n: usize| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) as usize % n
+        };
+        let mut found = 0;
+        for _ in 0..20_000 {
+            let mut text = String::new();
+            for _ in 0..4 {
+                let idiom = list[next(list.len())];
+                let n = idiom.chars().count();
+                let from = next(3).saturating_sub(1);
+                text.extend(idiom.chars().skip(from).take(n - next(2)));
+            }
+            found += check(&text);
+        }
+        assert!(found > 20_000);
+        for pair in list.windows(2).step_by(7) {
+            check(&pair.concat());
+        }
+    }
+
+    #[test]
+    #[ignore = "timing"]
+    fn idiom_index_speed() {
+        let text = chengyu()
+            .iter()
+            .rev()
+            .step_by(3)
+            .fold(String::new(), |t, w| t + "他说" + w);
+        let t = std::time::Instant::now();
+        let first = idioms_in("若有所思").count();
+        let built = t.elapsed();
+        let t = std::time::Instant::now();
+        let ours = idioms_in(&text).count();
+        let scanned = t.elapsed();
+        let t = std::time::Instant::now();
+        let ac = aho_corasick::AhoCorasick::builder()
+            .match_kind(aho_corasick::MatchKind::LeftmostLongest)
+            .build(chengyu())
+            .unwrap();
+        let ac_built = t.elapsed();
+        let t = std::time::Instant::now();
+        let theirs = ac.find_iter(&text).count();
+        println!(
+            "{first} index {built:?}, scan {} chars {scanned:?} ({ours}); automaton {ac_built:?}, scan {:?} ({theirs}), {} KB",
+            text.chars().count(),
+            t.elapsed(),
+            ac.memory_usage() / 1024
+        );
+    }
+
     #[test]
     fn lists_load() {
         assert!(chengyu().len() > 50_000);
+        assert!(chengyu().is_sorted());
         assert!(chengyu_set().contains("若有所思"));
         assert!(normative_words().len() > 75_000);
         assert!(extra_words().len() > 25_000);

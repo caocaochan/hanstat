@@ -233,11 +233,7 @@ fn save_positions(profile_path: &Path, pos: &hanstat_stats::plan::BookPositions)
 }
 
 pub(crate) fn load_positions(profile_path: &Path) -> Option<hanstat_stats::plan::BookPositions> {
-    // Stream-decompress directly into serde_json to avoid holding both the raw
-    // compressed file and a full uncompressed JSON Vec<u8> in native RAM.
-    let file = fs::File::open(positions_sidecar_path(profile_path)).ok()?;
-    let decoder = zstd::stream::read::Decoder::new(std::io::BufReader::new(file)).ok()?;
-    let p: PersistedPositions = serde_json::from_reader(decoder).ok()?;
+    let p: PersistedPositions = read_packed(&positions_sidecar_path(profile_path))?;
     if p.version != PROFILE_VERSION {
         return None;
     }
@@ -251,10 +247,17 @@ pub(crate) fn load_positions(profile_path: &Path) -> Option<hanstat_stats::plan:
     })
 }
 
+/// Unpacked as a whole: `serde_json` takes a reader's bytes one by one, which on a word list
+/// costs several times what the parsing does.
+fn read_packed<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+    let packed = fs::read(path).ok()?;
+    let json = zstd::stream::decode_all(packed.as_slice()).ok()?;
+    drop(packed);
+    serde_json::from_slice(&json).ok()
+}
+
 pub(crate) fn load_profile(path: &Path) -> Option<PersistedProfile> {
-    let file = fs::File::open(path).ok()?;
-    let decoder = zstd::stream::read::Decoder::new(std::io::BufReader::new(file)).ok()?;
-    let profile: PersistedProfile = serde_json::from_reader(decoder).ok()?;
+    let profile: PersistedProfile = read_packed(path)?;
     (profile.version == PROFILE_VERSION).then_some(profile)
 }
 

@@ -172,6 +172,7 @@ internal fun ReaderViewport(
     nextChapter: ReaderChapter? = null,
     vnPanel: Boolean = false,
     revealEndOffset: Int = Int.MAX_VALUE,
+    onFirstSize: ((PageSize) -> Unit)? = null,
     loading: @Composable () -> Unit = {},
 ) {
     val density = LocalBaseDensity.current
@@ -180,6 +181,9 @@ internal fun ReaderViewport(
     BoxWithConstraints(modifier.clipToBounds()) {
         val widthPx = constraints.maxWidth
         val heightPx = constraints.maxHeight
+        if (onFirstSize != null && widthPx > 0 && heightPx > 0) {
+            LaunchedEffect(Unit) { onFirstSize(PageSize(widthPx, heightPx, density.density, density.fontScale)) }
+        }
         val fullPageDrawable = chapter.fullPageIllustration?.drawable
         val syncBitmap = remember(chapter, fullPageDrawable) {
             chapter.source?.illustration ?: fullPageDrawable?.let { FixtureBitmapCache.get(it) }
@@ -488,6 +492,7 @@ internal class NativePageView(context: Context) : View(context) {
     }
 
     private var pendingPerfTrace: Int? = null
+    private var drawn = false
 
     // Active native text selection state (UTF-16 offsets, [selectionStart, selectionEnd)).
     private var selectionStart = -1
@@ -1175,6 +1180,10 @@ internal class NativePageView(context: Context) : View(context) {
             if (!vnPanel) canvas.drawColor(baseArgb)
             val chapter = laidOut
             if (chapter == null || !presenting || chapter.pages.isEmpty()) return
+            if (!drawn) {
+                drawn = true
+                if (canvas.isHardwareAccelerated) viewTreeObserver.registerFrameCommitCallback(FirstScreen::shown) else post(FirstScreen::shown)
+            }
 
             if (chapter.continuous) {
                 drawContinuous(canvas, chapter)
@@ -1186,6 +1195,7 @@ internal class NativePageView(context: Context) : View(context) {
             }
 
             drawPaged(canvas, chapter)
+            if (BuildConfig.PERFORMANCE_BENCHMARK) StartSteps.mark("page ${width}x$height/${chapter.pages.size}")
         } finally {
             canvas.restoreToCount(clipSave)
         }

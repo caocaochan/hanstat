@@ -1,3 +1,6 @@
 [bindings.kotlin]
 package_name = "io.github.caocaochan.hanstat.readerbridge"
 android = true
+# One checksum function per export, which nothing called. The bindings are always made from the
+# library they are packed with (android/build-native-reader.ps1).
+omit_checksums = true

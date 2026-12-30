@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- **E-reader edition: starts and opens books much faster.** With *Open last book on start*, the page is there in less than half the time, without an empty "Loading…" page first. Home appears once, complete, where its covers, goal card and coverage used to come in one after another, each with a screen refresh. Opening a book from Home and the first dictionary lookup are faster too.
+- **Chinese idioms are found faster and with less memory,** on the computer and Android. Libraries are analysed again once after the update.
+
 ## [2026.12.30.01] - 2026-12-30
 
 ### Fixed

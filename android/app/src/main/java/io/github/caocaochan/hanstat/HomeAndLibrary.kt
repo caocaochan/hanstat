@@ -126,6 +126,12 @@ internal fun HomeScreen(
     val todayDate = LocalDate.ofEpochDay(localReadingDayEpoch(trackerSettings.dayStartHour))
     val visibleBooks = remember(library.books, hiddenRecentIds) { library.books.filterNot { it.id in hiddenRecentIds } }
     val current = visibleBooks.firstOrNull() ?: library.continuingBook?.takeIf { it.id !in hiddenRecentIds }
+    LaunchedEffect(Unit) { FirstHome.composed() }
+    if (BuildConfig.PERFORMANCE_BENCHMARK) LaunchedEffect(current?.imported != null) {
+        if (current?.imported == null) return@LaunchedEffect
+        androidx.compose.runtime.withFrameNanos {}
+        StartSteps.mark("home")
+    }
     val activeHomeLang = current?.language ?: library.books.firstOrNull()?.language ?: BookLanguage.Simplified
     val activeHomeLangCode = activeHomeLang.dictCode
     // Rolling 36-week heatmap (252 days ending today, aligned to the configured week start day).
@@ -138,19 +144,20 @@ internal fun HomeScreen(
         List(count) { weekStart.plusDays(it.toLong()) }
     }
     val combinedTotals by produceState(emptyMap<Long, DailyReading>(), statsVersion, readBooks, trackerSettings, todayDate) {
-        val timed = loadCombinedDailyTotals?.invoke(0L, todayDate.toEpochDay()) ?: emptyMap()
+        val timed = FirstHome.loading { loadCombinedDailyTotals?.invoke(0L, todayDate.toEpochDay()) } ?: emptyMap()
         value = withDatedBooks(timed, readBooks, trackerSettings.dayStartHour, trackerSettings.goalListening, todayDate.toEpochDay())
     }
     val langHeatmapTotals by produceState(emptyMap<Long, DailyReading>(), statsVersion, readBooks, trackerSettings, todayDate, activeHomeLangCode) {
         val startEp = heatmapDays.first().toEpochDay()
-        val timed = loadDailyTotalsForLang?.invoke(activeHomeLangCode, startEp, todayDate.toEpochDay())
-            ?: loadCombinedDailyTotals?.invoke(startEp, todayDate.toEpochDay())
-            ?: emptyMap()
+        val timed = FirstHome.loading {
+            loadDailyTotalsForLang?.invoke(activeHomeLangCode, startEp, todayDate.toEpochDay())
+                ?: loadCombinedDailyTotals?.invoke(startEp, todayDate.toEpochDay())
+        } ?: emptyMap()
         val langReadBooks = readBooks.filter { normalizeVocabLang(it.lang) == normalizeVocabLang(activeHomeLangCode) }
         value = withDatedBooks(timed, langReadBooks, trackerSettings.dayStartHour, trackerSettings.goalListening, todayDate.toEpochDay())
     }
     val langTodayStats by produceState(todayStats, statsVersion, trackerSettings, todayDate, activeHomeLangCode, todayStats) {
-        value = loadTodaySummaryForLang?.invoke(activeHomeLangCode, todayDate.toEpochDay(), trackerSettings.goalListening)
+        value = FirstHome.loading { loadTodaySummaryForLang?.invoke(activeHomeLangCode, todayDate.toEpochDay(), trackerSettings.goalListening) }
             ?: todayStats
     }
     fun effectiveCpmFor(book: LibraryBook): Int {

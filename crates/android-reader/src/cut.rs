@@ -77,6 +77,19 @@ impl ChineseCutter {
     }
 }
 
+/// Builds the word lists the first lookup in a Chinese book needs (jieba's
+/// dictionary, the idioms, the script phrases): over a second on an e-reader.
+#[uniffi::export]
+pub fn warm_chinese_lookup() {
+    // Long enough for an idiom, and in no list.
+    const TEXT: &str = "一丁七万丈";
+    let _ = hanstat_reading_core::script::fold_s2t(TEXT);
+    let kind = hanstat_analysis::segment::SegmenterKind::Jieba;
+    if let Ok(cutter) = CoreCutter::new(kind, &[], &[], None, &[], Variant::Simplified) {
+        let _ = cutter.cut_text(TEXT);
+    }
+}
+
 /// A word of the book's cut: UTF-16 `start..end` in the text.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct BookWord {

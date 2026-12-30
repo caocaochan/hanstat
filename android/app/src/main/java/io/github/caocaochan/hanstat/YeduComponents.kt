@@ -198,11 +198,13 @@ internal fun Cover(book: LibraryBook, modifier: Modifier = Modifier, shown: Show
         if (coverPath == null) {
             value = null
         } else if (value?.first != coverPath) {
-            value = withContext(Dispatchers.IO) {
-                val bitmap = coverCache.get(coverPath) ?: decodeSampledCover(coverPath)?.also {
-                    coverCache.put(coverPath, it)
+            value = FirstHome.loading {
+                withContext(Dispatchers.IO) {
+                    val bitmap = coverCache.get(coverPath) ?: decodeSampledCover(coverPath)?.also {
+                        coverCache.put(coverPath, it)
+                    }
+                    bitmap?.let { coverPath to it }
                 }
-                bitmap?.let { coverPath to it }
             }
         }
     }

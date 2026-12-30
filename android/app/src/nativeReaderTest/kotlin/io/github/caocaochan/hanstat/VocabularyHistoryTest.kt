@@ -491,6 +491,8 @@ class VocabularyHistoryTest {
                     sequenceOf(n) + (0 until n.childCount).asSequence().mapNotNull(n::getChild).flatMap(::walk)
                 // The window tree arrives a moment after accessibility is switched on.
                 fun find(text: String): List<android.view.accessibility.AccessibilityNodeInfo> {
+                    // It can still hold what has gone from the screen.
+                    if (android.os.Build.VERSION.SDK_INT >= 34) inst.uiAutomation.clearCache()
                     repeat(50) {
                         inst.uiAutomation.rootInActiveWindow?.let { root -> return walk(root).filter { it.text?.toString() == text }.toList() }
                         Thread.sleep(100)

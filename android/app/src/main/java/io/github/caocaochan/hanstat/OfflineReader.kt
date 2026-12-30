@@ -22,6 +22,8 @@ import androidx.compose.ui.unit.dp
 import io.github.caocaochan.hanstat.readerbridge.SourcePosition
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private data class OpenedBook(
@@ -61,7 +63,15 @@ internal fun OfflineReader(
         try {
             opened = withContext(Dispatchers.IO) {
                 val session = openSession(book)
-                OpenedBook(session, session.resume(place?.position), System.currentTimeMillis(), display.get(defaultVertical))
+                val open = OpenedBook(session, session.resume(place?.position), System.currentTimeMillis(), display.get(defaultVertical))
+                if (BuildConfig.EREADER_BUILD) {
+                    // The reader tells what is wrong with a chapter it cannot read.
+                    val chapter = runCatching { FirstPage.read(context, book, session, open.start) }.getOrNull()
+                    if (chapter != null) this@LaunchedEffect.launch(Dispatchers.Default) {
+                        val _ = runCatching { FirstPage.layOut(context, book, chapter, open.display.layout) }
+                    }
+                }
+                open
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -81,7 +91,13 @@ internal fun OfflineReader(
             onSave(anchor, progress, current.openedAt, immediate)
         }, activeDisplay, display::save)
     } else {
-        Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+        // Most books are open before e-ink has shown that they are being opened.
+        var slow by remember(book, attempt) { mutableStateOf(!BuildConfig.EREADER_BUILD) }
+        LaunchedEffect(book, attempt) {
+            delay(600)
+            slow = true
+        }
+        if (slow || error != null) Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
             val failure = error
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (failure == null) {

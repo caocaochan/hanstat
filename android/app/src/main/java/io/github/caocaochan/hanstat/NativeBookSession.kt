@@ -281,7 +281,12 @@ internal class NativeBookSession(val reader: ReaderBook, private val cachePrefix
                 chapterCache[key]?.let { return it }
             }
         }
-        val built = synchronized(chapterLock) { buildChapter(title, spine) }
+        val built = synchronized(chapterLock) {
+            // Someone else may have read it meanwhile.
+            if (key.isNotEmpty()) synchronized(chapterCache) { chapterCache[key] }?.let { return it }
+            buildChapter(title, spine)
+        }
+        StartSteps.mark("chapter")
         if (key.isNotEmpty()) {
             synchronized(chapterCache) {
                 chapterCache[key] = built

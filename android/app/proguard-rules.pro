@@ -7,8 +7,9 @@
 
 # UniFFI 0.32 JNA direct-mapped native libraries and FFI structs/callbacks only
 # (allows R8 to shrink, obfuscate, and inline unused Kotlin wrappers & flavor-dead APIs)
--keep class io.github.caocaochan.hanstat.readerbridge.UniffiLib { native <methods>; }
--keep class io.github.caocaochan.hanstat.readerbridge.IntegrityCheckingUniffiLib { native <methods>; }
+# Each function has an object of its own (crates/reader-bindgen): those the app calls keep their
+# names, by which JNA finds them in the library, and the others go.
+-keepclasseswithmembernames class io.github.caocaochan.hanstat.readerbridge.** { native <methods>; }
 -keep class io.github.caocaochan.hanstat.readerbridge.** extends com.sun.jna.Structure { *; }
 -keep class io.github.caocaochan.hanstat.readerbridge.** implements com.sun.jna.Callback { *; }
 

@@ -707,8 +707,10 @@ internal fun ReaderScreen(
     LaunchedEffect(native, book.language) {
         val session = native ?: return@LaunchedEffect
         if (book.language == BookLanguage.Korean || book.language == BookLanguage.Japanese) return@LaunchedEffect
-        scriptTarget = withContext(Dispatchers.IO) { session.scriptTarget() }
         val wanted = scriptStore.shown(scriptBookId)
+        // It reads through the book, and only a button waits for it.
+        if (!wanted) FirstScreen.await()
+        scriptTarget = withContext(Dispatchers.IO) { session.scriptTarget() }
         if (scriptTarget != null && wanted != session.scriptShown()) applyScript(wanted, save = false)
     }
     val syncChapter = remember(native, visible.chapter, retryChapter, scriptVersion) {
@@ -781,6 +783,7 @@ internal fun ReaderScreen(
             if (cached != null) {
                 prefetchedNext = cached
             } else {
+                FirstScreen.await()
                 delay(150)
                 prefetchedNext = withContext(Dispatchers.IO) {
                     runCatching { session.chapter(book.chapters[nextSpine].title, nextSpine) }.getOrNull()
@@ -2389,6 +2392,9 @@ internal fun ReaderScreen(
                     coveredByLookup = false,
                     useImperativeLookupOverlay = true,
                     controller = viewportController,
+                    onFirstSize = if (!BuildConfig.EREADER_BUILD || book.imported == null) null else ({ size ->
+                        lookupScope.launch(Dispatchers.IO) { size.save(context) }
+                    }),
                     onPage = { measured ->
                         val turnedHere = forwardTarget.measured(visible.chapter, measured.start)
                         hud.page = measured

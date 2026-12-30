@@ -135,6 +135,8 @@ internal data class ImportedBook(
     val ownCover get() = File(directory, "cover.webp")
     val document get() = File(directory, "book.${format.extension}")
     val positionKey get() = "$id/${options.encoding.name}"
+    /** What an open book was read with ([NativeBookSession]). */
+    val sessionKey get() = "$positionKey/${options.language.name}"
     val isKoreanTxt get() = format == ImportFormat.TXT && language == BookLanguage.Korean
 
     fun open(): ReaderBook = ReaderBook.open(document.path, options.encoding.native, options.language.native)
@@ -209,6 +211,17 @@ internal class PrivateLibrary(context: Context) {
             .orEmpty()
         return ImportedPlace(SourcePosition(spine, source), progress, opened, revision, base, history)
     }
+
+    /** As [lastReadBookToResume] finds it on the shelf, from the one record. */
+    fun lastOpened(hidden: Set<String>): Pair<ImportedBook, ImportedPlace>? = places.all.entries
+        .mapNotNull { (key, value) -> (value as? String)?.split(':')?.getOrNull(3)?.toLongOrNull()?.takeIf { it > 0L }?.let { key to it } }
+        .sortedByDescending { it.second }
+        .firstNotNullOfOrNull { (key, _) ->
+            val id = key.substringBefore('/')
+            if (id in hidden || !idPattern.matches(id)) return@firstNotNullOfOrNull null
+            val book = readRecord(File(root, id))?.takeIf { it.positionKey == key } ?: return@firstNotNullOfOrNull null
+            place(book)?.let { book to it }
+        }
 
     fun savePlace(book: ImportedBook, place: ImportedPlace, commit: Boolean = false) {
         val (spine, source) = place.position

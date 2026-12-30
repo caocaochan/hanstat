@@ -77,11 +77,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.mapSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -105,8 +107,10 @@ import androidx.core.view.WindowInsetsControllerCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import io.github.caocaochan.hanstat.jjwxc.JjwxcFlow
 import io.github.caocaochan.hanstat.readerbridge.MergedBookSessionRecord
 import io.github.caocaochan.hanstat.readerbridge.SourcePosition
@@ -127,6 +131,11 @@ internal class MainActivity : ComponentActivity() {
         offlineLibrary.dropbox.onAppForeground(night)
         offlineLibrary.lastingTales.onAppForeground()
         offlineLibrary.onAppForeground()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        LastBook.save(outState)
     }
 
     override fun onStop() {
@@ -179,7 +188,9 @@ internal class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        installSplashScreen()
+        StartSteps.mark("activity")
+        LastBook.begin(applicationContext, intent, savedInstanceState)
+        val splash = installSplashScreen()
         super.onCreate(savedInstanceState)
         CrashLogStore.install(applicationContext)
         if (savedInstanceState == null && intent.flags and android.content.Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) {
@@ -196,6 +207,12 @@ internal class MainActivity : ComponentActivity() {
         val readerPreferences = getSharedPreferences("reader", MODE_PRIVATE)
         val insets = WindowCompat.getInsetsController(window, window.decorView)
         val wizardDone = firstRunWizardCompleted(readerPreferences)
+        FirstHome.begin(intent, savedInstanceState, wizardDone)
+        if (BuildConfig.EREADER_BUILD) {
+            splash.setKeepOnScreenCondition(FirstHome::holds)
+            // At once: e-ink shows a fade as a few more redraws.
+            splash.setOnExitAnimationListener { it.remove() }
+        }
         // Older installs could follow Catppuccin without ever saving a choice.
         // Persist the initial pair before completing setup changes wizardDone.
         if (!readerPreferences.contains("app_appearance")) {
@@ -213,7 +230,17 @@ internal class MainActivity : ComponentActivity() {
         val initShowSamples = readerPreferences.getBoolean("show_sample_books", false)
         val initShortcuts = loadReaderKeymap(readerPreferences)
         initialPrefsLoaded = true
+        StartSteps.mark("content")
         setContent {
+            // Home takes long to compose on an e-reader: once, with the books, and not first without them.
+            var shelfAwaited by remember { mutableStateOf(!FirstHome.expected) }
+            if (!shelfAwaited) {
+                LaunchedEffect(Unit) {
+                    withTimeoutOrNull(600) { snapshotFlow { offlineLibrary.ready }.first { it } }
+                    shelfAwaited = true
+                }
+                return@setContent
+            }
             LaunchedEffect(Unit) {
                 withContext(Dispatchers.IO) { ReaderTypefaces.init(applicationContext) }
             }
@@ -437,6 +464,7 @@ private fun YeduApp(
     var newsRead by remember { mutableStateOf(false) }
     LaunchedEffect(showFirstRunWizard) {
         if (!showFirstRunWizard) {
+            FirstScreen.await()
             startupUpdate = startupUpdateCheck(appContext)
             whatsNewReleases = withContext(Dispatchers.IO) { checkUpgradeWhatsNew(appContext) }
             newsRead = true
@@ -619,6 +647,7 @@ private fun YeduApp(
         }
     }
     val openReader: (LibraryBook) -> Unit = {
+        StartSteps.mark("open-reader")
         readerPerformance.begin("Yedu.reader.open")
         offlineLibrary.readerThen = null
         returnToBook = detail == DetailScreen.Book
@@ -628,17 +657,29 @@ private fun YeduApp(
         fullscreen = offlineLibrary.einkSettings.openReaderFullscreen
         detail = DetailScreen.Reader
     }
-    LaunchedEffect(offlineLibrary.ready) {
-        if (!offlineLibrary.ready || autoOpenChecked) return@LaunchedEffect
-        autoOpenChecked = true
-        if (canAutoOpenLastBook) {
+    val openLast by rememberUpdatedState(canAutoOpenLastBook)
+    // As it was composed: the shelf can be ready before this runs, with the books of this composition still empty.
+    val shelfReady = offlineLibrary.ready
+    LaunchedEffect(shelfReady) {
+        if (!shelfReady || autoOpenChecked) return@LaunchedEffect
+        if (canAutoOpenLastBook) LastBook.awaitChapter()
+        val last = if (openLast) {
             lastReadBookToResume(
                 books = importedBooks,
                 places = offlineLibrary.places,
                 hiddenRecentIds = offlineLibrary.hiddenRecentIds,
-            )?.let(openReader)
-        }
+            )
+        } else null
+        autoOpenChecked = true
+        // The first page then tells it itself.
+        if (last != null) return@LaunchedEffect openReader(last)
+        FirstHome.await()
+        repeat(2) { withFrameNanos { } }
+        FirstScreen.shown()
     }
+    // A start that brings back a tab. As it was composed first: the effect above may have run by now.
+    val tabRestored = autoOpenChecked && detail != DetailScreen.Reader
+    LaunchedEffect(Unit) { if (tabRestored) FirstScreen.shown() }
     var passagePlace by remember { mutableStateOf<Pair<String, ImportedPlace>?>(null) }
     var savedToShow by remember { mutableStateOf<Pair<String, ReaderSavedItem>?>(null) }
     /** Shows a saved passage in its book; the reading place stays where it was. */
@@ -1280,7 +1321,9 @@ private fun YeduApp(
                     }
                     DisposableEffect(imported.id) {
                         if (scratch == null) offlineLibrary.dropbox.setActiveReaderBook(imported.id)
+                        LastBook.reading = scratch == null
                         onDispose {
+                            LastBook.reading = false
                             if (scratch == null) {
                                 offlineLibrary.flushLivePlace(imported.id)
                                 offlineLibrary.dropbox.setActiveReaderBook(null)
@@ -1314,7 +1357,7 @@ private fun YeduApp(
         }
     } else if (detail == DetailScreen.Reader && !offlineLibrary.ready) {
         Box(Modifier.fillMaxSize().background(p.base).windowInsetsPadding(WindowInsets.safeDrawing), contentAlignment = Alignment.Center) {
-            Text("Loading library…")
+            if (!BuildConfig.EREADER_BUILD) Text("Loading library…")
         }
     } else if (canAutoOpenLastBook) {
         Box(Modifier.fillMaxSize().background(p.base).windowInsetsPadding(WindowInsets.safeDrawing))
@@ -2096,7 +2139,7 @@ private fun YeduApp(
                                         offlineLibrary.readBooksWithLengths()
                                     }
                                     val homeStyleRatings by produceState(emptyMap<String, BookStyleRatingInfo>(), offlineLibrary.statsVersion) {
-                                        value = withContext(Dispatchers.IO) { offlineLibrary.loadBookStyleRatingInfos() }
+                                        value = FirstHome.loading { withContext(Dispatchers.IO) { offlineLibrary.loadBookStyleRatingInfos() } }
                                     }
                                     HomeScreen(
                                         visibleLibrary, currentBook?.let { book ->
@@ -2133,7 +2176,10 @@ private fun YeduApp(
                                         knownWordCount = wordIds.size,
                                         goalCard = { lang -> GoalHome(offlineLibrary, lang) },
                                         reviewCard = if (review.enabled) ({
-                                            LaunchedEffect(review.enabled) { review.open() }
+                                            LaunchedEffect(review.enabled) {
+                                                review.open()
+                                                FirstHome.loading { snapshotFlow { review.summary != null || review.problem != null }.first { it } }
+                                            }
                                             ReviewHomeCard(
                                                 tab = review,
                                                 onDecks = { tab = Destination.Review; detail = null },

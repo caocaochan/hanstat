@@ -20,17 +20,22 @@ HSPLio/github/caocaochan/hanstat/ReadingStatsStore;->**(**)**
 HSPLio/github/caocaochan/hanstat/SavedWordsStore;->**(**)**
 HSPLio/github/caocaochan/hanstat/YomitanDictionaryStore;->**(**)**
 HSPLio/github/caocaochan/hanstat/readerbridge/UniffiLib;->**(**)**
-HSPLio/github/caocaochan/hanstat/readerbridge/IntegrityCheckingUniffiLib;->**(**)**
+HSPLio/github/caocaochan/hanstat/readerbridge/UniffiLib_**;->**(**)**
 HSPLio/github/caocaochan/hanstat/readerbridge/VocabMatcher;->**(**)**
 
+# --- Cold start into the last book ---
+HSPLio/github/caocaochan/hanstat/LastBook;->**(**)**
+HSPLio/github/caocaochan/hanstat/PageSize;->**(**)**
+HSPLio/github/caocaochan/hanstat/ReaderScreenKt;->**(**)**
+HSPLio/github/caocaochan/hanstat/NativePageView;->**(**)**
+HSPLio/github/caocaochan/hanstat/NativeReaderLayoutEngine;->**(**)**
+HSPLio/github/caocaochan/hanstat/NativeTextLine;->**(**)**
+HSPLio/github/caocaochan/hanstat/NativeTypeset;->**(**)**
+HSPLio/github/caocaochan/hanstat/EastAsianTypography;->**(**)**
+HSPLio/github/caocaochan/hanstat/NativeBookSession;->**(**)**
+HSPLio/github/caocaochan/hanstat/readerbridge/ReaderBook;->**(**)**
+
 # --- Hot runtime paths (Reader, Lookup, Typesetting, Secondary Tabs) ---
-HPLio/github/caocaochan/hanstat/ReaderScreenKt;->**(**)**
-HPLio/github/caocaochan/hanstat/NativePageView;->**(**)**
-HPLio/github/caocaochan/hanstat/NativeReaderLayoutEngine;->**(**)**
-HPLio/github/caocaochan/hanstat/NativeTextLine;->**(**)**
-HPLio/github/caocaochan/hanstat/NativeTypeset;->**(**)**
-HPLio/github/caocaochan/hanstat/EastAsianTypography;->**(**)**
-HPLio/github/caocaochan/hanstat/NativeBookSession;->**(**)**
 HPLio/github/caocaochan/hanstat/ReaderLookupSheetKt;->**(**)**
 HPLio/github/caocaochan/hanstat/ReaderLookupTextKt;->**(**)**
 HPLio/github/caocaochan/hanstat/ReaderGlossaryKt;->**(**)**
@@ -44,4 +49,3 @@ HPLio/github/caocaochan/hanstat/ReviewStudyScreenKt;->**(**)**
 HPLio/github/caocaochan/hanstat/ReviewCardsScreenKt;->**(**)**
 HPLio/github/caocaochan/hanstat/ComicReading;->**(**)**
 HPLio/github/caocaochan/hanstat/readerbridge/DictionaryEngine;->**(**)**
-HPLio/github/caocaochan/hanstat/readerbridge/ReaderBook;->**(**)**

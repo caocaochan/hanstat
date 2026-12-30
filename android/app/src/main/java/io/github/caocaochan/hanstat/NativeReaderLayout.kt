@@ -7,6 +7,10 @@ import android.graphics.Typeface
 import io.github.caocaochan.hanstat.readerbridge.TextAlign
 import io.github.caocaochan.hanstat.readerbridge.VocabMatcher
 import java.util.Locale
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ForkJoinPool
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReferenceArray
 import kotlin.math.ceil
 import kotlin.math.min
 
@@ -473,6 +477,8 @@ internal object NativeReaderLayoutEngine {
     )
 
     private val cache = LinkedHashMap<CacheKey, LaidOutChapter>(8, 0.75f, true)
+    /** Layouts being made; whoever needs one of them waits for it. Guarded by [cache]. */
+    private val making = HashMap<CacheKey, CompletableFuture<LaidOutChapter>>()
 
     /** The reader's typeface: the family chosen for the book's script, else the system's. */
     fun typefaceFor(font: ReaderFont, bold: Boolean, language: BookLanguage): Typeface =
@@ -558,19 +564,31 @@ internal object NativeReaderLayoutEngine {
         vocabMatcher: VocabMatcher? = null,
     ): LaidOutChapter {
         val key = cacheKey(language, chapter, fullPageBitmap, widthPx, heightPx, fontScale, layout, knownJaVersion)
-        synchronized(cache) {
+        val mine = CompletableFuture<LaidOutChapter>()
+        val other = synchronized(cache) {
             cache[key]?.let { return it }
+            making.putIfAbsent(key, mine)
         }
-        val built = computeLayout(language, chapter, fullPageBitmap, widthPx, heightPx, density, fontScale, layout, knownJapaneseWords, vocabMatcher)
-        val maxEntries = if (BuildConfig.EREADER_BUILD) 2 else 8
-        synchronized(cache) {
-            cache[key] = built
-            while (cache.size > maxEntries) {
-                val oldest = cache.keys.firstOrNull() ?: break
-                cache.remove(oldest)
+        if (other != null) runCatching { other.join() }.onSuccess { return it }
+        try {
+            val built = computeLayout(language, chapter, fullPageBitmap, widthPx, heightPx, density, fontScale, layout, knownJapaneseWords, vocabMatcher)
+            StartSteps.mark("layout")
+            val maxEntries = if (BuildConfig.EREADER_BUILD) 2 else 8
+            synchronized(cache) {
+                cache[key] = built
+                while (cache.size > maxEntries) {
+                    val oldest = cache.keys.firstOrNull() ?: break
+                    cache.remove(oldest)
+                }
             }
+            mine.complete(built)
+            return built
+        } catch (failure: Throwable) {
+            mine.completeExceptionally(failure)
+            throw failure
+        } finally {
+            synchronized(cache) { making.remove(key, mine) }
         }
-        return built
     }
 
     private fun resolveBookRuby(paragraph: String, bookRuby: List<ReaderRuby>): List<ParagraphRuby> {
@@ -721,6 +739,84 @@ internal object NativeReaderLayoutEngine {
         }
     }
 
+    /** Paints by look, for one thread. */
+    private class LookPaints(private val make: (TextStyleLook) -> Paint) {
+        private val made = HashMap<TextStyleLook, Paint>()
+
+        fun of(look: TextStyleLook): Paint = made.getOrPut(look) { make(look) }
+    }
+
+    /** A paragraph broken into lines, before they get their places on pages. */
+    private class ComposedParagraph(
+        val lines: List<EastAsianTypography.ComposedLine>,
+        val ruby: Array<MutableList<NativeRubyRun>>,
+        val pieces: List<StyledSpan>?,
+        val lineHeight: Float,
+        val hasBox: Boolean,
+        val insetL: Float,
+        val insetR: Float,
+        val leftEdge: Float,
+        val availLineW: Float,
+        val indent: Float,
+        val trailing: Float,
+    )
+
+    /** Fewer characters are done before other threads have started. */
+    private const val CHARS_FOR_THREADS = 1_500
+
+    /**
+     * Calls [compose] for every paragraph that is not blank: most of the time a layout takes goes
+     * here. The result is null for blank ones. An e-reader uses up to three of its cores for a chapter
+     * that is worth it, for 40 % less time. A phone's fast cores would lose as much: Android measures
+     * text under one lock, which the slow cores then hold.
+     */
+    private fun composeParagraphs(
+        chapter: ReaderChapter,
+        paints: LookPaints,
+        newPaints: () -> LookPaints,
+        compose: (index: Int, paragraph: String, afterBody: Boolean, paints: LookPaints) -> ComposedParagraph,
+    ): Array<ComposedParagraph?> {
+        val texts = chapter.paragraphs
+        val styles = chapter.source?.paragraphStyles.orEmpty()
+        val rules = chapter.source?.rules.orEmpty()
+        // Whether body text comes before a paragraph (Korean indents ask) needs the ones before it.
+        val afterBody = BooleanArray(texts.size)
+        var body = false
+        var rule = 0
+        chapter.forEachParagraph { index, start, paragraph ->
+            while (rule < rules.size && rules[rule].offset <= start) {
+                rule++
+                body = false
+            }
+            val style = styles[index]
+            if (!isBlankParagraph(paragraph, style)) {
+                afterBody[index] = body
+                if (style?.heading == true) body = false else if (style?.quote != true && style?.readerGap != false) body = true
+            }
+        }
+        val out = AtomicReferenceArray<ComposedParagraph>(texts.size)
+        val next = AtomicInteger()
+        fun work(own: LookPaints) {
+            while (true) {
+                val index = next.getAndIncrement()
+                val paragraph = texts.getOrNull(index) ?: return
+                if (!isBlankParagraph(paragraph, styles[index])) out.set(index, compose(index, paragraph, afterBody[index], own))
+            }
+        }
+        val threads = if (!BuildConfig.EREADER_BUILD || texts.sumOf { it.length } < CHARS_FOR_THREADS) 1
+            else minOf(3, Runtime.getRuntime().availableProcessors() - 1, texts.size)
+        // So that the others find the typeface made.
+        paints.of(TextStyleLook.Plain)
+        repeat(threads - 1) { ForkJoinPool.commonPool().execute { val _ = runCatching { work(newPaints()) } } }
+        work(paints)
+        // What another thread has begun and not finished may sit on a core that is asleep or far
+        // slower: doing it again here takes less time than waiting, and gives the same lines.
+        return Array(texts.size) { index ->
+            out.get(index) ?: texts[index].takeUnless { isBlankParagraph(it, styles[index]) }
+                ?.let { compose(index, it, afterBody[index], paints) }
+        }
+    }
+
     private fun layoutHorizontal(
         language: BookLanguage,
         chapter: ReaderChapter,
@@ -737,8 +833,7 @@ internal object NativeReaderLayoutEngine {
     ): LaidOutChapter {
         val locale = Locale.forLanguageTag(language.tag)
         // One Paint per look the book's CSS asks for (size, weight, slant, letter spacing).
-        val paints = HashMap<TextStyleLook, Paint>()
-        fun paintFor(look: TextStyleLook): Paint = paints.getOrPut(look) {
+        fun newPaints() = LookPaints { look ->
             Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 textSize = (bodyPx * look.scale).coerceAtLeast(8f)
                 typeface = typefaceFor(layout.font, look.bold, look.italic, language, look.family)
@@ -747,6 +842,7 @@ internal object NativeReaderLayoutEngine {
                 fontFeatureSettings = if (look.smallCaps) "'smcp' 1" else null
             }
         }
+        val paints = newPaints()
         val titlePx = bodyPx * 0.78f
         val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             textSize = titlePx
@@ -781,8 +877,6 @@ internal object NativeReaderLayoutEngine {
         // moved `y` off the body line-height pitch so the next body paragraph snaps back cleanly.
         var offgrid = false
         var lastBodyBottom = 0f
-        var koParagraphSeen = false
-        var koAfterHeading = true
 
         fun flushPage(forceNextOffset: Int? = null) {
             if (lines.isEmpty() && decorations.isEmpty() && images.isEmpty() && boxes.isEmpty()) return
@@ -926,7 +1020,6 @@ internal object NativeReaderLayoutEngine {
             y += thickness
             marginsAtTop = false
             offgrid = true
-            koAfterHeading = true
         }
 
         // Fixture chapters (no native source) show their chapter title header.
@@ -958,35 +1051,15 @@ internal object NativeReaderLayoutEngine {
             offgrid = true
         }
 
-        chapter.forEachParagraph { index, start, paragraph ->
-            while (imageCursor < illustrations.size && illustrations[imageCursor].offset <= start) {
-                emitIllustration(illustrations[imageCursor++])
-            }
-            while (ruleCursor < rules.size && rules[ruleCursor].offset <= start) {
-                emitRule(rules[ruleCursor++])
-            }
+        // How a paragraph breaks into lines does not depend on where on the page it lands.
+        fun compose(index: Int, paragraph: String, afterBody: Boolean, paints: LookPaints): ComposedParagraph {
             val style = styles[index]
-            if (style?.breakBefore == true && (lines.isNotEmpty() || images.isNotEmpty())) {
-                if (continuous) {
-                    y += bodyPx * 1.4f
-                    pendingGap = 0f
-                } else {
-                    flushPage(start)
-                    marginsAtTop = true
-                }
-            }
-            if (isBlankParagraph(paragraph, style)) {
-                if (style != null) carriedBook = maxOf(carriedBook, style.spaceBefore * bodyPx, style.spaceBeforePct * pageWidth)
-                emitIllustrationsWithin(start + paragraph.length)
-                return@forEachParagraph
-            }
             val isHeading = style?.heading == true
             val isQuote = style?.quote == true
             val align = style?.align ?: TextAlign.START
             val look = style?.look ?: TextStyleLook.Plain
             val readerGap = style?.readerGap != false
-            val paint = paintFor(look)
-            val fm = paint.fontMetrics
+            val paint = paints.of(look)
             val fontSize = paint.textSize
             // Text paragraphs keep the reader's line spacing; headings and other blocks take the book's.
             val lineFactor = when {
@@ -997,8 +1070,6 @@ internal object NativeReaderLayoutEngine {
             val lineHeight = fontSize * lineFactor
             val hasBox = style != null && (style.background != null || style.borderTop > 0f || style.borderRight > 0f || style.borderBottom > 0f || style.borderLeft > 0f)
             val boxPadH = if (hasBox) bodyPx * 0.45f else 0f
-            val boxPadTop = if (hasBox) (style.padTop * bodyPx).coerceAtLeast(bodyPx * 0.3f) else 0f
-            val boxPadBottom = if (hasBox) (style.padBottom * bodyPx).coerceAtLeast(bodyPx * 0.3f) else 0f
             val (insetL, insetR) = insets(style?.insetStart ?: 0f, style?.insetEnd ?: 0f)
             val quoteLeft = if (isQuote) bodyPx * 1.6f else 0f
             val leftEdge = insetL + quoteLeft + boxPadH
@@ -1020,14 +1091,8 @@ internal object NativeReaderLayoutEngine {
                     hasIndents = hasChapterIndents,
                     firstCp = firstCp,
                     koIndent = koIndentCode,
-                    prevIsBodyPara = koParagraphSeen && !koAfterHeading,
+                    prevIsBodyPara = afterBody,
                 ) * fontSize
-            }
-            if (isHeading) {
-                koAfterHeading = true
-            } else if (!isQuote && readerGap) {
-                koParagraphSeen = true
-                koAfterHeading = false
             }
             // CSS letter spacing also follows the last character; centring goes by the ink.
             val trailing = (look.letterSpacing * fontSize).coerceAtLeast(0f)
@@ -1055,7 +1120,7 @@ internal object NativeReaderLayoutEngine {
                 FloatArray(paragraph.length).also { out ->
                     for (piece in list) {
                         val w = FloatArray(piece.end - piece.start)
-                        paintFor(piece.look).getTextWidths(paragraph, piece.start, piece.end, w)
+                        paints.of(piece.look).getTextWidths(paragraph, piece.start, piece.end, w)
                         w.copyInto(out, piece.start)
                     }
                 }
@@ -1063,7 +1128,7 @@ internal object NativeReaderLayoutEngine {
             val piecePaints: Array<Paint>? = pieces?.let { list ->
                 Array(paragraph.length) { paint }.also { arr ->
                     for (piece in list) {
-                        val p = paintFor(piece.look)
+                        val p = paints.of(piece.look)
                         for (k in piece.start until piece.end) arr[k] = p
                     }
                 }
@@ -1160,6 +1225,60 @@ internal object NativeReaderLayoutEngine {
                     }
                 }
             }
+            return ComposedParagraph(
+                lines = composedLines, ruby = rubyByLine, pieces = pieces, lineHeight = lineHeight, hasBox = hasBox,
+                insetL = insetL, insetR = insetR, leftEdge = leftEdge, availLineW = availLineW,
+                indent = effectiveIndent, trailing = trailing,
+            )
+        }
+        val composed = composeParagraphs(chapter, paints, ::newPaints, ::compose)
+
+        chapter.forEachParagraph { index, start, paragraph ->
+            while (imageCursor < illustrations.size && illustrations[imageCursor].offset <= start) {
+                emitIllustration(illustrations[imageCursor++])
+            }
+            while (ruleCursor < rules.size && rules[ruleCursor].offset <= start) {
+                emitRule(rules[ruleCursor++])
+            }
+            val style = styles[index]
+            if (style?.breakBefore == true && (lines.isNotEmpty() || images.isNotEmpty())) {
+                if (continuous) {
+                    y += bodyPx * 1.4f
+                    pendingGap = 0f
+                } else {
+                    flushPage(start)
+                    marginsAtTop = true
+                }
+            }
+            if (isBlankParagraph(paragraph, style)) {
+                if (style != null) carriedBook = maxOf(carriedBook, style.spaceBefore * bodyPx, style.spaceBeforePct * pageWidth)
+                emitIllustrationsWithin(start + paragraph.length)
+                return@forEachParagraph
+            }
+            val isHeading = style?.heading == true
+            val isQuote = style?.quote == true
+            val align = style?.align ?: TextAlign.START
+            val look = style?.look ?: TextStyleLook.Plain
+            val readerGap = style?.readerGap != false
+            val paint = paints.of(look)
+            val fm = paint.fontMetrics
+            val fontSize = paint.textSize
+            val done = requireNotNull(composed[index])
+            // Its lines are in the page from here on.
+            composed[index] = null
+            val composedLines = done.lines
+            val rubyByLine = done.ruby
+            val pieces = done.pieces
+            val lineHeight = done.lineHeight
+            val hasBox = done.hasBox
+            val boxPadTop = if (hasBox && style != null) (style.padTop * bodyPx).coerceAtLeast(bodyPx * 0.3f) else 0f
+            val boxPadBottom = if (hasBox && style != null) (style.padBottom * bodyPx).coerceAtLeast(bodyPx * 0.3f) else 0f
+            val insetL = done.insetL
+            val insetR = done.insetR
+            val leftEdge = done.leftEdge
+            val availLineW = done.availLineW
+            val effectiveIndent = done.indent
+            val trailing = done.trailing
 
             // Build PendingLines so heading break-after:avoid & page-bottom orphan avoidance can inspect height.
             data class PendingLine(
@@ -1191,7 +1310,7 @@ internal object NativeReaderLayoutEngine {
                     val s = maxOf(piece.start, cursor)
                     val e = minOf(piece.end, lineEnd)
                     if (e <= s) return@mapNotNull null
-                    val p = paintFor(piece.look)
+                    val p = paints.of(piece.look)
                     sizeRatio = maxOf(sizeRatio, p.textSize / fontSize)
                     NativeStyleRun(
                         start = s - cursor,
@@ -1282,7 +1401,7 @@ internal object NativeReaderLayoutEngine {
                 quoteBottomOnPage = Float.NaN
             }
             fun commitBlockBox() {
-                if (hasBox && !boxTopOnPage.isNaN() && boxBottomOnPage > boxTopOnPage) {
+                if (hasBox && style != null && !boxTopOnPage.isNaN() && boxBottomOnPage > boxTopOnPage) {
                     boxes.add(
                         NativeBlockBox(
                             left = insetL,

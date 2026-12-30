@@ -703,7 +703,10 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         history.hour = trackerSettings.dayStartHour
         history.cutter = { book -> matcherInstance?.let { chineseCutterFor(book, it) } }
         history.queue { history.status() }
-        history.tidy()
+        viewModelScope.launch {
+            FirstScreen.await()
+            history.tidy()
+        }
         runLibraryTask(null) {
             // Phase 1: fast Home-critical state (books, places, today/all-time stats, prefs)
             // so Home renders immediately without waiting on Anki IPC, DictionaryEngine, or VocabMatcher.
@@ -749,7 +752,13 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             this.popupSettings = phase1.popup
             this.dictAutoCheckUpdates = phase1.dictAutoCheck
             ready = true
-            makeCovers(clean = true)
+            StartSteps.mark("shelf")
+            // Home shows some of what comes next, so there it is not put off.
+            if (!FirstHome.expected) FirstScreen.await()
+            viewModelScope.launch {
+                FirstScreen.await()
+                makeCovers(clean = true)
+            }
 
             // Phase 2: background hydration (dictionaries, vocabulary, cached Anki snapshot,
             // VocabMatcher, shelf summaries, audio/catalogue Keystore configs, model disk presence).
@@ -832,6 +841,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 if (loaded.hasKiwi && kiwiState == LtpModelState.Missing) kiwiState = LtpModelState.Ready
                 if (loaded.hasSudachi && sudachiState == LtpModelState.Missing) sudachiState = LtpModelState.Ready
             }
+            StartSteps.mark("background")
             this.dictionaries = loaded.dicts
             popupSettings.freqSortDictId?.let { id ->
                 if (loaded.dicts.any { it.id == id }) {
@@ -866,7 +876,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 }
             }
             vocabVersion++
+            FirstHome.libraryRead()
             review.open()
+            FirstScreen.await()
             history.reconcile()
             // Refresh live AnkiDroid decks/models off the critical startup path.
             if (loaded.anki.config.enabled && loaded.anki.connection == AnkiConnectionState.Ready) {
@@ -3204,8 +3216,10 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     fun warmReaderLookupContext(bookId: String) {
         val bookLang = books.firstOrNull { it.id == bookId }?.language
         viewModelScope.launch(Dispatchers.IO) {
+            FirstScreen.await()
             if (bookLang != null) ensureModelLoadedFor(bookLang)
             quietly { io.github.caocaochan.hanstat.readerbridge.warmVocabTables() }
+            if (bookLang?.isChinese == true) quietly { io.github.caocaochan.hanstat.readerbridge.warmChineseLookup() }
             quietly { stats.warmLookupCounts() }
             ensureLibraryWordCountsAsync()
             ensureBookWordCountsAsync(bookId)
@@ -8046,22 +8060,28 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     }
 
     fun cachedSession(book: ImportedBook): NativeBookSession? {
-        val key = "${book.id}/${book.options.encoding.name}/${book.options.language.name}"
+        val key = book.sessionKey
         return synchronized(sessionLock) {
-            if (cachedSessionKey == key) cachedSession else null
+            if (cachedSessionKey == key) cachedSession else LastBook.take(key, wait = false)?.also { keepSession(key, it) }
         }
     }
 
+    /** Under [sessionLock]. */
+    private fun keepSession(key: String, session: NativeBookSession) {
+        cachedSession?.reader?.destroy()
+        cachedSessionKey = key
+        cachedSession = session
+    }
+
     fun openSession(book: ImportedBook): NativeBookSession {
-        val key = "${book.id}/${book.options.encoding.name}/${book.options.language.name}"
+        val key = book.sessionKey
         synchronized(sessionLock) {
             if (cachedSessionKey == key) {
                 cachedSession?.let { return it }
             }
-            val created = NativeBookSession(book.open(), key)
-            cachedSession?.reader?.destroy()
-            cachedSessionKey = key
-            cachedSession = created
+            val created = LastBook.take(key, wait = true) ?: NativeBookSession(book.open(), key)
+            keepSession(key, created)
+            StartSteps.mark("book")
             return created
         }
     }

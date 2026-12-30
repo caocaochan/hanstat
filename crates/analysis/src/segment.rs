@@ -341,13 +341,7 @@ impl Segmenter {
                     .map(|(i, _)| i)
                     .eq(folded.char_indices().map(|(i, _)| i)));
         if same_offsets {
-            make_tokens(
-                s,
-                toks,
-                idiom_matcher()
-                    .find_iter(folded.as_ref())
-                    .map(|m| (m.start(), m.end())),
-            )
+            make_tokens(s, toks, crate::lexicon::idioms_in(folded.as_ref()))
         } else {
             // A character changed its UTF-8 length when folded: go by character index.
             let so: Vec<usize> = s.char_indices().map(|(i, _)| i).chain([s.len()]).collect();
@@ -357,9 +351,8 @@ impl Segmenter {
                 .chain([folded.len()])
                 .collect();
             let ci = |b: usize| fo.binary_search(&b).ok();
-            let spans: Vec<(usize, usize)> = idiom_matcher()
-                .find_iter(folded.as_ref())
-                .filter_map(|m| Some((so[ci(m.start())?], so[ci(m.end())?])))
+            let spans: Vec<(usize, usize)> = crate::lexicon::idioms_in(folded.as_ref())
+                .filter_map(|(a, b)| Some((so[ci(a)?], so[ci(b)?])))
                 .collect();
             make_tokens(s, toks, spans.into_iter())
         }
@@ -461,17 +454,6 @@ fn split_scripts(toks: Vec<&str>) -> Vec<&str> {
         out.push(&t[start..]);
     }
     out
-}
-
-/// The idioms of `data/chengyu.txt` (Simplified), built once.
-fn idiom_matcher() -> &'static aho_corasick::AhoCorasick {
-    static AC: OnceLock<aho_corasick::AhoCorasick> = OnceLock::new();
-    AC.get_or_init(|| {
-        aho_corasick::AhoCorasick::builder()
-            .match_kind(aho_corasick::MatchKind::LeftmostLongest)
-            .build(crate::lexicon::chengyu())
-            .expect("idiom list")
-    })
 }
 
 /// `toks` (tiling `s`) with each of `spans` (byte ranges of `s`, in order,

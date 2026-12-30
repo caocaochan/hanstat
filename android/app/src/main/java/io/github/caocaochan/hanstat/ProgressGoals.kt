@@ -45,7 +45,7 @@ private fun HomeGoal(model: OfflineLibraryModel, language: BookLanguage) {
     LaunchedEffect(model.statsVersion, model.vocabVersion, model.books, model.history.goalVersion, model.trackerSettings.dayStartHour) {
         while (true) {
             val ok = try {
-                data = model.progressGoals(code, JSONObject())
+                data = FirstHome.loading { model.progressGoals(code, JSONObject()) }
                 error = null
                 true
             } catch (e: CancellationException) { throw e }
