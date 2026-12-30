@@ -453,17 +453,17 @@ internal object ReaderTypefaces {
         val family = PlatformFontFamily.Builder(regular)
         val boldFace = closest(targetBold)
         if (boldFace != null && weightOf(boldFace, targetBold) >= 600 && weightOf(boldFace, targetBold) != regular.style.weight) {
-            runCatching { family.addFont(font(boldFace, targetBold)) }
+            quietly { family.addFont(font(boldFace, targetBold)) }
         }
         // The font's own italics; without them the platform slants the upright.
         val italics = faces.filterNot { it in upright }
         val italicFace = closest(targetReg, italics)
         if (italicFace != null) {
-            runCatching { family.addFont(font(italicFace, targetReg)) }
+            quietly { family.addFont(font(italicFace, targetReg)) }
             val boldItalic = closest(targetBold, italics)
             if (boldItalic != null && weightOf(boldItalic, targetBold) >= 600 &&
                 weightOf(boldItalic, targetBold) != weightOf(italicFace, targetReg)
-            ) runCatching { family.addFont(font(boldItalic, targetBold)) }
+            ) quietly { family.addFont(font(boldItalic, targetBold)) }
         }
         // Without a bold face the platform makes one (fake bold) for weight 700.
         return Typeface.CustomFallbackBuilder(family.build())

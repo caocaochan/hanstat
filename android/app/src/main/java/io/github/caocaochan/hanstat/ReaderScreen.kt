@@ -4487,7 +4487,7 @@ private fun rememberFullscreenDeviceStatus(
                 addAction(Intent.ACTION_TIMEZONE_CHANGED)
             }
             ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
-            onDispose { runCatching { context.unregisterReceiver(receiver) } }
+            onDispose { quietly { context.unregisterReceiver(receiver) } }
         }
     }
 
@@ -4518,7 +4518,7 @@ private fun rememberFullscreenDeviceStatus(
                 batteryPercent = pct
                 batteryCharging = chg
             }
-            onDispose { runCatching { context.unregisterReceiver(receiver) } }
+            onDispose { quietly { context.unregisterReceiver(receiver) } }
         }
     }
     return FullscreenDeviceStatus(clockText, batteryPercent, batteryCharging)

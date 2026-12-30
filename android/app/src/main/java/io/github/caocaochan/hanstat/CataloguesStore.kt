@@ -265,7 +265,7 @@ internal class CataloguesStore(context: Context, accountPrefsName: String = "duc
                     }
                     val data = out.toByteArray()
                     coverCacheDir.mkdirs()
-                    runCatching { cached.writeBytes(data) }
+                    quietly { cached.writeBytes(data) }
                     data
                 } finally {
                     conn.disconnect()
@@ -743,7 +743,7 @@ internal class CataloguesStore(context: Context, accountPrefsName: String = "duc
             )
             if (includeAudio && !lesson.audioUrl.isNullOrBlank() && lesson.audioUrl.startsWith(DU_STATIC)) {
                 onProgress("Downloading audio ${idx + 1} of ${readable.size}…")
-                runCatching {
+                quietly {
                     val mp3Bytes = fetchBytes(lesson.audioUrl, maxBytes = 30 * 1024 * 1024)
                     val tmpMp3 = File(stagingDir, "du_audio_${course.id}_${idx}_${System.nanoTime()}.mp3")
                     tmpMp3.writeBytes(mp3Bytes)
@@ -845,7 +845,7 @@ internal class CataloguesStore(context: Context, accountPrefsName: String = "duc
     }
 
     fun saveDuChineseEstimates(estimates: Map<ULong, DuChineseEstimate>) {
-        runCatching {
+        quietly {
             duEstimateCacheDir.mkdirs()
             val root = JSONObject()
             estimates.forEach { (id, est) ->
@@ -882,7 +882,7 @@ internal class CataloguesStore(context: Context, accountPrefsName: String = "duc
 
     private fun writeCachedDuCrd(lessonId: String, hash: String, bytes: ByteArray) {
         if (lessonId.isBlank() || hash.isBlank()) return
-        runCatching {
+        quietly {
             duCrdCacheDir.mkdirs()
             val f = duCrdCacheFile(lessonId, hash)
             val tmp = File(duCrdCacheDir, "${f.name}.tmp")
@@ -922,7 +922,7 @@ internal class CataloguesStore(context: Context, accountPrefsName: String = "duc
     }
 
     private fun saveCachedDuLessons(courseId: ULong, fetchedSec: Long, lessons: List<DuChineseLesson>) {
-        runCatching {
+        quietly {
             duLessonsCacheDir.mkdirs()
             val arr = JSONArray()
             lessons.forEach { l ->

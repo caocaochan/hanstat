@@ -145,7 +145,7 @@ class EInkPagesTest {
                 assertTrue("$blocks", script.row && blocks.none { it.label == "台 秘 了解" })
                 val content = blocks.last().bottom
                 for (height in blocks.maxOf { it.bottom - it.top } + (60 * dp).toInt()..(1200 * dp).toInt() step 5) {
-                    val pages = breakPages(blocks, marks!!.tabs, content, height, 0)
+                    val pages = breakPages(blocks, marks.tabs, content, height, 0)
                     assertEquals(1, pages.count { script.top >= it.start && script.bottom <= it.end })
                     for (at in blocks.indices.drop(1)) {
                         val (name, control) = blocks[at - 1] to blocks[at]

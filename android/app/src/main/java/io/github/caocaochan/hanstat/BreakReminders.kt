@@ -456,7 +456,7 @@ internal class BreakReminderController {
                         }
                     }
                     player = mp
-                    runCatching { mp.start() }
+                    quietly { mp.start() }
                 }
             }
             active = ActiveBreakReminder(
@@ -493,8 +493,8 @@ internal class BreakReminderController {
 
     private fun stopPlayback() {
         player?.let { mp ->
-            runCatching { if (mp.isPlaying) mp.stop() }
-            runCatching { mp.release() }
+            quietly { if (mp.isPlaying) mp.stop() }
+            quietly { mp.release() }
         }
         player = null
         if (pausedReadAloud) {

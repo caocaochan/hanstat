@@ -471,13 +471,13 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
 
     private fun forgetEdits(bookId: String) {
         bookMetaTs.edit { listOf("title", "author", "series").forEach { remove("$it:$bookId") } }
-        runCatching { covers.forget(bookId) }
+        quietly { covers.forget(bookId) }
     }
 
     /** What the user chose for a book goes over to its new edition. IO only. */
     private fun carryEdits(from: ImportedBook, to: ImportedBook): ImportedBook {
         for (kind in listOf("title", "author", "series")) touchBookMetaTs(kind, to.id, getBookMetaTs(kind, from.id))
-        runCatching { covers.rekey(from.id, to.id) }
+        quietly { covers.rekey(from.id, to.id) }
         return storage.updateShelf(
             to,
             title = from.title.takeIf { getBookMetaTs("title", from.id) > 0L },
@@ -543,7 +543,17 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         viewModelScope.launch {
             edited = try {
                 val before = changeBook(id, edit) ?: return@launch
-                Edited(edit.said) { viewModelScope.launch { runCatching { changeBook(id, before) } } }
+                Edited(edit.said) {
+                    viewModelScope.launch {
+                        try {
+                            changeBook(id, before)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (failure: Exception) {
+                            edited = Edited("The change was not undone: ${bookError(failure)}", null)
+                        }
+                    }
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -826,7 +836,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             popupSettings.freqSortDictId?.let { id ->
                 if (loaded.dicts.any { it.id == id }) {
                     viewModelScope.launch(Dispatchers.IO) {
-                        runCatching { dictStore.setFreqSort(id) }
+                        quietly { dictStore.setFreqSort(id) }
                     }
                 }
             }
@@ -874,7 +884,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             }
             // Warm lookup tables & library word counts quietly in the background after initial paint.
             viewModelScope.launch(Dispatchers.IO) {
-                runCatching { io.github.caocaochan.hanstat.readerbridge.warmVocabTables() }
+                quietly { io.github.caocaochan.hanstat.readerbridge.warmVocabTables() }
                 ensureLibraryWordCountsAsync()
             }
             // Lazily analyze any uncached imported books in the background so shelf coverage is ready.
@@ -2104,7 +2114,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             moveSavedItems(previous, book, remapSpine)
             synchronized(sessionLock) {
                 if (cachedSessionKey == previous.positionKey) {
-                    runCatching { cachedSession?.reader?.close() }
+                    quietly { cachedSession?.reader?.close() }
                     cachedSession = null
                     cachedSessionKey = null
                 }
@@ -2866,10 +2876,21 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         batchReanalyseJob?.cancel()
         batchReanalysing = true
         batchReanalyseJob = viewModelScope.launch {
+            val failed = mutableListOf<String>()
             try {
                 targets.forEachIndexed { idx, book ->
                     analysisProgress = "Reanalysing ${idx + 1} of ${targets.size}: ${book.title}"
-                    runCatching { reanalyzeBook(book) }
+                    try {
+                        reanalyzeBook(book)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        android.util.Log.w("Yedu", "Not reanalysed", failure)
+                        failed += book.title
+                    }
+                }
+                if (failed.isNotEmpty()) {
+                    edited = Edited(if (failed.size == 1) "“${failed.single()}” could not be reanalysed." else "${failed.size} books could not be reanalysed.", null)
                 }
             } finally {
                 batchReanalysing = false
@@ -3134,8 +3155,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             val added = next.collapsedDictIds - prev.collapsedDictIds
             val removed = prev.collapsedDictIds - next.collapsedDictIds
             viewModelScope.launch(Dispatchers.IO) {
-                for (id in added) runCatching { dictStore.setCollapsed(id, true) }
-                for (id in removed) runCatching { dictStore.setCollapsed(id, false) }
+                for (id in added) quietly { dictStore.setCollapsed(id, true) }
+                for (id in removed) quietly { dictStore.setCollapsed(id, false) }
             }
         }
         if (freqSortChanged) {
@@ -3143,7 +3164,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 dictionaries.any { it.id == wanted }
             }
             viewModelScope.launch(Dispatchers.IO) {
-                runCatching { dictStore.setFreqSort(id) }
+                quietly { dictStore.setFreqSort(id) }
             }
         }
         if (infoChanged) lookupsVersion++
@@ -3161,7 +3182,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     private val libraryWordCountsLoading = java.util.concurrent.atomic.AtomicBoolean(false)
     private val bookWordCounts = object : android.util.LruCache<String, WordCounts>(4) {
         override fun entryRemoved(evicted: Boolean, key: String, oldValue: WordCounts, newValue: WordCounts?) {
-            if (oldValue !== newValue) runCatching { oldValue.close() }
+            if (oldValue !== newValue) quietly { oldValue.close() }
         }
     }
     private val bookWordCountsLoading = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
@@ -3184,8 +3205,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val bookLang = books.firstOrNull { it.id == bookId }?.language
         viewModelScope.launch(Dispatchers.IO) {
             if (bookLang != null) ensureModelLoadedFor(bookLang)
-            runCatching { io.github.caocaochan.hanstat.readerbridge.warmVocabTables() }
-            runCatching { stats.warmLookupCounts() }
+            quietly { io.github.caocaochan.hanstat.readerbridge.warmVocabTables() }
+            quietly { stats.warmLookupCounts() }
             ensureLibraryWordCountsAsync()
             ensureBookWordCountsAsync(bookId)
         }
@@ -3780,7 +3801,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         cachedMp3.parentFile?.mkdirs()
         if (cfg.useAzure) {
             if (cachedMp3.isFile && cachedMp3.length() > 64L) return cachedMp3
-            runCatching {
+            quietly {
                 audioStore.synthesizeAzureSentence(
                     cfg.azureRegion, cfg.azureKey, cfg.voiceFor(language), cfg.rateFor(language), clean, cachedMp3,
                 )
@@ -3833,37 +3854,40 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             var extractedFile: File? = null
             val fallbackMp3 = File(dir, "yedu_sent_$hashHex.mp3")
             val fallbackWav = File(dir, "yedu_sent_$hashHex.wav")
-            runCatching {
-                val matchedBook = ctx.bookId?.let { id -> books.firstOrNull { it.id == id } }
-                extractedFile = if (matchedBook != null) {
-                    audioStore.findOrExtractSentenceAudio(
-                        book = matchedBook,
-                        spine = ctx.chapterSpine,
-                        sentenceText = sentenceText,
-                        destDir = dir,
-                        baseName = "yedu_sent_$hashHex",
-                        config = cfg,
-                    )
-                } else null
-                val clipFile = extractedFile
-                if (clipFile != null && clipFile.isFile && clipFile.length() > 64L) {
-                    give(clipFile, "yedu_sentence_$hashHex")?.let { sentenceTag = it }
-                } else if (cfg.useAzure) {
-                    audioStore.synthesizeAzureSentence(cfg.azureRegion, cfg.azureKey, voice, rate, sentenceText, fallbackMp3)
-                    give(fallbackMp3, "yedu_sentence_$hashHex")?.let { sentenceTag = it }
-                }
-            }
-            // As for the word: the device voice stands in while Azure can't be reached.
-            if (sentenceTag.isEmpty()) {
-                runCatching {
-                    if (synthesizeSystemTtsToFile(sentenceText, language, fallbackWav)) {
-                        give(fallbackWav, "yedu_sentence_$hashHex")?.let { sentenceTag = it }
+            try {
+                quietly {
+                    val matchedBook = ctx.bookId?.let { id -> books.firstOrNull { it.id == id } }
+                    extractedFile = if (matchedBook != null) {
+                        audioStore.findOrExtractSentenceAudio(
+                            book = matchedBook,
+                            spine = ctx.chapterSpine,
+                            sentenceText = sentenceText,
+                            destDir = dir,
+                            baseName = "yedu_sent_$hashHex",
+                            config = cfg,
+                        )
+                    } else null
+                    val clipFile = extractedFile
+                    if (clipFile != null && clipFile.isFile && clipFile.length() > 64L) {
+                        give(clipFile, "yedu_sentence_$hashHex")?.let { sentenceTag = it }
+                    } else if (cfg.useAzure) {
+                        audioStore.synthesizeAzureSentence(cfg.azureRegion, cfg.azureKey, voice, rate, sentenceText, fallbackMp3)
+                        give(fallbackMp3, "yedu_sentence_$hashHex")?.let { sentenceTag = it }
                     }
                 }
+                // As for the word: the device voice stands in while Azure can't be reached.
+                if (sentenceTag.isEmpty()) {
+                    quietly {
+                        if (synthesizeSystemTtsToFile(sentenceText, language, fallbackWav)) {
+                            give(fallbackWav, "yedu_sentence_$hashHex")?.let { sentenceTag = it }
+                        }
+                    }
+                }
+            } finally {
+                extractedFile?.delete()
+                fallbackMp3.delete()
+                fallbackWav.delete()
             }
-            extractedFile?.delete()
-            fallbackMp3.delete()
-            fallbackWav.delete()
             if (sentenceTag.isEmpty()) missing.add("sentence audio unavailable")
         }
         return Triple(wordTag, sentenceTag, missing)
@@ -4062,7 +4086,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             val fd = try {
                 pfd.detachFd()
             } catch (e: Throwable) {
-                runCatching { pfd.close() }
+                quietly { pfd.close() }
                 throw e
             }
             dictStore.importZipFd(fd)
@@ -4723,16 +4747,16 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val todayEpoch = localReadingDayEpoch(ts.dayStartHour)
         val nowMs = System.currentTimeMillis()
         viewModelScope.launch {
+            // Nothing is cleared without a safety copy.
+            try {
+                withContext(Dispatchers.IO) { stats.copyTo(File(appContext.filesDir, "backups/reading_stats-before-reset-$nowMs.db")) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                edited = Edited("Your reading stats were not reset, because the safety copy failed: ${bookError(failure)}", null)
+                return@launch
+            }
             val (updated, allTime, secs) = withContext(Dispatchers.IO) {
-                // Save a pre-reset stats backup before clearing local reading statistics.
-                runCatching {
-                    val dbFile = appContext.getDatabasePath("reading_stats.db")
-                    if (dbFile.isFile) {
-                        val backupDir = File(appContext.filesDir, "backups").apply { mkdirs() }
-                        val dest = File(backupDir, "reading_stats-before-reset-$nowMs.db")
-                        dbFile.copyTo(dest, overwrite = true)
-                    }
-                }
                 stats.resetAllStats()
                 history.reconcile()
                 tombstonesStore.recordStatsReset(nowMs)
@@ -4872,7 +4896,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     progressShelf = null
                 }
             }
-            runCatching { io.github.caocaochan.hanstat.readerbridge.progressTrimMemory() }
+            quietly { io.github.caocaochan.hanstat.readerbridge.progressTrimMemory() }
         }
     }
 
@@ -4895,7 +4919,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         wordStatusCache.evictAll()
         knownWordsSearchCache.evictAll()
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching { comicOcrStore.unload() }
+            quietly { comicOcrStore.unload() }
         }
     }
 
@@ -5390,7 +5414,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 }
                 synchronized(sessionLock) {
                     if (cachedSessionKey == previous.positionKey) {
-                        runCatching { cachedSession?.reader?.close() }
+                        quietly { cachedSession?.reader?.close() }
                         cachedSession = null
                         cachedSessionKey = null
                     }
@@ -5512,7 +5536,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             for (book in targets) {
                 synchronized(sessionLock) {
                     if (cachedSessionKey == book.positionKey) {
-                        runCatching { cachedSession?.reader?.close() }
+                        quietly { cachedSession?.reader?.close() }
                         cachedSession = null
                         cachedSessionKey = null
                     }
@@ -5593,7 +5617,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 for ((rel, file) in localAudio) {
                     val delTs = maxOf(wildTs, files[rel] ?: 0L)
                     if (delTs > 0L && delTs > file.lastModified()) {
-                        runCatching { file.delete() }
+                        quietly { file.delete() }
                     }
                 }
             }
@@ -5632,7 +5656,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 if (merged.shouldDeleteLocalBook(book.id)) {
                     synchronized(sessionLock) {
                         if (cachedSessionKey == book.positionKey) {
-                            runCatching { cachedSession?.reader?.close() }
+                            quietly { cachedSession?.reader?.close() }
                             cachedSession = null
                             cachedSessionKey = null
                         }
@@ -7438,7 +7462,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
         val vnRaw = incoming.optString("vn_settings_json", "").trim()
         if (vnRaw.startsWith("{")) {
-            runCatching {
+            quietly {
                 val vn = JSONObject(vnRaw)
                 editor.putString("vn_settings_json_full", vnRaw)
                 val bg = vn.optString("background", "").trim()
@@ -7493,7 +7517,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         var nextBar: ReaderBottomBarSettings? = null
         val bbRaw = incoming.optString("bottom_bar", "").trim()
         if (bbRaw.startsWith("{")) {
-            runCatching {
+            quietly {
                 val b = JSONObject(bbRaw)
                 val cur = trackerStore.loadBottomBar()
                 val parsed = cur.copy(
@@ -8363,7 +8387,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             pendingDeleteUndo = null
             val nowMs = System.currentTimeMillis()
             for (book in pending.books) {
-                runCatching {
+                quietly {
                     if (pending.deleteAllDevices) {
                         tombstonesStore.recordBookDeletedAll(book.id, nowMs)
                     } else if (isSyncActive) {

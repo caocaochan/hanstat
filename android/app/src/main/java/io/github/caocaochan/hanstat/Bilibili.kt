@@ -417,7 +417,7 @@ internal object BiliPictures {
                 val file = File(dir, name)
                 val bytes = if (file.isFile) runCatching { file.readBytes() }.getOrNull() else fetch(from)?.also {
                     dir.mkdirs()
-                    runCatching { file.writeBytes(it) }
+                    quietly { file.writeBytes(it) }
                     trim(dir)
                 }
                 val options = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.HARDWARE }

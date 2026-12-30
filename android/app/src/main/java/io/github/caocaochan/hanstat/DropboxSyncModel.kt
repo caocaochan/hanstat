@@ -430,16 +430,19 @@ internal class DropboxSyncModel(
         if (!config.connected) return
         say(null)
         start("${SyncJob.DropboxKey}:${entry.id}", failed = { text, _ -> fail("“${entry.title}” was not downloaded: $text") }) { dropbox, _ ->
+            val missed = mutableListOf<String>()
             withContext(Dispatchers.IO) {
                 fetchBook(dropbox, entry, DropboxSpan(entry.title, 0u, entry.file.bytes), manual = true)
-                entry.offer.shelf?.let { runCatching { library.applyShelf(entry.id, it) } }
-                entry.offer.savedItems?.takeIf { it.isNotEmpty() }?.let { runCatching { library.mergeSavedItems(entry.id, it) } }
+                entry.offer.shelf?.let { dropbox.each(missed, "Its shelf details were not taken over") { library.applyShelf(entry.id, it) } }
+                entry.offer.savedItems?.takeIf { it.isNotEmpty() }?.let {
+                    dropbox.each(missed, "Its saved passages were not taken over") { library.mergeSavedItems(entry.id, it) }
+                }
                 if (entry.offer.place != null) {
                     val expected = withContext(Dispatchers.Main) { library.currentPlace(entry.id) }
-                    runCatching { library.receivePlace(entry.offer, expected) }
+                    dropbox.each(missed, "Your place in it was not taken over") { library.receivePlace(entry.offer, expected) }
                 }
             }
-            say("“${entry.title}” is now on this phone.")
+            say((listOf("“${entry.title}” is now on this phone.") + missed).joinToString("\n"))
         }
     }
 
@@ -738,7 +741,7 @@ internal class DropboxSyncModel(
                     when (comparePlaces(localPlace, book.place)) {
                         LanPlaceChange.Apply -> {
                             val expected = withContext(Dispatchers.Main) { library.currentPlace(bookId) }
-                            if (runCatching { library.receivePlace(book.toOffer(), expected) }.getOrDefault(false)) {
+                            if (dropbox.each(warnings, "The place in “${localBooks.getValue(bookId).title}” was not synced") { library.receivePlace(book.toOffer(), expected) } == true) {
                                 placesUpdated++
                                 conflictsByBook.remove(bookId to remote.deviceId)
                             }
@@ -762,7 +765,7 @@ internal class DropboxSyncModel(
                                 )
                             } else {
                                 val expected = withContext(Dispatchers.Main) { library.currentPlace(bookId) }
-                                if (runCatching { library.receivePlace(book.toOffer(), expected) }.getOrDefault(false)) {
+                                if (dropbox.each(warnings, "The place in “${localBooks.getValue(bookId).title}” was not synced") { library.receivePlace(book.toOffer(), expected) } == true) {
                                     placesUpdated++
                                 }
                             }
@@ -772,15 +775,19 @@ internal class DropboxSyncModel(
                 }
 
                 if (prefs.shelf && book.options != null) {
-                    runCatching { library.applyOptions(bookId, book.options, book.optionsUpdatedAt) }
+                    dropbox.each(warnings, "The import options of “${localBooks.getValue(bookId).title}” were not synced") {
+                        library.applyOptions(bookId, book.options, book.optionsUpdatedAt)
+                    }
                 }
 
                 if (prefs.shelf && book.shelf != null) {
-                    runCatching { library.applyShelf(bookId, book.shelf) }
+                    dropbox.each(warnings, "The shelf details of “${localBooks.getValue(bookId).title}” were not synced") {
+                        library.applyShelf(bookId, book.shelf)
+                    }
                 }
 
                 if (prefs.savedItems && book.savedItems.isNotEmpty()) {
-                    if (runCatching { library.mergeSavedItems(bookId, book.savedItems) }.getOrDefault(false)) {
+                    if (dropbox.each(warnings, "The saved passages of “${localBooks.getValue(bookId).title}” were not synced") { library.mergeSavedItems(bookId, book.savedItems) } == true) {
                         savedMerged++
                     }
                 }
@@ -1006,7 +1013,7 @@ internal class DropboxSyncModel(
         val files = SyncFiles(appContext)
             .syncCloud(library.dictStore.openEngine(), dropbox, prefs, currentConfig.dictBytesAllowed, theirCovers)
         library.makeCovers()
-        if (files.dictionariesChanged) runCatching { library.reloadDictionariesFromDisk() }
+        if (files.dictionariesChanged) dropbox.each(warnings, "The new dictionaries could not be opened") { library.reloadDictionariesFromDisk() }
         warnings.addAll(files.warnings)
         dropbox.clockWarning()?.let { warnings += it }
         // Throws the reason if the connection is gone.
@@ -1112,7 +1119,7 @@ internal class DropboxSyncModel(
                 dropbox.put(ownExtraPath, extraBytes)
             }
         } else if (ownHadExtra) {
-            runCatching { dropbox.delete(ownExtraPath) }
+            quietly { dropbox.delete(ownExtraPath) }
         }
         dropbox.put(ownPath, uploadBytes)
         if (exportedPlaceRevisions.isNotEmpty()) {
@@ -1176,13 +1183,13 @@ internal class DropboxSyncModel(
             val moved = runCatching { dropbox.rename(fromPath, toPath) }.getOrNull()
             if (moved == false) {
                 // Destination already exists in `/assets/dicts`; remove the legacy duplicate.
-                runCatching { dropbox.delete(fromPath) }
+                quietly { dropbox.delete(fromPath) }
             } else if (moved == null) {
                 allHandled = false
             }
         }
         if (allHandled) {
-            runCatching { dropbox.delete(DropboxLegacyAndroidDictsFolder) }
+            quietly { dropbox.delete(DropboxLegacyAndroidDictsFolder) }
             prefs.edit().putBoolean("migrated_dicts_folder_v1", true).apply()
         }
     }

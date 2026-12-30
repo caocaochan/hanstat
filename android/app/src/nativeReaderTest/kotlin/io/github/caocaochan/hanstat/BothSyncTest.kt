@@ -187,7 +187,7 @@ class BothSyncTest {
                     assertEquals(120, state.book("one").getInt("seconds"))
                     assertEquals(41, state.getInt("goal"))
                     assertEquals(3, library.currentPlace(one.id)!!.position.spine.toInt())
-                    assertEquals(120, library.bookSeconds[one.id]?.toInt())
+                    assertEquals(120, library.bookSeconds[one.id])
                     assertEquals(41, library.trackerSettings.dailyGoalMinutes)
                 }
                 same(pc("look"))

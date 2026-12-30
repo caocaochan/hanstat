@@ -34,7 +34,7 @@ internal object BooxPlatform {
         // when targetSdk >= 30, causing View.invalidate(int), ViewUpdateHelper, and DeviceController
         // methods to resolve as null and silently no-op.
         if (isBooxDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            runCatching { HiddenApiBypass.addHiddenApiExemptions("L") }
+            quietly { HiddenApiBypass.addHiddenApiExemptions("L") }
         }
     }
 
@@ -186,8 +186,8 @@ internal object BooxPlatform {
         return runCatching {
             when (mode) {
                 BooxRefreshMode.SystemDefault -> {
-                    runCatching { EpdController.clearAppScopeUpdate(true) }
-                    if (view != null) runCatching { EpdController.resetViewUpdateMode(view) }
+                    quietly { EpdController.clearAppScopeUpdate(true) }
+                    if (view != null) quietly { EpdController.resetViewUpdateMode(view) }
                     true
                 }
                 BooxRefreshMode.Normal -> {
@@ -241,9 +241,9 @@ internal object BooxPlatform {
 
     fun clearRefreshMode(view: View?) {
         if (!hasNativeEpdDriver) return
-        runCatching { EpdController.clearAppScopeUpdate(true) }
+        quietly { EpdController.clearAppScopeUpdate(true) }
         if (view != null) {
-            runCatching { EpdController.resetViewUpdateMode(view) }
+            quietly { EpdController.resetViewUpdateMode(view) }
         }
     }
 
@@ -271,7 +271,7 @@ internal object BooxPlatform {
 
     fun applyDither(enabled: Boolean) {
         if (!hasNativeEpdDriver) return
-        runCatching { EpdController.enableDither(enabled) }
+        quietly { EpdController.enableDither(enabled) }
     }
 
     fun requestRegalRepaint(view: View?): Boolean {
@@ -357,7 +357,7 @@ internal object BooxPlatform {
         if (!hasNativeEpdDriver || !caps.supportsCtmFrontLight || caps.coldValues.isEmpty()) return false
         val value = caps.coldValues[index.coerceIn(0, caps.coldValues.lastIndex)]
         return runCatching {
-            if (value > 0) runCatching { FrontLightController.openColdLight() }
+            if (value > 0) quietly { FrontLightController.openColdLight() }
             FrontLightController.setColdLightDeviceValue(context, value)
         }.getOrDefault(false)
     }
@@ -366,7 +366,7 @@ internal object BooxPlatform {
         if (!hasNativeEpdDriver || !caps.supportsCtmFrontLight || caps.warmValues.isEmpty()) return false
         val value = caps.warmValues[index.coerceIn(0, caps.warmValues.lastIndex)]
         return runCatching {
-            if (value > 0) runCatching { FrontLightController.openWarmLight() }
+            if (value > 0) quietly { FrontLightController.openWarmLight() }
             FrontLightController.setWarmLightDeviceValue(context, value)
         }.getOrDefault(false)
     }
@@ -375,7 +375,7 @@ internal object BooxPlatform {
         if (!hasNativeEpdDriver || !caps.supportsSingleFrontLight) return false
         val clamped = value.coerceIn(caps.brightnessMin, caps.brightnessMax)
         return runCatching {
-            if (clamped > caps.brightnessMin) runCatching { FrontLightController.turnOn(context) }
+            if (clamped > caps.brightnessMin) quietly { FrontLightController.turnOn(context) }
             FrontLightController.setBrightness(context, clamped)
         }.getOrDefault(false)
     }

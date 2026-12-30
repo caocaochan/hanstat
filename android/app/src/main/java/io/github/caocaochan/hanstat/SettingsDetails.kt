@@ -1674,7 +1674,7 @@ private fun VoiceSettingsScreen(
     var previewPlayer by remember { mutableStateOf<android.media.MediaPlayer?>(null) }
     DisposableEffect(Unit) {
         onDispose {
-            runCatching { previewPlayer?.stop(); previewPlayer?.release() }
+            quietly { previewPlayer?.stop(); previewPlayer?.release() }
             previewPlayer = null
         }
     }
@@ -1704,7 +1704,7 @@ private fun VoiceSettingsScreen(
             previewBusy = false
             fileRes.fold(
                 onSuccess = { file ->
-                    runCatching { previewPlayer?.stop(); previewPlayer?.release() }
+                    quietly { previewPlayer?.stop(); previewPlayer?.release() }
                     val mp = android.media.MediaPlayer()
                     runCatching {
                         mp.setDataSource(file.absolutePath)
@@ -1718,7 +1718,7 @@ private fun VoiceSettingsScreen(
                         previewPlayer = mp
                         previewStatus = "Playing ${lang.label} preview…"
                     }.onFailure { err ->
-                        runCatching { mp.release() }
+                        quietly { mp.release() }
                         previewStatus = err.localizedMessage ?: "Could not play preview."
                     }
                 },
@@ -1838,7 +1838,7 @@ private fun VoiceSettingsScreen(
                 runCatching {
                     context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 }.onFailure {
-                    runCatching {
+                    quietly {
                         context.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                     }
                 }
@@ -2917,7 +2917,7 @@ internal object CrashLogStore {
         val appCtx = context.applicationContext
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
-            runCatching {
+            quietly {
                 val file = logFile(appCtx)
                 file.parentFile?.mkdirs()
                 val sw = java.io.StringWriter()
@@ -2951,7 +2951,7 @@ internal object CrashLogStore {
     }
 
     fun clear(context: android.content.Context) {
-        runCatching { logFile(context).delete() }
+        quietly { logFile(context).delete() }
     }
 
     /** Why Android last ended the app. The log above misses these: no Kotlin code runs when memory or native code fails. */

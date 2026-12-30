@@ -86,6 +86,7 @@ import io.github.caocaochan.hanstat.LocalYedu
 import io.github.caocaochan.hanstat.OfflineLibraryModel
 import io.github.caocaochan.hanstat.OperationStatus
 import io.github.caocaochan.hanstat.Symbol
+import io.github.caocaochan.hanstat.quietly
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -193,7 +194,7 @@ internal fun JjwxcFlow(
         step = Step.BookId()
         val signedIn = withContext(Dispatchers.IO) { runCatching { session.checkSignedIn(client.userAgent) }.getOrNull() }
         when (signedIn) {
-            true -> withContext(Dispatchers.IO) { runCatching { session.saveFromWebView() } }
+            true -> withContext(Dispatchers.IO) { quietly { session.saveFromWebView() } }
             false -> authenticated = false
             null -> Unit // offline: let the user try anyway
         }

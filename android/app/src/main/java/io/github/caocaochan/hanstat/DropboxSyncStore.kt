@@ -77,7 +77,7 @@ internal class DropboxSyncStore(
                 dictBytesAllowed = root.optLong("dict_bytes_allowed", 0L).coerceAtLeast(0L),
             )
             if (needsMigration) {
-                runCatching { save(loaded) }
+                quietly { save(loaded) }
             }
             loaded
         }.getOrDefault(DropboxSyncConfig())

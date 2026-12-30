@@ -132,6 +132,13 @@ abstract class BuildNativeReader @Inject constructor(private val commands: ExecO
     }
 }
 
+// A warning is fixed when it appears. What is meant to be ignored says so: `val _ = …`, or @Suppress with the reason.
+kotlin {
+    compilerOptions {
+        allWarningsAsErrors = true
+    }
+}
+
 android {
     namespace = "io.github.caocaochan.hanstat"
     compileSdk {

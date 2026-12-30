@@ -7,9 +7,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
 import android.view.KeyEvent
-import android.view.WindowManager
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -60,7 +58,6 @@ import androidx.compose.material3.TooltipBox
 import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -110,7 +107,7 @@ private fun rememberPickers(e: CardEditor): CardPickers {
     return remember(e, picker) {
         fun open(to: EditTarget, vararg types: String) {
             e.target = to
-            runCatching { picker.launch(arrayOf(*types)) }
+            quietly { picker.launch(arrayOf(*types)) }
         }
         CardPickers({ open(it, "image/*") }, { open(it, "audio/*", "application/ogg") })
     }
@@ -132,16 +129,10 @@ internal fun CardEditScreen(e: CardEditor) {
             else -> false
         }
     }
-    // The page makes room for the keyboard itself: Android must not push the window up as well.
-    val window = LocalActivity.current?.window
-    DisposableEffect(window) {
-        val before = window?.attributes?.softInputMode ?: 0
-        window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-        onDispose { window?.setSoftInputMode(before) }
-    }
+    OwnKeyboardRoom()
     // Nothing behind it gets a touch or a key.
     val page = remember { FocusRequester() }
-    LaunchedEffect(e) { runCatching { page.requestFocus() } }
+    LaunchedEffect(e) { quietly { page.requestFocus() } }
     Box(
         keys.focusRequester(page).focusTarget().fillMaxSize().background(if (p.isEInk) p.base else p.mantle).pointerInput(Unit) { detectTapGestures {} }
             .windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets.ime)),
@@ -218,7 +209,7 @@ private fun Page(e: CardEditor, pick: CardPickers) {
             val shown = s.fields.filter { !it.hidden && it.place == "main" }
             // Where writing begins. A card that comes filled in is looked at first.
             val start = remember(e.begun, s.own) { shown.firstOrNull { it.text.isBlank() }?.takeIf { s.own == "sides" || it == shown.first() }?.at }
-            if (s.isNew && !BuildConfig.EREADER_BUILD) LaunchedEffect(e.begun) { if (start != null) runCatching { first.requestFocus() } }
+            if (s.isNew && !BuildConfig.EREADER_BUILD) LaunchedEffect(e.begun) { if (start != null) quietly { first.requestFocus() } }
             for (f in shown) {
                 FieldBox(e, f, focus = first.takeIf { f.at == start })
                 if (s.fills && f.role == "word") EditLink(Glyph.Autofill, "Fill in from your dictionaries", e::fill)

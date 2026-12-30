@@ -193,7 +193,7 @@ private fun BoxScope.Studying(tab: ReviewTab, round: ReviewRound, keys: ReaderKe
     val act = remember(round) {
         CardActions(
             play = { round.play(it, video) },
-            link = { to -> if (to.startsWith("https://") || to.startsWith("http://")) runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, to.toUri())) } },
+            link = { to -> if (to.startsWith("https://") || to.startsWith("http://")) quietly { context.startActivity(Intent(Intent.ACTION_VIEW, to.toUri())) } },
             enlarge = { round.enlarged = it },
             entered = { round.showAnswer() },
             look = { text, at, place ->
@@ -540,7 +540,7 @@ private fun CardArea(
             val fast = speed.calculateVelocity().x
             // Fast ones may be shorter. Moved back is no answer.
             val sure = ended && (abs(x) >= far || abs(x) >= far / 2 && abs(fast) > 900 * density.density && fast * x > 0) && fast * x > -far * 200
-            val back = { scope.launch { if (still) x = 0f else animate(x, 0f, animationSpec = tween(160)) { v, _ -> x = v } } }
+            fun back() { scope.launch { if (still) x = 0f else animate(x, 0f, animationSpec = tween(160)) { v, _ -> x = v } } }
             when {
                 !sure -> back()
                 !state.answered -> { back(); if (x > 0) go() }

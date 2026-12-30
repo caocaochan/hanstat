@@ -336,7 +336,7 @@ internal class CoverEditor(private val context: Context, private val scope: Coro
         val last = letGo ?: return
         letGo = null
         // A thumbnail may still be read from it.
-        scope.launch(Dispatchers.IO) { runCatching(last) }
+        scope.launch(Dispatchers.IO) { quietly(last) }
     }
 
     private companion object {

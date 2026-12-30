@@ -294,7 +294,7 @@ internal class LanClient(
     ): List<String> {
         onProgress(SyncProgress(SyncStep.Preparing, "Syncing progress history"))
         busyUntil = busyUntil.coerceAtLeast(SystemClock.elapsedRealtime() + BusyLimitMs)
-        runCatching { store.drain() }
+        quietly { store.drain() }
         val tidy = store.tidyNow(onProgress)
         var lastReport = 0L
         val counter = object : HistoryProgress {

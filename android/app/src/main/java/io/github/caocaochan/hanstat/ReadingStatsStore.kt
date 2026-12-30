@@ -618,6 +618,14 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
         writableDatabase.delete("sessions", null, null)
     }
 
+    /** Copies everything, also what is still in the write-ahead log beside the database file. */
+    fun copyTo(dest: java.io.File) {
+        val db = writableDatabase
+        val busy = db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { !it.moveToFirst() || it.getInt(0) != 0 }
+        if (busy) throw java.io.IOException("The reading stats are in use. Try again in a moment.")
+        java.io.File(db.path).copyTo(dest, overwrite = true)
+    }
+
     /** [resetAllStats] for a restored backup that replaces this profile: the lookups go too. */
     fun resetForReplace() {
         val db = writableDatabase

@@ -767,7 +767,7 @@ internal fun ActivityPreview(
                     detail = detail,
                     glyph = Glyph.Reader,
                     showChevron = canOpen,
-                    onClick = if (canOpen) { { onOpenBookById.invoke(entry.bookId) } } else null,
+                    onClick = if (canOpen) { { val _ = onOpenBookById(entry.bookId) } } else null,
                 )
             }
         }
@@ -840,10 +840,10 @@ internal fun ActivityPreview(
                 val interactiveMod = when {
                     onDeleteBookStats != null -> baseMod.combinedClickable(
                         role = Role.Button,
-                        onClick = { if (canOpen) onOpenBookById.invoke(b.bookId) },
+                        onClick = { if (canOpen) { val _ = onOpenBookById(b.bookId) } },
                         onLongClick = { menuOpen = true },
                     )
-                    canOpen -> baseMod.clickable(role = Role.Button) { onOpenBookById.invoke(b.bookId) }
+                    canOpen -> baseMod.clickable(role = Role.Button) { val _ = onOpenBookById(b.bookId) }
                     else -> baseMod
                 }
                 Row(
@@ -891,7 +891,7 @@ internal fun ActivityPreview(
                                         leadingIcon = { Symbol(Glyph.Reader, p.text, 18) },
                                         onClick = {
                                             menuOpen = false
-                                            (onOpenBookInReaderById ?: onOpenBookById).invoke(b.bookId)
+                                            val _ = (onOpenBookInReaderById ?: onOpenBookById)(b.bookId)
                                         },
                                     )
                                     HorizontalDivider(color = p.border.soft(0.6f))
@@ -925,7 +925,7 @@ internal fun ActivityPreview(
                     detail = sub,
                     glyph = Glyph.Complete,
                     showChevron = canOpen,
-                    onClick = if (canOpen) { { onOpenBookById.invoke(rb.bookId) } } else null,
+                    onClick = if (canOpen) { { val _ = onOpenBookById(rb.bookId) } } else null,
                 )
             }
         }
@@ -935,7 +935,7 @@ internal fun ActivityPreview(
                 detail = "started ${dateTitle.format(LocalDate.ofEpochDay(b.day))}",
                 glyph = Glyph.Reader,
                 showChevron = onOpenBookById != null,
-                onClick = onOpenBookById?.let { open -> { open(b.bookId) } },
+                onClick = onOpenBookById?.let { open -> { val _ = open(b.bookId) } },
             )
         }
         confirmDeleteBookStats?.let { target ->

@@ -288,7 +288,7 @@ internal class LastingTalesDataStore(
         var cache = loadCache()
         if (cache.rateLimitedUtcYm != null && cache.rateLimitedUtcYm != currentUtcYearMonth()) {
             cache = cache.copy(rateLimitedUtcYm = null)
-            runCatching { saveCache(cache) }
+            quietly { saveCache(cache) }
         }
         LtStoreSnapshot(sync = loadSync(), cache = cache)
     }
@@ -399,7 +399,7 @@ internal fun readLtBookMetadata(book: ImportedBook, totalCharacters: Long?): LtB
 internal fun extractLtBookCoverBytes(book: ImportedBook): ByteArray? {
     // A cover the user made is theirs. It is not sent.
     if (book.coverAt != 0L) return null
-    runCatching {
+    quietly {
         book.open().use { reader ->
             val raw = reader.cover()
             if (raw != null && raw.isNotEmpty()) return raw

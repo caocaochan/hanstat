@@ -677,7 +677,7 @@ private fun Pitch(h: Hand, pitch: CardPitch) {
         Canvas(Modifier.size(((pitch.high.size - 1).coerceAtLeast(0) * 23f + 7.2f).dp, 23.2.dp)) {
             val dot = 3.6.dp.toPx()
             val at = pitch.high.mapIndexed { i, up -> Offset(dot + 23.dp.toPx() * i, dot + if (up) 0f else 16.dp.toPx()) }
-            at.zipWithNext { a, b -> drawLine(color, a, b, dot * 0.62f, StrokeCap.Round) }
+            for ((a, b) in at.zipWithNext()) drawLine(color, a, b, dot * 0.62f, StrokeCap.Round)
             at.forEach { drawCircle(color, dot, it) }
         }
         Text("$name [${pitch.falls}]", color = h.p.muted, fontSize = 12.5.sp, lineHeight = 16.sp, maxLines = 1, softWrap = false)

@@ -86,7 +86,7 @@ class ReviewReminderReceiver : BroadcastReceiver() {
         if (at == null || intent.action != null) return
         val done = goAsync()
         thread(name = "review-reminder") {
-            runCatching {
+            quietly {
                 runBlocking { withTimeoutOrNull(8_000) { ReviewTab.waitingNow(app) } }?.let { (cards, minutes) -> ReviewReminder.show(app, cards, minutes) }
             }
             done.finish()

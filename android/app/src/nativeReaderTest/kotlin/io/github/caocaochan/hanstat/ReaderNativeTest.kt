@@ -4972,7 +4972,7 @@ class ReaderNativeTest {
             assertFalse(tokFile.exists())
         } finally {
             tokFile.delete()
-            runCatching {
+            quietly {
                 java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null); deleteEntry(alias) }
             }
         }

@@ -72,7 +72,7 @@ internal object BooxPlatform {
     fun clearRefreshMode(view: View?) {
         val cls = epdClass ?: return
         if (view != null) {
-            runCatching { cls.getMethod("resetViewUpdateMode", View::class.java).invoke(null, view) }
+            quietly { cls.getMethod("resetViewUpdateMode", View::class.java).invoke(null, view) }
         }
     }
 
@@ -105,7 +105,7 @@ internal object BooxPlatform {
 
     fun applyDither(enabled: Boolean) {
         val cls = epdClass ?: return
-        runCatching { cls.getMethod("enableDither", Boolean::class.javaPrimitiveType).invoke(null, enabled) }
+        quietly { cls.getMethod("enableDither", Boolean::class.javaPrimitiveType).invoke(null, enabled) }
     }
 
     fun requestRegalRepaint(view: View?): Boolean = false

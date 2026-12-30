@@ -213,7 +213,7 @@ private fun CoverPage(title: String, canSave: Boolean, onClose: () -> Unit, onSa
         onDispose { window?.setSoftInputMode(before) }
     }
     val page = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { page.requestFocus() } }
+    LaunchedEffect(Unit) { quietly { page.requestFocus() } }
     Box(
         Modifier.focusRequester(page).focusTarget().fillMaxSize().background(if (p.isEInk) p.base else p.mantle)
             // Nothing behind it gets a touch.
@@ -290,7 +290,7 @@ private fun CoverHead(e: CoverEditor, modifier: Modifier, draw: DrawCover, searc
         )
         Column(Modifier.weight(1f).heightIn(min = 225.dp), Arrangement.SpaceBetween) {
             Column(Modifier.padding(bottom = 6.dp), Arrangement.spacedBy(6.dp)) {
-                Way("Choose picture…", Glyph.Picture) { runCatching { picker.launch(arrayOf("image/*")) } }
+                Way("Choose picture…", Glyph.Picture) { quietly { picker.launch(arrayOf("image/*")) } }
                 Way("Paste copied picture", Glyph.Paste, strong = copied) {
                     val uri = copiedPicture(context)
                     if (uri == null) e.complain("Copy a picture first.") else e.take(uri)

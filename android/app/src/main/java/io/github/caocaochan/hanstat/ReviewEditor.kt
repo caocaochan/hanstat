@@ -288,6 +288,6 @@ internal class CardEditor(
         closed = true
         player.stop()
         // Not under the feet of what is still working with it.
-        scope.launch(Dispatchers.IO) { runCatching { of.close() } }
+        scope.launch(Dispatchers.IO) { quietly { of.close() } }
     }
 }

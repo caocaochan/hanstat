@@ -163,7 +163,7 @@ internal object SyncJobs {
         if (serviceAsked || jobs.isEmpty()) return
         serviceAsked = true
         // Refused if the app is in the background already. Then the sync runs as long as it is let.
-        runCatching { app.startForegroundService(Intent(app, SyncService::class.java)) }
+        quietly { app.startForegroundService(Intent(app, SyncService::class.java)) }
     }
 }
 
@@ -214,11 +214,11 @@ internal class SyncService : Service() {
         if (wake == null) {
             wake = getSystemService(PowerManager::class.java)
                 ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "yedu:sync")
-                ?.apply { runCatching { acquire(6 * 3_600_000L) } }
+                ?.apply { quietly { acquire(6 * 3_600_000L) } }
             @Suppress("DEPRECATION")
             wifi = (applicationContext.getSystemService(WIFI_SERVICE) as? WifiManager)
                 ?.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "yedu:sync")
-                ?.apply { runCatching { acquire() } }
+                ?.apply { quietly { acquire() } }
         }
         main.removeCallbacks(update)
         main.post(update)
@@ -229,8 +229,8 @@ internal class SyncService : Service() {
 
     override fun onDestroy() {
         main.removeCallbacks(update)
-        runCatching { wake?.takeIf { it.isHeld }?.release() }
-        runCatching { wifi?.takeIf { it.isHeld }?.release() }
+        quietly { wake?.takeIf { it.isHeld }?.release() }
+        quietly { wifi?.takeIf { it.isHeld }?.release() }
         super.onDestroy()
     }
 

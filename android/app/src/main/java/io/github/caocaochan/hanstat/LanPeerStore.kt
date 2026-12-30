@@ -142,7 +142,7 @@ internal class LanPeerStore(context: Context) {
                 }
             }
             if (needsMigration) {
-                runCatching { saveLocked(loaded) }
+                quietly { saveLocked(loaded) }
             }
             loaded
         }.getOrDefault(emptyList())
@@ -346,20 +346,20 @@ internal class NsdDiscovery(
         }
         val manager = nsd
         if (manager != null && dl != null) {
-            runCatching { manager.stopServiceDiscovery(dl) }
+            quietly { manager.stopServiceDiscovery(dl) }
         }
         if (manager != null && pl != null) {
-            runCatching { manager.stopServiceDiscovery(pl) }
+            quietly { manager.stopServiceDiscovery(pl) }
         }
         if (Build.VERSION.SDK_INT >= 34 && manager != null) {
             for (cb in toUnregister) {
-                runCatching {
+                quietly {
                     @Suppress("NewApi")
                     manager.unregisterServiceInfoCallback(cb as NsdManager.ServiceInfoCallback)
                 }
             }
         }
-        runCatching {
+        quietly {
             if (mLock?.isHeld == true) mLock.release()
         }
     }
@@ -400,7 +400,7 @@ internal class NsdDiscovery(
             }
         } else {
             @Suppress("DEPRECATION")
-            runCatching {
+            quietly {
                 manager.resolveService(
                     serviceInfo,
                     object : NsdManager.ResolveListener {
@@ -418,7 +418,7 @@ internal class NsdDiscovery(
         val existing = api34Callbacks.remove(key) ?: return
         val manager = nsd ?: return
         if (Build.VERSION.SDK_INT >= 34) {
-            runCatching {
+            quietly {
                 @Suppress("NewApi")
                 manager.unregisterServiceInfoCallback(existing as NsdManager.ServiceInfoCallback)
             }

@@ -30,8 +30,10 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenuItem
@@ -76,16 +78,12 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.OffsetMapping
-import androidx.compose.ui.text.input.TransformedText
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -900,21 +898,28 @@ private fun Typed(key: String, shown: String, label: String, x: ProgressPanel, n
     var typing by remember(key) { mutableStateOf(false) }
     androidx.compose.runtime.DisposableEffect(key) { onDispose { if (x.typing == key) x.typing = null } }
     LaunchedEffect(shown, typing) { if (typing) { delay(if (number) 700 else 450); x.adjust(key, shown, with.takeIf { x.query.str(key) != shown }) } }
+    val box = remember(key) { TextFieldState(shown) }
+    // What is typed is in `fields` at once. The rest comes from the page: "Clear", or a corrected number.
+    LaunchedEffect(box, shown) { if (box.text.toString() != shown) box.setTextAndPlaceCursorAtEnd(shown) }
     val search = icon == "search"
     Row(Modifier.fillMaxWidth().height(if (search) 46.dp else 44.dp)
         .border(if (typing) 1.6.dp else 1.dp, if (typing) p.accent else p.border, RoundedCornerShape(8.dp)).padding(horizontal = 12.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
         if (search) Icon("search", p.muted, 19)
         Box(Modifier.weight(1f)) {
-            BasicTextField(shown, { x.fields[key] = it.replace("\n", ""); x.pending[key] = x.fields[key].orEmpty() }, Modifier.fillMaxWidth().semantics { contentDescription = label }.onFocusChanged {
+            BasicTextField(box, Modifier.fillMaxWidth().semantics { contentDescription = label }.onFocusChanged {
                 if (it.isFocused) { typing = true; x.typing = key }
                 else if (typing) { typing = false; if (x.typing == key) x.typing = null; x.adjust(key, shown, with.takeIf { x.query.str(key) != shown }) }
-            }, singleLine = true, textStyle = progressText(14.5f).copy(color = p.text), cursorBrush = SolidColor(p.accent),
-                visualTransformation = if (unit.isEmpty() || shown.isEmpty()) VisualTransformation.None else VisualTransformation { t -> TransformedText(t + AnnotatedString(" $unit"), object : OffsetMapping {
-                    override fun originalToTransformed(offset: Int) = offset
-                    override fun transformedToOriginal(offset: Int) = offset.coerceAtMost(t.length)
-                }) },
+            }, inputTransformation = { val text = asCharSequence().toString().replace("\n", ""); x.fields[key] = text; x.pending[key] = text },
+                lineLimits = TextFieldLineLimits.SingleLine, textStyle = progressText(14.5f).copy(color = p.text), cursorBrush = SolidColor(p.accent),
+                // Beside the text, not in it: Delete would only step back over a unit the cursor is behind.
+                decorator = { text ->
+                    Row {
+                        Box((if (unit.isEmpty()) Modifier.weight(1f) else Modifier.width(IntrinsicSize.Max)).alignByBaseline()) { text() }
+                        if (unit.isNotEmpty() && shown.isNotEmpty()) Say(" $unit", 14.5f, p.text, Modifier.alignByBaseline(), lines = 1)
+                    }
+                },
                 keyboardOptions = KeyboardOptions(keyboardType = if (number) KeyboardType.Decimal else KeyboardType.Text, imeAction = if (search) ImeAction.Search else ImeAction.Done),
-                keyboardActions = KeyboardActions(onAny = { focus.clearFocus(); done?.invoke() }))
+                onKeyboardAction = { focus.clearFocus(); done?.invoke() })
             if (shown.isEmpty() && hint.isNotEmpty()) Say(hint, 14.5f, p.muted, Modifier.clearAndSetSemantics {}, lines = 1)
         }
         if (unit.isNotEmpty() && shown.isEmpty()) Say(unit, 13.5f, p.muted, lines = 1)

@@ -237,7 +237,7 @@ internal fun UpdatesScreen(initial: AndroidRelease? = null) {
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = {
-                runCatching {
+                quietly {
                     context.startActivity(
                         Intent(
                             Intent.ACTION_VIEW,

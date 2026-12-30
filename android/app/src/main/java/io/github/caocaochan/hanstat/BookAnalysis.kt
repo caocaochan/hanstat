@@ -760,7 +760,7 @@ private fun RealBookAnalysisScreen(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))
                                     .clickable(role = Role.Button) {
-                                        runCatching { uriHandler.openUri("http://xn--hu1b40go5ck8x.com") }
+                                        quietly { uriHandler.openUri("http://xn--hu1b40go5ck8x.com") }
                                     }
                                     .padding(vertical = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically,

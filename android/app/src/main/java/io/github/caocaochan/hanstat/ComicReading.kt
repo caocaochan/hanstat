@@ -347,7 +347,7 @@ private class ComicPictures(
     fun close() = synchronized(held) {
         wants = emptyList()
         for (h in held.values) {
-            runCatching { h.regions?.recycle() }
+            quietly { h.regions?.recycle() }
         }
         held.clear()
     }
@@ -432,6 +432,10 @@ internal class ComicReading(
     var reading by mutableStateOf<Int?>(null)
         private set
     var problem by mutableStateOf<String?>(null)
+        private set
+
+    /** Why the place or a setting of this comic could not be saved. */
+    var unsaved by mutableStateOf<String?>(null)
         private set
 
     /** Pages whose text must be read, without anything to read it. */
@@ -893,7 +897,7 @@ internal class ComicReading(
         arrange()
         page = here
         if (isStrip) y = limited(strip.top(here.toUInt()))
-        saving.launch(Dispatchers.IO) { runCatching { store.setReading(to) } }
+        save { store.setReading(to) }
         if (turned) readAgain() else moved()
     }
 
@@ -923,7 +927,7 @@ internal class ComicReading(
         }
         comic = comic.copy(language = found.tag)
         val kept = comic
-        saving.launch(Dispatchers.IO) { runCatching { store.setReading(kept) } }
+        save { store.setReading(kept) }
         if (again) readAgain() else if (marks) scope.launch { markAll() }
         return again
     }
@@ -1050,7 +1054,20 @@ internal class ComicReading(
         val (page, offset) = place()
         val end = atEnd
         val id = comic.id
-        saving.launch(Dispatchers.IO) { runCatching { store.setPlace(id, page, offset, end) } }
+        save { store.setPlace(id, page, offset, end) }
+    }
+
+    /** Goes on when the comic is closed. */
+    private fun save(work: () -> Unit) {
+        saving.launch(Dispatchers.IO) {
+            try {
+                work()
+                unsaved = null
+            } catch (failure: Exception) {
+                Log.w("YeduComics", "Not saved", failure)
+                unsaved = bookError(failure)
+            }
+        }
     }
 
     fun close() {

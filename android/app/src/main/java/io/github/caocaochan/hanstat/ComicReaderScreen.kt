@@ -257,6 +257,7 @@ private fun OpenedComic(
     LaunchedEffect(reading, model.vocabVersion, reading.settings.words) { reading.markAll() }
     val snackbar = LocalYeduSnackbar.current
     LaunchedEffect(reading.problem) { reading.problem?.let { snackbar?.showSnackbar("The text could not be read: $it") } }
+    LaunchedEffect(reading.unsaved) { reading.unsaved?.let { snackbar?.showSnackbar("Your place could not be saved: $it") } }
 
     val turned = {
         lookup.close()

@@ -61,7 +61,7 @@ internal fun CoverImage(file: File?) {
     val existing = file?.takeIf { it.isFile }
     val key = existing?.let { it.path + it.lastModified() }
     val image by produceState(key?.let(progressCovers::get), key) {
-        if (key != null && existing != null && value == null) value = withContext(Dispatchers.IO) {
+        if (key != null && value == null) value = withContext(Dispatchers.IO) {
             decodeSampledCover(existing.path, 320)?.also { progressCovers.put(key, it) }
         }
     }

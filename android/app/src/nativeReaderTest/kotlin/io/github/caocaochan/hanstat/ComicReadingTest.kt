@@ -1,6 +1,6 @@
 package io.github.caocaochan.hanstat
 
-import android.content.ContextWrapper
+import android.app.Application
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.Log
@@ -32,9 +32,11 @@ class ComicReadingTest {
     private val file = File("/data/local/tmp/yedu-comics/read.cbz")
     private val app = InstrumentationRegistry.getInstrumentation().targetContext
     private val root = File(app.cacheDir, "comic-reading-test")
-    private val context = object : ContextWrapper(app) {
+    private val context = object : Application() {
+        init { attachBaseContext(app) }
         override fun getFilesDir() = File(root, "data").apply { mkdirs() }
         override fun getCacheDir() = File(root, "cache").apply { mkdirs() }
+        override fun getDatabasePath(name: String) = File(root, "databases/$name").apply { parentFile?.mkdirs() }
         override fun getApplicationContext() = this
         override fun getSharedPreferences(name: String, mode: Int) = app.getSharedPreferences("comic-test-$name", mode)
     }
@@ -57,7 +59,7 @@ class ComicReadingTest {
         val shelf = ComicShelf(File(context.filesDir.path).path, File(context.cacheDir, "comics").path)
         val comic = shelf.add(fd(), "read.cbz", "content://test/read.cbz", quiet).comic
         val began = SystemClock.elapsedRealtime()
-        val library = withContext(Dispatchers.Main) { OfflineLibraryModel(context.applicationContext as android.app.Application) }
+        val library = withContext(Dispatchers.Main) { OfflineLibraryModel(context) }
         val highlight = ComicHighlighter(library, context)
         val reading = withContext(Dispatchers.IO) {
             ComicReading(

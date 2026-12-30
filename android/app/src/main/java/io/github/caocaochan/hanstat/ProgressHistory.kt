@@ -146,7 +146,7 @@ internal class ProgressHistory(
         if (op == "settings" || op == "backup_read" || op == "erase" ||
             input.optJSONObject("command")?.optString("do") == "record"
         ) {
-            runCatching { status() }
+            quietly { status() }
         }
         return result
     }

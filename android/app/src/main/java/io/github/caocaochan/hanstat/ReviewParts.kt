@@ -81,6 +81,18 @@ import kotlinx.coroutines.delay
 // What the screens for importing, exporting and options of flashcards are made of.
 
 /** A screen above everything else: a bar, what scrolls, and what stays at the bottom. */
+/** The page makes room for the keyboard itself: Android must not push the window up as well. */
+@Suppress("DEPRECATION") // Android 10 knows no other way.
+@Composable
+internal fun OwnKeyboardRoom() {
+    val window = LocalActivity.current?.window
+    DisposableEffect(window) {
+        val before = window?.attributes?.softInputMode ?: 0
+        window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        onDispose { window?.setSoftInputMode(before) }
+    }
+}
+
 @Composable
 internal fun ReviewPageFrame(
     title: String, about: String?, back: () -> Unit, action: (@Composable () -> Unit)? = null,
@@ -88,15 +100,10 @@ internal fun ReviewPageFrame(
 ) {
     val p = LocalYedu.current
     BackHandler(onBack = back)
-    val window = LocalActivity.current?.window
-    DisposableEffect(window) {
-        val before = window?.attributes?.softInputMode ?: 0
-        window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-        onDispose { window?.setSoftInputMode(before) }
-    }
+    OwnKeyboardRoom()
     // Nothing behind it gets a touch or a key.
     val page = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { page.requestFocus() } }
+    LaunchedEffect(Unit) { quietly { page.requestFocus() } }
     val edges = WindowInsets.safeDrawing.union(WindowInsets.ime)
     Box(
         Modifier.focusRequester(page).focusTarget().fillMaxSize().background(if (p.isEInk) p.base else p.mantle).pointerInput(Unit) { detectTapGestures {} }.windowInsetsPadding(edges),

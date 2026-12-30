@@ -634,6 +634,7 @@ private class WholeList : LazyListScope {
         for (i in 0 until count) items += key?.invoke(i) to { itemContent(i) }
     }
 
+    @Deprecated("Lists use the one that is told the index.")
     override fun stickyHeader(key: Any?, contentType: Any?, content: @Composable LazyItemScope.() -> Unit) = item(key, contentType, content)
 
     override fun stickyHeader(key: Any?, contentType: Any?, content: @Composable LazyItemScope.(Int) -> Unit) {

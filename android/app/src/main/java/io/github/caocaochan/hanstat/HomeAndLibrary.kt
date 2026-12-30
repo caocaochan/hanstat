@@ -1477,7 +1477,7 @@ internal fun LibraryScreen(
         Column(Modifier.fillMaxSize()) {
             val inTabs = onSubTab != null && (readingPathContent != null || cataloguesContent != null)
             if (inTabs && BuildConfig.EREADER_BUILD) {
-                PageTabs(LibrarySubTab.entries.map { it.label }, subTab.ordinal) { onSubTab?.invoke(LibrarySubTab.entries[it]) }
+                PageTabs(LibrarySubTab.entries.map { it.label }, subTab.ordinal) { onSubTab(LibrarySubTab.entries[it]) }
             } else if (onSubTab != null && inTabs) {
                 Box(
                     Modifier

@@ -36,7 +36,7 @@ internal class DropboxHttp(val job: Job, private val report: (SyncProgress) -> U
 
     /** End the running requests. Not on the main thread. */
     fun close() {
-        open.values.forEach { end -> runCatching(end) }
+        open.values.forEach { end -> quietly(end) }
     }
 
     companion object {
@@ -53,7 +53,7 @@ internal class DropboxHttp(val job: Job, private val report: (SyncProgress) -> U
             val conn = URL(url).openConnection() as HttpURLConnection
             opened(conn::disconnect)
             // Neither the time to connect nor the one to read covers a line that takes no more data.
-            val late = clock.schedule({ runCatching { conn.disconnect() } }, seconds, TimeUnit.SECONDS)
+            val late = clock.schedule({ quietly { conn.disconnect() } }, seconds, TimeUnit.SECONDS)
             try {
                 conn.requestMethod = "POST"
                 conn.connectTimeout = 15_000

@@ -670,7 +670,7 @@ internal fun CataloguesScreen(
                                 Row(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(6.dp))
-                                        .clickable(role = Role.Button) { runCatching { uriHandler.openUri(url) } }
+                                        .clickable(role = Role.Button) { quietly { uriHandler.openUri(url) } }
                                         .padding(vertical = 2.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(3.dp),
@@ -714,7 +714,7 @@ internal fun CataloguesScreen(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
                                 .clickable(role = Role.Button) {
-                                    runCatching { uriHandler.openUri("http://xn--hu1b40go5ck8x.com") }
+                                    quietly { uriHandler.openUri("http://xn--hu1b40go5ck8x.com") }
                                 }
                                 .padding(vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,

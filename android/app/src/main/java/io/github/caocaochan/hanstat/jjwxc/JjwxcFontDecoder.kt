@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
+import io.github.caocaochan.hanstat.quietly
 import io.github.caocaochan.hanstat.readerbridge.jjwxcDecodeFontExact
 import io.github.caocaochan.hanstat.readerbridge.jjwxcDecodeText
 import java.io.DataInputStream
@@ -181,7 +182,7 @@ internal class JjwxcFontDecoder(private val context: Context) {
                 return loaded
             }
             val built = buildTier1Fingerprints()
-            runCatching { writeRefCache(cacheFile, built) }
+            quietly { writeRefCache(cacheFile, built) }
             tier1Ref = built
             return built
         }

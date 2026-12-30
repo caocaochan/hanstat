@@ -46,6 +46,8 @@ class ProgressTest {
                     audio_secs REAL, audio_chars INTEGER, lang TEXT)""")
                 db.execSQL("INSERT INTO sessions VALUES('s1','a','山',0,1,1000,61000,60,30,1,0,0,0,0,'zh')")
                 db.execSQL("INSERT INTO sessions VALUES('s2','b','海',0,2,90000,120000,0,0,0,30,20,24.5,20,'zh')")
+                db.execSQL("""CREATE TABLE lookups(key TEXT PRIMARY KEY NOT NULL, word TEXT NOT NULL, book TEXT NOT NULL, korean INTEGER NOT NULL,
+                    count INTEGER NOT NULL, first_s INTEGER NOT NULL, last_s INTEGER NOT NULL, lang TEXT NOT NULL DEFAULT '')""")
                 db.version = 6
             }
             val records = ReadingStatsStore(context, name).use { native ->

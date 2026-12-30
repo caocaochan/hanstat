@@ -22,12 +22,15 @@ import java.time.Instant
 import java.time.ZoneId
 import java.util.Locale
 import java.util.concurrent.Executors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -87,7 +90,7 @@ internal class ReviewSummary(o: JSONObject) {
     val tookMs = o.optLong("took_ms")
     val streak = o.optInt("streak")
     val best = o.optInt("best")
-    val remembered = o.num("remembered")?.toDouble()
+    val remembered = o.num("remembered")
     /** The next card comes back at this moment, or in so many days. */
     val nextAt = (o.obj("next")?.opt("At") as? Number)?.toLong()
     val nextIn = (o.obj("next")?.opt("In") as? Number)?.toInt()
@@ -131,7 +134,7 @@ internal class ReviewDay(o: JSONObject) {
     val count = o.optInt("count")
     val coming = o.yes("coming")
     val tookMs = o.optLong("took_ms")
-    val remembered = o.num("remembered")?.toDouble()
+    val remembered = o.num("remembered")
     val cards = o.parts("cards").map { DayCard(it.optLong("card"), it.str("word"), it.str("reading"), it.str("meaning"), it.optInt("rating")) }
     val forgotten = o.values("forgotten").filterIsInstance<Number>().map { it.toLong() }
 }
@@ -144,9 +147,9 @@ internal class CardAbout(o: JSONObject) {
     val curve = o.values("curve").filterIsInstance<org.json.JSONArray>().map { it.optDouble(0).toFloat() to it.optDouble(1).toFloat() }
     val from = (o.opt("from") as? Number)?.toLong()
     val wanted = o.optDouble("wanted", 0.9).toFloat()
-    val now = o.num("now")?.toDouble()
+    val now = o.num("now")
     val lasts = o.opt("lasts") as? String
-    val difficulty = o.num("difficulty")?.toDouble()
+    val difficulty = o.num("difficulty")
     val reviews = o.optInt("reviews")
     val forgotten = o.optInt("forgotten")
     val history = o.parts("history").map { PastAnswer(it.optLong("at"), it.optInt("rating"), it.str("what"), it.str("span")) }
@@ -274,7 +277,7 @@ internal class ReviewTab(private val context: Context, val model: OfflineLibrary
         page = ReviewPage.Today
         problem = null
         // Its threads end when everything is saved.
-        ending?.execute { runCatching { old?.flush(); old?.close() } }
+        ending?.execute { quietly { old?.flush() }; quietly { old?.close() } }
         ending?.shutdown()
     }
 
@@ -301,9 +304,9 @@ internal class ReviewTab(private val context: Context, val model: OfflineLibrary
             val since = System.nanoTime()
             val opened = withContext(Dispatchers.IO) {
                 // "Force stop" takes the alarm away, and only a new Android tells the app about it.
-                reminderOf(context)?.let { runCatching { ReviewReminder.set(context, it) } }
+                reminderOf(context)?.let { quietly { ReviewReminder.set(context, it) } }
                 // Before anything else is copied to where an import works. Without it only pictures are missing.
-                runCatching { ReviewDesk.open(context.filesDir.path, zones()).also { desk -> runCatching { desk.goOn() } } }
+                runCatching { ReviewDesk.open(context.filesDir.path, zones()).also { desk -> quietly { desk.goOn() } } }
             }
             if (timed) tookSince("opened", since)
             opening = false
@@ -368,7 +371,8 @@ internal class ReviewTab(private val context: Context, val model: OfflineLibrary
         withContext(Dispatchers.IO) {
             oldWriter?.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS)
             if (oldWriter == null) {
-                runCatching { oldDesk?.flush(); oldDesk?.close() }
+                quietly { oldDesk?.flush() }
+                quietly { oldDesk?.close() }
             }
             io.github.caocaochan.hanstat.readerbridge.reviewDeleteAll(context.filesDir.path)
         }
@@ -429,7 +433,7 @@ internal class ReviewTab(private val context: Context, val model: OfflineLibrary
     fun rest() {
         round?.player?.stop()
         val (desk, writer) = desk to writer
-        writer?.execute { runCatching { desk?.flush() } }
+        writer?.execute { quietly { desk?.flush() } }
     }
 
     /** Says that a part of the plan is still to come. */
@@ -649,6 +653,15 @@ internal class ReviewTab(private val context: Context, val model: OfflineLibrary
         desk?.tend()
     }
 
+    /** Waits until [writer] has done what it was asked before. One that has ended refuses, and has nothing left to do. */
+    private suspend fun settle(writer: java.util.concurrent.ExecutorService) {
+        try {
+            withContext(writer.asCoroutineDispatcher()) {}
+        } catch (_: CancellationException) {
+            currentCoroutineContext().ensureActive()
+        }
+    }
+
     /** Merges 夜读 known words into [OfflineLibraryModel]'s VocabMatcher without re-analyzing books. */
     fun syncKnownWords() {
         val d = desk ?: return
@@ -658,7 +671,7 @@ internal class ReviewTab(private val context: Context, val model: OfflineLibrary
         scope.launch {
             // Drain any queued writes (e.g. `writing_counts_as_known`, deck options, edits)
             // before reading known words from SQLite.
-            w?.let { runCatching { withContext(it.asCoroutineDispatcher()) {} } }
+            w?.let { settle(it) }
             val map = withContext(Dispatchers.IO) {
                 runCatching {
                     d.flush()
@@ -696,10 +709,10 @@ internal class ReviewTab(private val context: Context, val model: OfflineLibrary
         val clock = model.history.clock().toString()
         val w = writer
         scope.launch {
-            w?.let { runCatching { withContext(it.asCoroutineDispatcher()) {} } }
+            w?.let { settle(it) }
             val anyChanged = withContext(Dispatchers.IO) {
-                runCatching { d.flush() }
-                runCatching { model.history.drain() }
+                quietly { d.flush() }
+                quietly { model.history.drain() }
                 var changed = false
                 for (lang in ALL_VOCAB_LANGS) {
                     val ok = runCatching {
@@ -733,7 +746,7 @@ internal class ReviewTab(private val context: Context, val model: OfflineLibrary
         scope.launch {
             withContext(Dispatchers.IO) {
                 val matcher = model.currentMatcher() ?: return@withContext
-                runCatching {
+                quietly {
                     book.open().use { reader ->
                         d.setBookOrderFromReader(reader, book.id, book.language.dictCode, chapter.coerceAtLeast(0).toUInt(), matcher)
                     }
@@ -773,7 +786,7 @@ internal class ReviewTab(private val context: Context, val model: OfflineLibrary
                             .put("current_offset", curOff),
                     )
                 }
-                runCatching { d.setFreshSentenceBooks(arr.toString(), matcher) }
+                quietly { d.setFreshSentenceBooks(arr.toString(), matcher) }
             }
         }
     }
@@ -979,7 +992,7 @@ internal class ReviewRound(
         job.cancel()
         val old = study
         study = null
-        scope.launch(Dispatchers.IO) { runCatching { old?.close() } }
+        scope.launch(Dispatchers.IO) { quietly { old?.close() } }
     }
 
     private fun time(what: String) { if (timed) { since = System.nanoTime(); doing = what } }

@@ -211,7 +211,7 @@ internal class SystemTtsSynthesizer(
                 val listener = TextToSpeech.OnInitListener { status ->
                     val current = instance
                     if (released.get()) {
-                        runCatching { current?.stop(); current?.shutdown() }
+                        quietly { current?.stop(); current?.shutdown() }
                         ready.complete(false)
                         return@OnInitListener
                     }
@@ -240,7 +240,7 @@ internal class SystemTtsSynthesizer(
                         ready.complete(true)
                     } else {
                         failed.set(true)
-                        runCatching { current?.shutdown() }
+                        quietly { current?.shutdown() }
                         ready.complete(false)
                     }
                 }
@@ -250,7 +250,7 @@ internal class SystemTtsSynthesizer(
                     TextToSpeech(appContext, listener)
                 }
                 if (released.get()) {
-                    runCatching { instance.stop(); instance.shutdown() }
+                    quietly { instance.stop(); instance.shutdown() }
                 }
             } catch (_: Exception) {
                 failed.set(true)
@@ -337,7 +337,7 @@ internal class SystemTtsSynthesizer(
         pending.values.forEach { it.complete(false) }
         pending.clear()
         Handler(Looper.getMainLooper()).post {
-            runCatching { tts?.stop(); tts?.shutdown() }
+            quietly { tts?.stop(); tts?.shutdown() }
             tts = null
         }
     }
@@ -458,7 +458,7 @@ internal object ReadAloudEngine {
         val app = context.applicationContext
         ensureInitialized(app)
         // Start foreground MediaSessionService for lock-screen & Bluetooth controls.
-        runCatching { app.startService(Intent(app, ReadAloudService::class.java)) }
+        quietly { app.startService(Intent(app, ReadAloudService::class.java)) }
 
         val loaded = audioStore!!.loadConfig()
         val clampedSpeed = speed.coerceIn(0.5f, 2.5f)
@@ -509,7 +509,7 @@ internal object ReadAloudEngine {
     ) {
         val app = context.applicationContext
         ensureInitialized(app)
-        runCatching { app.startService(Intent(app, ReadAloudService::class.java)) }
+        quietly { app.startService(Intent(app, ReadAloudService::class.java)) }
 
         val loaded = audioStore!!.loadConfig()
         val clampedSpeed = speed.coerceIn(0.5f, 2.5f)
@@ -989,7 +989,7 @@ internal object ReadAloudEngine {
                 if (clipPath != null && File(clipPath).isFile) continue
                 val dest = store.azureClipFile(book.id, voice, rate, s.text)
                 if (dest.isFile && dest.length() > 0L) continue
-                runCatching {
+                quietly {
                     store.synthesizeAzureSentence(cfg.azureRegion, cfg.azureKey, voice, rate, s.text, dest)
                     store.recordAzureVoiceProfile(book.id, voice, rate, setPreferred = false)
                 }

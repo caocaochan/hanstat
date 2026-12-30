@@ -202,7 +202,7 @@ internal fun ReviewControlsSheet(tab: ReviewTab, keys: ReaderKeyInput) {
 
     YeduSheet({ tab.controlsOpen = false }) {
         val sheetFocus = remember { FocusRequester() }
-        LaunchedEffect(Unit) { runCatching { sheetFocus.requestFocus() } }
+        LaunchedEffect(Unit) { quietly { sheetFocus.requestFocus() } }
         PagedColumn(
             modifier = Modifier
                 .fillMaxWidth()

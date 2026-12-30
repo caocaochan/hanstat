@@ -796,7 +796,7 @@ internal class OpenWeb(
     suspend fun readScreens() {
         for (asked in wake) {
             try {
-                while (readScreen()) Unit
+                while (readScreen()) { /* until nothing is left */ }
                 reading = false
                 findFrames()
             } finally {

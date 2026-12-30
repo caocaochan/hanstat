@@ -508,7 +508,7 @@ internal class LanSyncModel(
             if (address != null) {
                 val (host, port) = address
                 withContext(Dispatchers.IO) {
-                    runCatching {
+                    quietly {
                         LanClient(host, port, desktop.certPin.hexToByteArray(), pinLabel = "saved pairing").use { client ->
                             client.connectPersistent(
                                 peerId = peerStore.deviceId(),
@@ -888,7 +888,7 @@ internal class LanSyncModel(
                 stopped = true
                 job.cancel()
                 // A read that waits for the computer only ends with the connection.
-                runCatching { client.close() }
+                quietly { client.close() }
             }) { job.join() }
             if (!job.isCompleted) job.cancel()
         }
@@ -1336,7 +1336,7 @@ internal class LanSyncModel(
     }
 
     private fun closeSession() {
-        runCatching { connection?.close() }
+        quietly { connection?.close() }
         connection = null
         pairingChoice = null
         pairingSavedId = null

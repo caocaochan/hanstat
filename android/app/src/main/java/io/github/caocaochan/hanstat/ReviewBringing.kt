@@ -167,7 +167,7 @@ internal class CardBringer(private val tab: ReviewTab, private val context: Cont
         checked = emptyMap()
         check = null
         // Deletes what was copied, unless an import still needs it.
-        if (old != null || rows != null) scope.launch(Dispatchers.IO) { runCatching { old?.close() }; runCatching { rows?.close() } }
+        if (old != null || rows != null) scope.launch(Dispatchers.IO) { quietly { old?.close() }; quietly { rows?.close() } }
     }
 
     /** Leaves the screen. What runs goes on. */
@@ -387,7 +387,7 @@ internal class CardBringer(private val tab: ReviewTab, private val context: Cont
         }
     }
 
-    private fun remove(uri: Uri) = scope.launch(Dispatchers.IO) { runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) } }
+    private fun remove(uri: Uri) = scope.launch(Dispatchers.IO) { quietly { DocumentsContract.deleteDocument(context.contentResolver, uri) } }
 
     /** Copies the finished file to the user's place, or takes the empty one away. */
     private suspend fun deliver(now: RunView): RunView {

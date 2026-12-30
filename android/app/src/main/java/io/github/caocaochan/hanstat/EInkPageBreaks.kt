@@ -198,7 +198,7 @@ internal fun readPageMarks(pager: SemanticsNode, viewportPx: Int, offset: Int, c
         val text = config.getOrNull(SemanticsProperties.Text)
         if (text != null && height > 0) {
             val layouts = ArrayList<TextLayoutResult>()
-            config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(layouts)
+            val _ = config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(layouts)
             val layout = layouts.firstOrNull()
             val label = text.firstOrNull { it.isNotBlank() }?.text
             if (layout != null && layout.lineCount > WholeTextLines) {

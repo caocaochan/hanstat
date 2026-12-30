@@ -444,7 +444,7 @@ private fun DeckMenu(tab: ReviewTab, r: DeckRow, close: () -> Unit, ask: (DeckAs
         modifier = Modifier,
         inner = Modifier.padding(bottom = 16.dp),
     ) {
-        if (langObj != null && s != null) {
+        if (langObj != null) {
             val isTarget = s.plusDeck(langObj.dictCode) == r.id
             SheetRow(
                 if (isTarget) Glyph.Confirm else Glyph.Add,

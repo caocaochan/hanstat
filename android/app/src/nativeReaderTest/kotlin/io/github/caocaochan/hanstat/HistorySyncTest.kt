@@ -122,7 +122,7 @@ class HistorySyncTest {
             one.scan(start + 100_000L * (it + 1) + 800, false, words)
         }
         assertEquals(70_000, one.events())
-        timed("remove 60000 entries") { while (!one.tidyNow()) Unit }
+        timed("remove 60000 entries") { while (!one.tidyNow()) { /* goes on */ } }
         assertEquals(10_000, one.events())
 
         val first = timed("make first pages") { one.pagesFor(two.held()) }

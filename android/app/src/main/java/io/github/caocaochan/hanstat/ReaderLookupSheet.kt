@@ -283,8 +283,8 @@ internal fun ReaderLookupSheet(
         speakJob?.cancel()
         speakJob = null
         wordPlayer?.let { mp ->
-            runCatching { mp.stop() }
-            runCatching { mp.release() }
+            quietly { mp.stop() }
+            quietly { mp.release() }
         }
         wordPlayer = null
         speakingKey = null
@@ -323,13 +323,13 @@ internal fun ReaderLookupSheet(
                 )
                 mp.setDataSource(file.absolutePath)
                 mp.setOnCompletionListener { player ->
-                    runCatching { player.release() }
+                    quietly { player.release() }
                     if (wordPlayer === player) wordPlayer = null
                     if (speakingKey == key) speakingKey = null
                     ReadAloudEngine.resumeAfterWordAudio()
                 }
                 mp.setOnErrorListener { player, _, _ ->
-                    runCatching { player.release() }
+                    quietly { player.release() }
                     if (wordPlayer === player) wordPlayer = null
                     if (speakingKey == key) speakingKey = null
                     ReadAloudEngine.resumeAfterWordAudio()
@@ -340,7 +340,7 @@ internal fun ReaderLookupSheet(
                 wordPlayer = mp
                 mp.start()
             }.onFailure {
-                runCatching { mp.release() }
+                quietly { mp.release() }
                 if (wordPlayer === mp) wordPlayer = null
                 if (speakingKey == key) speakingKey = null
                 ReadAloudEngine.resumeAfterWordAudio()

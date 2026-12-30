@@ -78,7 +78,7 @@ internal fun decodePcm16(
         }
         return false
     } finally {
-        runCatching { codec.stop() }
+        quietly { codec.stop() }
         codec.release()
     }
 }

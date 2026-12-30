@@ -102,7 +102,7 @@ internal fun CharactersOverTime(
             Modifier.fillMaxWidth().height(220.dp).pointerInput(onOpenBookById, books) {
                 detectTapGestures { at ->
                     val hit = hits.firstOrNull { it.first.inflate(8.dp.toPx()).contains(at) } ?: return@detectTapGestures
-                    onOpenBookById?.invoke(hit.second)
+                    val _ = onOpenBookById?.invoke(hit.second)
                 }
             },
         ) {
@@ -219,7 +219,7 @@ private fun BookStrip(books: List<RunBook>, first: Long, end: Long, onOpenBookBy
     Canvas(
         Modifier.fillMaxWidth().height((count * 12).dp).pointerInput(onOpenBookById, books) {
             detectTapGestures { at ->
-                (hits.firstOrNull { it.first.contains(at) } ?: hits.firstOrNull { it.first.inflate(6.dp.toPx()).contains(at) })?.let { onOpenBookById?.invoke(it.second) }
+                (hits.firstOrNull { it.first.contains(at) } ?: hits.firstOrNull { it.first.inflate(6.dp.toPx()).contains(at) })?.let { val _ = onOpenBookById?.invoke(it.second) }
             }
         },
     ) {

@@ -753,7 +753,7 @@ private fun CardLookSheet(tab: ReviewTab, b: ReviewBrowse, look: CardLookView) {
             },
             link = { to ->
                 if (to.startsWith("https://") || to.startsWith("http://")) {
-                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, to.toUri())) }
+                    quietly { context.startActivity(Intent(Intent.ACTION_VIEW, to.toUri())) }
                 }
             },
             enlarge = { enlarged = it },

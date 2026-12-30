@@ -1360,7 +1360,7 @@ private fun YeduApp(
                 onGoal = if (imported == null) null else ({
                     offlineLibrary.vocabularyHistory = targetBook.language to progressStart(null, "tab" to "Goal", "g_new" to true, "g_metric" to "Book", "g_scope" to "book",
                         "g_life" to true, "g_books" to org.json.JSONArray(listOf(targetBook.id)), "g_label" to targetBook.title, "g_heading" to "Finish a book",
-                        "g_end" to java.time.LocalDate.ofEpochDay(localReadingDayEpoch(offlineLibrary.trackerSettings.dayStartHour).toLong() + 29).toString())
+                        "g_end" to java.time.LocalDate.ofEpochDay(localReadingDayEpoch(offlineLibrary.trackerSettings.dayStartHour) + 29).toString())
                 }),
                 series = allSeries[targetBook.id].orEmpty(),
                 summary = offlineLibrary.shelfSummaries[targetBook.id],
@@ -2230,7 +2230,7 @@ private fun YeduApp(
                                     )
                                 }
                                 Destination.Settings -> {
-                                    BackHandler(settingsAbove && effectiveDetail == null, leaveSettings)
+                                    BackHandler(settingsAbove, leaveSettings)
                                     YeduListDetailLayout(
                                         isExpanded = twoPaneSettings,
                                         showDetail = twoPaneSettings,

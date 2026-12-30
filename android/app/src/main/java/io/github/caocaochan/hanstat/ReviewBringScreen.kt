@@ -41,6 +41,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.caocaochan.hanstat.readerbridge.reviewRoles
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 
 // Bringing cards from Anki and from tables, step by step. The desktop's twin is src/desktop/views/review/import.rs.
@@ -190,7 +191,8 @@ private fun Fields(tab: ReviewTab, b: CardBringer) {
             }
         }
         if (c.roles != k.guess) EditLink(Glyph.Refresh, "Use the guess again") { c.roles = k.guess }
-        val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+        val clipboard = androidx.compose.ui.platform.LocalClipboard.current
+        val scope = rememberCoroutineScope()
         EditLink(Glyph.Export, "Report field names (copies names only, no card content)") {
             val report = buildString {
                 appendLine("Card type: ${k.name}")
@@ -200,8 +202,10 @@ private fun Fields(tab: ReviewTab, b: CardBringer) {
                     appendLine("- $name: guessed=$guessRole, chosen=$chosenRole")
                 }
             }
-            clipboard.setText(androidx.compose.ui.text.AnnotatedString(report))
-            tab.notice = "Field names copied (no card content)" to null
+            scope.launch {
+                clipboard.setClipEntry(androidx.compose.ui.platform.ClipEntry(android.content.ClipData.newPlainText("Field names", report)))
+                tab.notice = "Field names copied (no card content)" to null
+            }
         }
     }
 }

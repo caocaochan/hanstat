@@ -701,7 +701,7 @@ internal class LastingTalesTokenManager(
                 }
                 is LtTokenResult.Err -> when (res.error) {
                     LtTokenError.InvalidGrant -> {
-                        runCatching { store.clearRefreshToken() }
+                        quietly { store.clearRefreshToken() }
                         lock.withLock {
                             accessToken = null
                             expiresAtMs = 0L

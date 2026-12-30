@@ -104,7 +104,7 @@ internal object SyncResults {
             )
         }
         val f = file ?: return
-        runCatching {
+        quietly {
             val out = f.startWrite()
             try {
                 out.write(root.toString().encodeToByteArray())
