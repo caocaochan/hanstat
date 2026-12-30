@@ -1,10 +1,14 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.30.03] - 2026-12-30
 
 ### Added
 
 - **Windows: 夜读 says when the firewall keeps your phone out.** If Windows Firewall blocks 夜读, the phone or e-reader only says that the computer did not answer. *Sync* on the computer now tells you, and *Allow 夜读* fixes it after Windows has asked for permission. Only devices on the same network are let in. The message on Android mentions the firewall too.
+
+### Changed
+
+- **Two mascots have new names,** on the computer and Android: Zhaoye is now Hua Cheng, and Yunjian is now Xie Lian, also in their chibi versions. If you chose one of them, it stays chosen.
 
 ### Fixed
 
