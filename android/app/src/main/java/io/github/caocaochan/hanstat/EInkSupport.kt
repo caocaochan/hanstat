@@ -463,6 +463,20 @@ internal data class EInkSettings(
         return hasProgress || fullscreenItemSlots.values.any { it.bar == bar }
     }
 
+    /**
+     * The status bar that shows the icon for leaving full screen in the e-reader edition, where a tap on the page
+     * doesn't. Null when no bar has a line of text to tap: the button stands over the page then.
+     */
+    val fullscreenExitBar: StatusBarPosition?
+        get() {
+            fun items(bar: StatusBarPosition) = fullscreenItemSlots.values.any { it.bar == bar }
+            return when {
+                hasContentOn(StatusBarPosition.Top) && (items(StatusBarPosition.Top) || !fullscreenHideTrackingButton) -> StatusBarPosition.Top
+                hasContentOn(StatusBarPosition.Bottom) && items(StatusBarPosition.Bottom) -> StatusBarPosition.Bottom
+                else -> null
+            }
+        }
+
     fun withItemSlot(kind: FullscreenStatusItemKind, slot: StatusBarSlot?): EInkSettings {
         val next = LinkedHashMap(fullscreenItemSlots)
         if (slot == null) next.remove(kind) else next[kind] = slot
@@ -1045,7 +1059,7 @@ internal fun EInkSettingsScreen(
 
     EInkToggleRow(
         title = "Always open reader in full screen",
-        detail = "Hide the top and bottom toolbars automatically when opening a book. Tap a status bar to enter or exit full screen.",
+        detail = "Hide the top and bottom toolbars automatically when opening a book. Tap the full-screen button or a status bar to enter or exit full screen.",
         checked = settings.openReaderFullscreen,
         onCheckedChange = { v -> onUpdate { it.copy(openReaderFullscreen = v) } },
     )

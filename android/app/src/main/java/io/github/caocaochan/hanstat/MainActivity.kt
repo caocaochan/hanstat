@@ -517,6 +517,12 @@ private fun YeduApp(
     val statsLang = BookLanguage.languageGroups.firstOrNull { it.name == statsLangName } ?: defaultActiveLang
     var shelfFromSettings by rememberSaveable { mutableStateOf(false) }
     var settingsGroup by rememberSaveable { mutableStateOf(SettingsGroup.Reader) }
+    /** Opens a settings page from elsewhere: at its beginning, not where it was left. */
+    val openSettingsPage: (SettingsGroup) -> Unit = {
+        screenState.removeState("settings/${it.name}")
+        settingsGroup = it
+        detail = DetailScreen.SettingsDetail
+    }
     val extraBooks by produceState(emptyList<LibraryBook>(), largeShelf) {
         value = if (largeShelf) withContext(Dispatchers.Default) { buildLargePreviewShelf() } else emptyList()
     }
@@ -847,7 +853,7 @@ private fun YeduApp(
             offlineLibrary.vocabularyHistory = null
         }
         val book = visibleLibrary.books.firstOrNull { it.id == b.optString("book") }
-        fun settings(group: SettingsGroup) { settingsGroup = group; tab = Destination.Settings; detail = DetailScreen.SettingsDetail }
+        fun settings(group: SettingsGroup) { tab = Destination.Settings; openSettingsPage(group) }
         fun page(page: StatsPage) { statsLangName = lang.name; statsPage = page; tab = Destination.Stats; detail = null }
         when (action) {
             "open" -> book?.let(openBook)
@@ -2067,10 +2073,7 @@ private fun YeduApp(
                                     )
                                     LibraryTool.Audio -> BookAudioScreen(
                                         offlineLibrary = offlineLibrary,
-                                        onOpenVoiceSettings = {
-                                            settingsGroup = SettingsGroup.Voices
-                                            detail = DetailScreen.SettingsDetail
-                                        },
+                                        onOpenVoiceSettings = { openSettingsPage(SettingsGroup.Voices) },
                                     )
                                 }
                             }
@@ -2165,14 +2168,8 @@ private fun YeduApp(
                                             offlineLibrary.vocabularyHistory = lang to progressDay(day.toLong())
                                         },
                                         bookStyleRatings = homeStyleRatings,
-                                        onEditGoal = {
-                                            settingsGroup = SettingsGroup.Goals
-                                            detail = DetailScreen.SettingsDetail
-                                        },
-                                        onOpenAnki = {
-                                            settingsGroup = SettingsGroup.Anki
-                                            detail = DetailScreen.SettingsDetail
-                                        },
+                                        onEditGoal = { openSettingsPage(SettingsGroup.Goals) },
+                                        onOpenAnki = { openSettingsPage(SettingsGroup.Anki) },
                                         onOpenVocab = { tab = Destination.Vocabulary },
                                     )
                                     if (showMascot) {

@@ -618,11 +618,27 @@ internal class ReaderDisplayStore(context: Context, id: String) {
     private val bookId = id
     private val preferences = context.getSharedPreferences("reader_display_$id", Context.MODE_PRIVATE)
     private val globalDefaults = ReaderDefaultsStore(context)
+    private val presets = ReaderPresetStore(context)
+
+    /**
+     * The preset this book's settings come from: the one pinned to it, else the one last applied to it. A book
+     * that was never changed follows the defaults, and so their preset. It may have been deleted since.
+     */
+    fun presetId(): String? = presets.bookPresetId(bookId)
+        ?: preferences.getString("preset_id", null)
+        ?: if (preferences.contains("font_size")) null else presets.activePresetId()
+
+    /** After [display] of this book was saved as the new preset [id]. A preset pinned to the book stays. */
+    fun adoptPreset(id: String, display: ReaderDisplay) {
+        if (presets.bookPresetId(bookId) != null) return
+        preferences.edit { putString("preset_id", id) }
+        save(display)
+    }
 
     fun get(defaultVertical: Boolean): ReaderDisplay {
         val base = globalDefaults.get()
         val defaults = base.copy(layout = base.layout.copy(vertical = defaultVertical))
-        val boundPreset = ReaderPresetStore(appContext).bookPreset(bookId)
+        val boundPreset = presets.bookPreset(bookId)
         if (boundPreset != null) {
             return applyPresetToAndroidDisplay(appContext, boundPreset, defaults, applyFonts = false).first
         }
@@ -725,7 +741,9 @@ internal class ReaderDisplayStore(context: Context, id: String) {
     }
 
     fun save(display: ReaderDisplay) {
+        val preset = presetId()
         preferences.edit {
+            if (preset == null) remove("preset_id") else putString("preset_id", preset)
             putFloat("font_size", display.layout.fontSize)
             putBoolean("vertical", display.layout.vertical)
             putBoolean("spread", display.layout.spread)
@@ -754,9 +772,11 @@ internal class ReaderDisplayStore(context: Context, id: String) {
         }
         // When a per-book preset is assigned to this book, tweaks stay scoped to this book
         // (and trigger Modified -> Update / Save new) instead of clobbering global defaults.
-        if (ReaderPresetStore(appContext).bookPresetId(bookId) == null) {
+        if (presets.bookPresetId(bookId) == null) {
             globalDefaults.saveLayout(display.layout)
             globalDefaults.saveTheme(display)
+            // The defaults are this book's settings now, so they come from its preset too.
+            if (presets.activePresetId() != preset) presets.setActivePresetId(preset)
         }
     }
 

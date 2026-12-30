@@ -6,6 +6,10 @@
 
 - **Pre-generating audio with the local voice stopped at the same place in a chapter every time.** Some passages make the voice run on without an end. Such a passage is now read sentence by sentence, as normal playback does, and a sentence that still fails is skipped and counted instead of ending the whole job. Error messages in the Read aloud panel are no longer cut off.
 - **Pre-generating with the local voice uses *Parallel batch* as meant.** It now reads that many passages at once, where it used to read one after another. Passages follow the paragraphs of the book. While you listen to the local voice, one place stays free for it.
+- **Android: "Update" in reader presets could overwrite the wrong preset.** Each book now remembers which preset it uses, also after a restart, and "Update" changes that one. It isn't offered for a book that uses no preset or a deleted one. On e-readers the button names the preset it changes. Books changed before this update show no preset until you choose one again.
+- **E-reader edition: leaving and entering full screen.** An icon in the status bar now shows how to leave full screen, and when no status bar can be tapped, a button at the top right does it. The bottom toolbar has a new full-screen button.
+- **E-reader edition: settings and panels no longer flash as one long page** before their tabs appear.
+- **Android: "Edit goal…" and the Anki shortcut on Home** open their settings page at the top, not where it was last scrolled to.
 
 ## [2026.12.30.00] - 2026-12-30
 

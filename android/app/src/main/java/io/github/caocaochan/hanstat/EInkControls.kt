@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -48,6 +49,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -56,6 +58,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -87,6 +90,9 @@ internal class PanelBar(val title: String?, val docked: Boolean) {
     var heading by mutableStateOf<String?>(null)
     var action by mutableStateOf<Pair<String, () -> Unit>?>(null)
     var pager by mutableStateOf<Pager?>(null)
+
+    /** False until it is known whether the title or tabs stand here. */
+    var known by mutableStateOf(false)
     private var owner: Any? = null
 
     /** The heading that names the panel: the one that says the same, or the first one when the panel has no title. */
@@ -203,10 +209,16 @@ internal fun EInkPanel(
                 ) {
                     if (!page) Box(Modifier.fillMaxWidth().height(3.dp).background(p.border))
                     val bar = remember(title, page) { PanelBar(title, docked = !page) }
+                    LaunchedEffect(bar) {
+                        withFrameNanos {}
+                        bar.known = true
+                    }
+                    val shown = bar.known && bar.pager?.ready != false
                     val inTabs = bar.pager?.takeIf { it.tabs.size > 1 }
                     Row(Modifier.fillMaxWidth().heightIn(min = if (page) 56.dp else 48.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (page || back != null) GlyphButton(Glyph.Back, "Back", onClick = back ?: close)
-                        if (inTabs != null) PageTabs(inTabs.tabs, inTabs.tab, Modifier.weight(1f), line = false) {
+                        if (!shown) Spacer(Modifier.weight(1f))
+                        else if (inTabs != null) PageTabs(inTabs.tabs, inTabs.tab, Modifier.weight(1f), line = false) {
                             inTabs.choosing = false
                             inTabs.openTab(it)
                         } else Text(

@@ -14,6 +14,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -26,6 +27,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -187,6 +189,85 @@ class FullscreenOverlayTest {
             setSystemBars(activity, fullscreen = false)
             inst.runOnMainSync { activity.finish() }
         }
+    }
+
+    private fun findLabelled(node: SemanticsNode, label: String): SemanticsNode? {
+        if (node.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(label) == true) return node
+        return node.children.firstNotNullOfOrNull { findLabelled(it, label) }
+    }
+
+    private fun tap(activity: MainActivity, label: String) {
+        inst.runOnMainSync {
+            val root = composeRoot(activity.window.decorView)!!.semanticsOwner.unmergedRootSemanticsNode
+            val node = checkNotNull(findLabelled(root, label)) { "Nothing says $label" }
+            assertTrue(checkNotNull(node.config.getOrNull(SemanticsActions.OnClick)?.action).invoke())
+        }
+        inst.waitForIdleSync()
+        Thread.sleep(200)
+    }
+
+    /** Page taps don't leave full screen on an e-reader, so something on screen must, whichever bars are on. */
+    @Test
+    fun fullScreenCanAlwaysBeLeftOnAnEReader() {
+        assumeTrue(BuildConfig.EREADER_BUILD)
+        val bar = "Reading status bar. Tap to show controls."
+        val button = "Exit full screen"
+        val configs = mapOf(
+            "no bars" to (EInkSettings(fullscreenBottomBar = false) to button),
+            "no bars, no timer" to (EInkSettings(fullscreenBottomBar = false, fullscreenHideTrackingButton = true) to button),
+            "an empty bar" to (EInkSettings(fullscreenItemSlots = LinkedHashMap()) to button),
+            "only a progress line" to (EInkSettings(
+                fullscreenItemSlots = LinkedHashMap(), fullscreenProgressBar = StatusBarProgressPosition.Bottom,
+            ) to button),
+            "the usual bar" to (EInkSettings() to bar),
+            "two bars" to (EInkSettings().withPreset(FullscreenStatusPreset.Split) to bar),
+        )
+        val activity = inst.startActivitySync(
+            Intent(inst.targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        ) as MainActivity
+        try {
+            for ((name, config) in configs) {
+                val (eink, way) = config
+                // As when books open in full screen by themselves.
+                var fullscreen by mutableStateOf(true)
+                var position by mutableStateOf(ReaderPosition(0, 0))
+                inst.runOnMainSync {
+                    activity.setContent {
+                        YeduTheme(einkSettings = eink) {
+                            Box(Modifier.fillMaxSize().background(LocalYedu.current.base)) {
+                                ReaderScreen(
+                                    book = PreviewLibrary.books.first(), native = null, position = position,
+                                    fullscreen = fullscreen, tapToToggle = false, defaultVertical = false,
+                                    initialDisplay = null, onDisplay = {}, keyInput = ReaderKeyInput(),
+                                    shortcuts = emptyMap(), performance = ReaderPerformance(), knownWords = emptySet(),
+                                    onKnownWord = { _, _ -> }, cards = emptyList(), onFullscreen = { fullscreen = it },
+                                    onTapToToggle = {}, onBack = {}, onProgress = { position = it },
+                                    onSourceProgress = { _, _, _ -> },
+                                )
+                            }
+                        }
+                    }
+                }
+                inst.waitForIdleSync()
+                Thread.sleep(400)
+                val before = position
+                picture("fullscreen-$name")
+                assertEquals("$name: one way out", button == way, button in readLabels(activity))
+                tap(activity, way)
+                assertFalse("$name: still in full screen", fullscreen)
+                picture("controls-$name")
+                tap(activity, "Full screen")
+                assertTrue("$name: the button enters full screen", fullscreen)
+                assertEquals("$name: the place moved", before, position)
+            }
+        } finally {
+            inst.runOnMainSync { activity.finish() }
+        }
+    }
+
+    private fun picture(name: String) {
+        val file = java.io.File(inst.targetContext.getExternalFilesDir(null), "pages/$name.png").apply { parentFile!!.mkdirs() }
+        file.outputStream().use { inst.uiAutomation.takeScreenshot().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
     }
 
     private fun waitFrames(count: Int = 2) {

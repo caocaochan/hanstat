@@ -89,6 +89,71 @@ class EInkPagesTest {
         assertEquals(false, joinBlocks(listOf(title(300), PageBlock(300, 348, row = true)), 5, 100).single().title)
     }
 
+    /** Every frame while a page opens is empty or the finished page: nothing is shown before the tabs and the bar. */
+    @Test
+    fun aPageAppearsAllAtOnce() {
+        assumeTrue(BuildConfig.EREADER_BUILD)
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val activity = inst.startActivitySync(Intent(inst.targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        fun framesOf(content: @Composable () -> Unit): List<Bitmap> {
+            inst.runOnMainSync { activity.setContent { YeduTheme(einkSettings = EInkSettings()) { Box(Modifier.fillMaxSize().background(LocalYedu.current.base)) } } }
+            inst.waitForIdleSync()
+            Thread.sleep(300)
+            val frames = ArrayList<Bitmap>()
+            val done = java.util.concurrent.CountDownLatch(1)
+            inst.runOnMainSync {
+                activity.setContent {
+                    YeduTheme(einkSettings = EInkSettings()) {
+                        Box(Modifier.fillMaxSize().background(LocalYedu.current.base).safeDrawingPadding()) { content() }
+                    }
+                }
+                val view = activity.window.decorView
+                val main = android.os.Handler(android.os.Looper.getMainLooper())
+                fun next(left: Int) {
+                    android.view.Choreographer.getInstance().postFrameCallback {
+                        // After this frame was laid out and drawn.
+                        main.post {
+                            frames += Bitmap.createBitmap(view.width / 4, view.height / 4, Bitmap.Config.ARGB_8888).also {
+                                view.draw(android.graphics.Canvas(it).apply { scale(0.25f, 0.25f) })
+                            }
+                            if (left > 1) next(left - 1) else done.countDown()
+                        }
+                    }
+                }
+                next(30)
+            }
+            assertTrue(done.await(20, java.util.concurrent.TimeUnit.SECONDS))
+            return frames
+        }
+        val long = @Composable {
+            for (tab in 1..3) PageSection("Tab $tab") { for (i in 1..30) Text("Tab $tab, row $i", Modifier.fillMaxWidth().pageRow()) }
+        }
+        val pages = mapOf<String, @Composable () -> Unit>(
+            "tabs" to { PagedColumn(Modifier.fillMaxSize()) { long() } },
+            "a saved place" to { PagedColumn(Modifier.fillMaxSize(), state = rememberScrollState(3000)) { long() } },
+            "no tabs" to { PagedColumn(Modifier.fillMaxSize()) { for (i in 1..60) Text("Row $i", Modifier.fillMaxWidth().pageRow()) } },
+            "short" to { PagedColumn(Modifier.fillMaxSize()) { Text("Only row") } },
+        )
+        try {
+            for ((name, page) in pages) {
+                val frames = framesOf(page)
+                val last = frames.last()
+                fun empty(picture: Bitmap): Boolean {
+                    // Below the system bar, which other windows draw anyway.
+                    val pixels = IntArray(picture.width * picture.height).also { picture.getPixels(it, 0, picture.width, 0, 0, picture.width, picture.height) }
+                    return pixels.toSet().size == 1
+                }
+                assertTrue("$name: nothing was shown", !empty(last))
+                val odd = frames.indexOfFirst { !empty(it) && !it.sameAs(last) }
+                assertEquals("$name: frame $odd shows an unfinished page", -1, odd)
+                val shown = frames.indexOfFirst { !empty(it) }
+                android.util.Log.i("EInkPagesTest", "$name: shown after ${shown + 1} frames")
+            }
+        } finally {
+            inst.runOnMainSync { activity.finish() }
+        }
+    }
+
     /** Lays settings out as the e-reader edition does and cuts them for screens of every height. Keeps pictures of the worst one. */
     @Test
     fun settingsStayWithTheirNames() {

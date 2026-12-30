@@ -87,6 +87,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogWindowProvider
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -255,6 +256,9 @@ internal abstract class Pager(val scope: CoroutineScope) {
     open fun about(page: Int): Pair<String?, String> = null to ""
     open fun nameOfNext(forward: Boolean): String? = null
 
+    /** False until its first page is ready with the tabs and the bar, so that nothing shows before they do. */
+    open val ready: Boolean get() = true
+
     /** The view it is in, and the pager around it there. */
     var host: View? = null
     var around: Pager? = null
@@ -306,6 +310,10 @@ private class ColumnPager(val state: ScrollState, scope: CoroutineScope) : Pager
     override val tab get() = spans.getOrNull(at)?.tab ?: 0
     override val canBack get() = at > 0
     override val canForward get() = at < spans.lastIndex
+    override var ready by mutableStateOf(false)
+
+    /** Whether the page that is asked for is the one laid out. */
+    val inPlace: Boolean get() = spans.getOrNull(at)?.let { it.start == state.value } != false
 
     fun measured(marks: PageMarks, marginPx: Int) {
         titles = marks.tabs.map { it.title }
@@ -379,12 +387,23 @@ internal fun PagedColumn(
         snapshotFlow { Triple(pager.changes, pager.content, pager.viewport) }.collectLatest {
             // The tree is up to date once the frame is laid out.
             withFrameNanos {}
+            val tabs = pager.titles
             if (pager.viewport > 0) {
                 marksOf(view, pager.id, pager.viewport, state.value, density)?.let {
                     pager.measured(it, with(density) { 30.dp.roundToPx() })
                 }
             }
+            if (!pager.ready) {
+                // New tabs take height from the page, which then is measured again, from the top of this block.
+                if (pager.titles != tabs || !pager.inPlace) repeat(2) { withFrameNanos {} }
+                pager.ready = true
+            }
         }
+    }
+    // Content that never comes to rest is shown all the same.
+    LaunchedEffect(pager) {
+        delay(500)
+        pager.ready = true
     }
     LaunchedEffect(pager) { snapshotFlow { state.value }.collectLatest(pager::moved) }
     PagerFrame(modifier, pager, footer) {
@@ -769,7 +788,7 @@ private fun PagerFrame(modifier: Modifier, pager: Pager, footer: (@Composable (P
             }
             if (footer != null && !pager.choosing) Box { footer(pager) } else DisableSelection { PageBar(pager, listPage) { listPage = it } }
         },
-        modifier = modifier,
+        modifier = modifier.graphicsLayer { if (!pager.ready) alpha = 0f },
     ) { (tabs, body, bar), constraints ->
         val wide = Constraints(minWidth = if (constraints.hasBoundedWidth) constraints.maxWidth else 0, maxWidth = constraints.maxWidth)
         val placedTabs = tabs.measure(wide)

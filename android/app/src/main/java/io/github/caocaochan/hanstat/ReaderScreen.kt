@@ -2550,6 +2550,7 @@ internal fun ReaderScreen(
                         config = bottomBarConfig,
                         onStep = stepViewport,
                         onOpenSession = if (BuildConfig.EREADER_BUILD) toggleControls else ({ panel = ReaderPanel.Session }),
+                        onHideControls = if (BuildConfig.EREADER_BUILD) toggleControls else null,
                     )
                     if (bottomBarSettings.goalBar && (trackerSettings.dailyGoalMinutes > 0 || trackerSettings.dailyGoalChars > 0)) {
                         Box(Modifier.fillMaxWidth().height(2.dp).background(p.border.tint(0.25f))) {
@@ -2614,10 +2615,12 @@ internal fun ReaderScreen(
         }
 
         Bars(
-            shown = fullscreen && !einkSettings.fullscreenHideTrackingButton && !hasFsTop,
+            shown = fullscreen && floatsInFullscreen(einkSettings),
             animate = animateBars,
             modifier = Modifier.align(Alignment.TopEnd),
         ) {
+            val trackingFloats = trackingFloats(einkSettings)
+            val exitFloats = exitFloats(einkSettings)
             // The tracking switch stays reachable while the reading controls are hidden, tucked up
             // into the empty top-right band above the viewport so it never overlaps the book text.
             val density = LocalDensity.current
@@ -2626,7 +2629,7 @@ internal fun ReaderScreen(
             val rightCutoutBlocked = remember(cutoutTopPx, view.width) {
                 if (cutoutTopPx <= 0 || view.width <= 0) false
                 else {
-                    val slotW = with(density) { 48.dp.roundToPx() }
+                    val slotW = with(density) { (if (trackingFloats && exitFloats) 92.dp else 48.dp).roundToPx() }
                     val slotLeft = (view.width - slotW).coerceAtLeast(0)
                     val rects = view.rootWindowInsets?.displayCutout?.boundingRects.orEmpty()
                     rects.any { r -> r.top < cutoutTopPx && r.right > slotLeft && r.left < view.width }
@@ -2639,13 +2642,20 @@ internal fun ReaderScreen(
             } else {
                 32.dp
             }
-            Box(
+            Row(
                 Modifier
                     .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.End))
                     .padding(top = topPad, end = 6.dp),
             ) {
-                FloatingTrackingToggle(
-                    tracking = !timerPaused,
+                if (exitFloats) FloatingReaderButton(
+                    glyph = Glyph.ExitFullScreen,
+                    description = "Exit full screen",
+                    height = buttonHeight,
+                    onClick = toggleControls,
+                )
+                if (trackingFloats) FloatingReaderButton(
+                    glyph = if (timerPaused) Glyph.Play else Glyph.Pause,
+                    description = if (timerPaused) "Start reading tracking" else "Pause reading tracking",
                     height = buttonHeight,
                     onClick = toggleTracking,
                 )
@@ -3099,7 +3109,8 @@ internal fun ReaderScreen(
                         if (fullscreen) {
                             "Show top and bottom toolbars"
                         } else {
-                            "Hide toolbars (tap center or status bar to restore)"
+                            if (BuildConfig.EREADER_BUILD) "Hide toolbars (tap the full-screen button or a status bar to restore)"
+                            else "Hide toolbars (tap center or status bar to restore)"
                         },
                         glyph = if (fullscreen) Glyph.ExitFullScreen else Glyph.FullScreen,
                         place = 0,
@@ -3560,8 +3571,9 @@ private fun TrackingToggle(tracking: Boolean, onClick: () -> Unit) {
  * (no circle backdrop behind the icon, sized to fit cleanly inside the top cutout/margin band).
  */
 @Composable
-private fun FloatingTrackingToggle(
-    tracking: Boolean,
+private fun FloatingReaderButton(
+    glyph: Glyph,
+    description: String,
     height: androidx.compose.ui.unit.Dp,
     onClick: () -> Unit,
 ) {
@@ -3576,14 +3588,20 @@ private fun FloatingTrackingToggle(
                 role = Role.Button,
                 onClick = onClick,
             )
-            .semantics {
-                contentDescription = if (tracking) "Pause reading tracking" else "Start reading tracking"
-            },
+            .semantics { contentDescription = description },
         contentAlignment = Alignment.Center,
     ) {
-        Symbol(if (tracking) Glyph.Pause else Glyph.Play, p.text, size = 18)
+        Symbol(glyph, p.text, size = 18)
     }
 }
+
+/** What stands over the page in full screen because no status bar has it. */
+private fun trackingFloats(eink: EInkSettings): Boolean =
+    !eink.fullscreenHideTrackingButton && !eink.hasContentOn(StatusBarPosition.Top)
+
+private fun exitFloats(eink: EInkSettings): Boolean = BuildConfig.EREADER_BUILD && eink.fullscreenExitBar == null
+
+private fun floatsInFullscreen(eink: EInkSettings): Boolean = trackingFloats(eink) || exitFloats(eink)
 
 @Composable
 private fun OverlayReaderControls(
@@ -4224,6 +4242,8 @@ private fun ReaderBottomProgressRow(
     config: ReaderBottomBarConfig,
     onStep: (Boolean) -> Unit,
     onOpenSession: () -> Unit,
+    /** Shows a button for it, in the e-reader edition. */
+    onHideControls: (() -> Unit)? = null,
 ) {
     val p = LocalYedu.current
     val isContinuous = config.isContinuous
@@ -4377,6 +4397,7 @@ private fun ReaderBottomProgressRow(
             }
             ProgressLine(progress, p.accent, Modifier.fillMaxWidth())
         }
+        if (onHideControls != null) GlyphButton(Glyph.FullScreen, "Full screen", onClick = onHideControls)
         GlyphButton(
             Glyph.Next,
             when {
@@ -4587,7 +4608,8 @@ private fun ReaderFullscreenStatusBar(
     )
     val showProgress = (position == StatusBarPosition.Top && eink.fullscreenProgressBar == StatusBarProgressPosition.Top) ||
         (position == StatusBarPosition.Bottom && eink.fullscreenProgressBar == StatusBarProgressPosition.Bottom)
-    val hasTextRow = !slots.isEmpty || inlineTracking != null
+    val exitIcon = BuildConfig.EREADER_BUILD && eink.fullscreenExitBar == position
+    val hasTextRow = !slots.isEmpty || inlineTracking != null || exitIcon
     val verticalInset = if (position == StatusBarPosition.Top) WindowInsetsSides.Top else WindowInsetsSides.Bottom
     val dividerColor = p.border.soft(0.30f)
     val dividerThickness = if (BuildConfig.EREADER_BUILD) 0.75.dp else 0.5.dp
@@ -4623,9 +4645,11 @@ private fun ReaderFullscreenStatusBar(
                 modifier = Modifier
                     .heightIn(min = 26.dp)
                     .padding(horizontal = 14.dp, vertical = 4.dp),
-                trailing = inlineTracking?.let { (tracking, onClick) ->
+                trailing = if (inlineTracking == null && !exitIcon) null else {
                     {
-                        Box(
+                        // The whole bar leaves full screen; this shows that it does.
+                        if (exitIcon) Symbol(Glyph.ExitFullScreen, p.text, size = 15)
+                        inlineTracking?.let { (tracking, onClick) -> Box(
                             modifier = Modifier
                                 .clickable(enabled = active, role = Role.Button, onClick = onClick)
                                 .semantics {
@@ -4635,7 +4659,7 @@ private fun ReaderFullscreenStatusBar(
                             contentAlignment = Alignment.Center,
                         ) {
                             Symbol(if (tracking) Glyph.Pause else Glyph.Play, p.text, size = 15)
-                        }
+                        } }
                     }
                 },
             )

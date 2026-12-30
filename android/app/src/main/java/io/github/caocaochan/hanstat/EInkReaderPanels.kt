@@ -77,7 +77,7 @@ internal fun EInkSettingsTabs(
     }
     PageSection("Full screen", 0.dp) {
         EInkLines(
-            { EInkToggleRow("Open books in full screen", "Tap a status bar to leave full screen", settings.openReaderFullscreen) { v -> onUpdate { it.copy(openReaderFullscreen = v) } } },
+            { EInkToggleRow("Open books in full screen", "Tap the full-screen button or a status bar to leave", settings.openReaderFullscreen) { v -> onUpdate { it.copy(openReaderFullscreen = v) } } },
             { EInkToggleRow("Top status bar", null, settings.fullscreenTopBar) { v -> onUpdate { it.copy(fullscreenTopBar = v) } } },
             { EInkToggleRow("Bottom status bar", null, settings.fullscreenBottomBar) { v -> onUpdate { it.copy(fullscreenBottomBar = v) } } },
             {

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -447,6 +448,7 @@ internal class ReaderPresetStore(context: Context) {
 
     fun get(id: String): ReaderPreset? = load().presets.firstOrNull { it.id == id }
 
+    /** The preset the default settings come from. For the one of a book see [ReaderDisplayStore.presetId]. */
     fun activePresetId(): String? = prefs.getString("active_preset_id", null)?.takeIf { it.isNotBlank() }
 
     fun setActivePresetId(id: String?) {
@@ -846,11 +848,10 @@ internal fun ReaderPresetsStrip(
     val fontVersion = ReaderTypefaces.version
     val data = remember(store, version) { store.load() }
     val presets = data.presets
-    val bookPresetId = remember(data, bookId) { bookId?.let { data.bookPresets[it]?.presetId } }
-    val activeGlobalId = remember(store, version) { store.activePresetId() }
-    val activePreset = remember(presets, bookPresetId, activeGlobalId) {
-        val targetId = bookPresetId ?: activeGlobalId
-        targetId?.let { id -> presets.firstOrNull { it.id == id } }
+    val bookPresetId = remember(data, bookId) { bookId?.let(store::bookPresetId) }
+    val activePreset = remember(data, version, display, bookId) {
+        val id = if (bookId != null) ReaderDisplayStore(context, bookId).presetId() else store.activePresetId()
+        presets.firstOrNull { it.id == id }
     }
     val isBookBound = bookPresetId != null && activePreset?.id == bookPresetId
 
@@ -1179,8 +1180,9 @@ internal fun ReaderPresetsStrip(
                 editorTarget = null
                 if (assignedToBook && bookId != null && onToggleBookPreset != null) {
                     onToggleBookPreset(saved)
-                } else {
-                    store.setActivePresetId(saved.id)
+                } else if (mode is PresetDialogMode.Create) {
+                    if (bookId != null) ReaderDisplayStore(context, bookId).adoptPreset(saved.id, display)
+                    else store.setActivePresetId(saved.id)
                 }
                 onToast?.invoke("Saved preset “${saved.name}”")
             },
@@ -1209,11 +1211,10 @@ internal fun EInkPresetsContent(
     val fontVersion = ReaderTypefaces.version
     val data = remember(store, version) { store.load() }
     val presets = data.presets
-    val bookPresetId = remember(data, bookId) { bookId?.let { data.bookPresets[it]?.presetId } }
-    val activeGlobalId = remember(store, version) { store.activePresetId() }
-    val activePreset = remember(presets, bookPresetId, activeGlobalId) {
-        val targetId = bookPresetId ?: activeGlobalId
-        targetId?.let { id -> presets.firstOrNull { it.id == id } }
+    val bookPresetId = remember(data, bookId) { bookId?.let(store::bookPresetId) }
+    val activePreset = remember(data, version, display, bookId) {
+        val id = if (bookId != null) ReaderDisplayStore(context, bookId).presetId() else store.activePresetId()
+        presets.firstOrNull { it.id == id }
     }
     val isBookBound = bookPresetId != null && activePreset?.id == bookPresetId
 
@@ -1272,7 +1273,12 @@ internal fun EInkPresetsContent(
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text("Update", style = MaterialTheme.typography.labelLarge, color = p.text)
+                Text(
+                    "Update “${activePreset.name}”",
+                    Modifier.widthIn(max = 180.dp),
+                    style = MaterialTheme.typography.labelLarge, color = p.text,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
@@ -1456,8 +1462,9 @@ internal fun EInkPresetsContent(
                 editorTarget = null
                 if (assignedToBook && bookId != null && onToggleBookPreset != null) {
                     onToggleBookPreset(saved)
-                } else {
-                    store.setActivePresetId(saved.id)
+                } else if (mode is PresetDialogMode.Create) {
+                    if (bookId != null) ReaderDisplayStore(context, bookId).adoptPreset(saved.id, display)
+                    else store.setActivePresetId(saved.id)
                 }
             },
         )
