@@ -751,6 +751,11 @@ impl YeduApp {
             self.push_modal(ActiveModal::WhatsNew);
         }
 
+        // Another version of Kiwi needs its own model. Whoever had the last one gets it by itself.
+        if let Some(kiwi) = hanstat::models::outdated_kiwi() {
+            self.download_model_bg(kiwi, cx);
+        }
+
         // Silent background update check at startup when auto-update is enabled.
         if upd_settings.auto_update && hanstat::update::disabled_reason().is_none() {
             self.check_for_updates_inner(true, cx);

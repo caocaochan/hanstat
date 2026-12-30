@@ -1,6 +1,6 @@
 //! Korean book analysis with Kiwi, as on the desktop. The desktop calls
 //! Kiwi's C API from a downloaded library; Android cannot load downloaded
-//! code, so the app bundles Kiwi's Java binding (the same 0.24.1 native
+//! code, so the app bundles Kiwi's Java binding (the same 0.26.0 native
 //! core) and lends it to Rust as a [`KoreanMorphology`]. Both use the same
 //! model files (downloaded on demand), build and match options, and the
 //! shared counting in [`hanstat_analysis::korean`].

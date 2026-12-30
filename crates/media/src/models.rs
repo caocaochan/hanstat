@@ -176,7 +176,7 @@ pub const SAMPLE_JA: &str = "夜が更けても、もう一ページだけ。";
 macro_rules! kiwi_url {
     ($name:literal) => {
         concat!(
-            "https://github.com/bab2min/Kiwi/releases/download/v0.24.1/",
+            "https://github.com/bab2min/Kiwi/releases/download/v0.26.0/",
             $name
         )
     };
@@ -185,10 +185,10 @@ macro_rules! kiwi_url {
 macro_rules! kiwi_weights {
     ($($name:literal = $size:literal),+ $(,)?) => {
         ModelFile {
-            name: "kiwi_model_v0.24.1_base.tgz",
-            url: kiwi_url!("kiwi_model_v0.24.1_base.tgz"),
-            sha256: "50d163e1af817444ef21f7ec5ea07ef69fb347282d57a6b49260f2039d4dc346",
-            size: 87_967_233,
+            name: "kiwi_model_v0.26.0_base.tgz",
+            url: kiwi_url!("kiwi_model_v0.26.0_base.tgz"),
+            sha256: "544210d3570ab29d7de1bc9b0f386a7bc1858c795a7ae0db7b0000671aabe198",
+            size: 98_444_456,
             unpack: Unpack::TarGz(&[$(Member {
                 path: concat!("models/cong/base/", $name),
                 name: $name,
@@ -199,13 +199,14 @@ macro_rules! kiwi_weights {
 }
 
 pub const KIWI_WEIGHTS: ModelFile = kiwi_weights! {
-    "sj.morph" = 8_462_892,
-    "default.dict" = 3_090_954,
+    "sj.morph" = 8_682_238,
+    "contraction.dict" = 521,
+    "default.dict" = 3_090_551,
     "dialect.dict" = 644,
     "multi.dict" = 12_064_440,
     "typo.dict" = 395,
-    "combiningRule.txt" = 3611,
-    "cong.mdl" = 75_854_705,
+    "combiningRule.txt" = 3732,
+    "cong.mdl" = 92_814_558,
     "extract.mdl" = 17_370,
     "nounchr.mdl" = 9_734_234,
 };
@@ -1545,6 +1546,6 @@ mod tests {
         }
         assert_eq!(LTP.files.len(), 1);
         assert_eq!(SUDACHI.files.len(), 1);
-        assert!(matches!(KIWI_WEIGHTS.unpack, Unpack::TarGz(ms) if ms.len() == 9));
+        assert!(matches!(KIWI_WEIGHTS.unpack, Unpack::TarGz(ms) if ms.len() == 10));
     }
 }

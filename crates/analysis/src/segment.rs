@@ -109,7 +109,7 @@ impl SegmenterKind {
             Self::Jieba => {
                 "jieba dictionary segmentation (HMM off). Fastest, least accurate (SIGHAN F1 81–84); merges many compounds."
             }
-            Self::Kiwi => "Korean morphology and dictionary forms with Kiwi 0.24.1 CoNg.",
+            Self::Kiwi => "Korean morphology and dictionary forms with Kiwi 0.26.0 CoNg.",
             Self::Sudachi => {
                 "Japanese morphology with Sudachi 0.7.0 and SudachiDict core: dictionary-sized words, normalized spellings."
             }

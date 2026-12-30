@@ -58,7 +58,7 @@ pub const ATKINSON_HYPERLEGIBLE_NEXT: Model = Model(core_models::ATKINSON_HYPERL
 macro_rules! kiwi_url {
     ($name:literal) => {
         concat!(
-            "https://github.com/bab2min/Kiwi/releases/download/v0.24.1/",
+            "https://github.com/bab2min/Kiwi/releases/download/v0.26.0/",
             $name
         )
     };
@@ -66,40 +66,40 @@ macro_rules! kiwi_url {
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 const KIWI_RUNTIME: Option<ModelFile> = Some(ModelFile {
-    name: "kiwi_win_x64_v0.24.1.zip",
-    url: kiwi_url!("kiwi_win_x64_v0.24.1.zip"),
-    sha256: "857576c5e8492ec66f8327e35572b20f286b092a8e760fe780ace1a99afc3b30",
-    size: 38_261_195,
+    name: "kiwi_win_x64_v0.26.0.zip",
+    url: kiwi_url!("kiwi_win_x64_v0.26.0.zip"),
+    sha256: "095654128146be7a997c199af3bbcc3bb879702aab34d07107d5552b5f496e13",
+    size: 39_523_215,
     unpack: Unpack::Zip(&[Member {
         path: "lib/kiwi.dll",
         name: "kiwi.dll",
-        size: 23_307_264,
+        size: 24_366_080,
     }]),
 });
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 const KIWI_RUNTIME: Option<ModelFile> = Some(ModelFile {
-    name: "kiwi_lnx_x86_64_v0.24.1.tgz",
-    url: kiwi_url!("kiwi_lnx_x86_64_v0.24.1.tgz"),
-    sha256: "534f3b507784ea0f2c26884a13c22f2bfa573f86b6c20b9856feb9050a88f47a",
-    size: 75_394_334,
+    name: "kiwi_lnx_x86_64_v0.26.0.tgz",
+    url: kiwi_url!("kiwi_lnx_x86_64_v0.26.0.tgz"),
+    sha256: "d574c5ec556e9a3d9cb7bd2986ddcbc5583298a9fbc64e49341d8f288a132e57",
+    size: 76_646_446,
     unpack: Unpack::TarGz(&[Member {
-        path: "lib/libkiwi.so.0.24.1",
+        path: "lib/libkiwi.so.0.26.0",
         name: "libkiwi.so",
-        size: 58_594_768,
+        size: 60_160_760,
     }]),
 });
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 const KIWI_RUNTIME: Option<ModelFile> = Some(ModelFile {
-    name: "kiwi_mac_arm64_v0.24.1.tgz",
-    url: kiwi_url!("kiwi_mac_arm64_v0.24.1.tgz"),
-    sha256: "510680643980c4af94bee57151020b6373a098bac809084e7cb26080fc5bd9b9",
-    size: 41_371_847,
+    name: "kiwi_mac_arm64_v0.26.0.tgz",
+    url: kiwi_url!("kiwi_mac_arm64_v0.26.0.tgz"),
+    sha256: "d03574b4cbadb65e60fa9937df2b276d5af71645e55c985d336ca40c5efb9d96",
+    size: 43_110_335,
     unpack: Unpack::TarGz(&[Member {
-        path: "lib/libkiwi.0.24.1.dylib",
+        path: "lib/libkiwi.0.26.0.dylib",
         name: "libkiwi.dylib",
-        size: 28_742_272,
+        size: 29_564_128,
     }]),
 });
 
@@ -112,11 +112,11 @@ const KIWI_RUNTIME: Option<ModelFile> = None;
 
 pub const KIWI: Option<Model> = match KIWI_RUNTIME {
     Some(runtime) => Some(Model(core_models::Model {
-        id: "kiwi-cong-0.24.1",
-        title: "Kiwi CoNg 0.24.1",
+        id: "kiwi-cong-0.26.0",
+        title: "Kiwi CoNg 0.26.0",
         description: "Korean word segmentation for analysis and read-aloud.",
         licence: "Apache-2.0",
-        homepage: "https://github.com/bab2min/Kiwi/releases/tag/v0.24.1",
+        homepage: "https://github.com/bab2min/Kiwi/releases/tag/v0.26.0",
         files: &[runtime, KIWI_WEIGHTS],
     })),
     None => None,
@@ -759,10 +759,6 @@ fn unique_by_id<'a>(models: impl IntoIterator<Item = &'a Model>) -> Vec<&'a Mode
     unique
 }
 
-/// hanstat's per-user folder for saved settings and the Library
-/// (`%LOCALAPPDATA%\hanstat`, on macOS `~/Library/Application Support/hanstat`,
-/// on Linux `$XDG_DATA_HOME/hanstat`, normally `~/.local/share/hanstat`; in
-/// the Flatpak `~/.var/app/io.github.caocaochan.hanstat/data/hanstat`).
 /// Remove the files of models the app no longer uses: CKIP's (removed in
 /// 2026.12.07.03 as too slow; LTP segments both scripts now).
 pub fn remove_retired() {
@@ -772,6 +768,45 @@ pub fn remove_retired() {
     }
 }
 
+/// The models of earlier Kiwis under `root`, which this version cannot use.
+fn older_kiwi(root: &Path) -> Vec<PathBuf> {
+    let Some(kiwi) = KIWI.as_ref() else {
+        return Vec::new();
+    };
+    std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| {
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            name.starts_with("kiwi-cong-") && name != kiwi.id
+        })
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect()
+}
+
+/// Kiwi, if an earlier version is installed and this one is not. The app then
+/// downloads it by itself.
+pub fn outdated_kiwi() -> Option<&'static Model> {
+    KIWI.as_ref()
+        .filter(|m| !m.is_cached() && !older_kiwi(&cache_root()).is_empty())
+}
+
+/// Remove earlier Kiwis once this version is installed.
+pub fn remove_older_kiwi() {
+    if KIWI.as_ref().is_some_and(|m| m.is_cached()) {
+        for dir in older_kiwi(&cache_root()) {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+/// hanstat's per-user folder for saved settings and the Library
+/// (`%LOCALAPPDATA%\hanstat`, on macOS `~/Library/Application Support/hanstat`,
+/// on Linux `$XDG_DATA_HOME/hanstat`, normally `~/.local/share/hanstat`; in
+/// the Flatpak `~/.var/app/io.github.caocaochan.hanstat/data/hanstat`).
 pub fn app_dir() -> PathBuf {
     crate::data_dir::app_dir()
 }
@@ -983,6 +1018,18 @@ mod tests {
                 unpack: Unpack::Keep,
             }],
         })
+    }
+
+    #[test]
+    fn only_other_versions_of_kiwi_are_older() {
+        let Some(kiwi) = KIWI.as_ref() else { return };
+        let root = std::env::temp_dir().join(format!("yedu-older-kiwi-{}", std::process::id()));
+        for name in ["kiwi-cong-0.24.1", kiwi.id, "kiwi-v0.24.1", "ltp-legacy"] {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+        }
+        assert_eq!(older_kiwi(&root), [root.join("kiwi-cong-0.24.1")]);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(older_kiwi(&root).is_empty());
     }
 
     #[test]

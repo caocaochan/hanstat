@@ -99,8 +99,13 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     private val progressShelfLock = java.util.concurrent.locks.ReentrantReadWriteLock()
     internal val savedWordsStore = SavedWordsStore(application)
     private val analysisCacheDir = File(application.filesDir, "analysis_cache")
+    private val analysisGuard = AnalysisGuard.of(application)
+    private fun analysisGuardKey() = "${BuildConfig.VERSION_CODE}|${segmenterTag()}"
     val ltpStore = LtpModelStore(application)
     val kiwiStore = KiwiModelStore(application)
+    /** Kiwi was installed, and the model for this version is not there yet. */
+    @Volatile private var kiwiOutdated = false
+    private var kiwiUpgrade: android.net.ConnectivityManager.NetworkCallback? = null
     val sudachiStore = SudachiModelStore(application)
     val comicOcrStore by lazy { ComicOcrStore(application) }
     val comicStore by lazy { ComicStore(application) }
@@ -768,7 +773,10 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     val todayEpoch = localReadingDayEpoch(trackerSettings.dayStartHour)
                     val modelPresenceDeferred = async {
                         if (BuildConfig.EREADER_BUILD) Triple(false, false, false)
-                        else Triple(ltpStore.isDownloaded(), kiwiStore.isDownloaded(), sudachiStore.isDownloaded())
+                        else {
+                            kiwiOutdated = kiwiStore.isOutdated()
+                            Triple(ltpStore.isDownloaded(), kiwiStore.isDownloaded(), sudachiStore.isDownloaded())
+                        }
                     }
                     val dictsDeferred = async {
                         setPreferJieba(jiebaPref)
@@ -810,7 +818,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     val hapax = hapaxDeferred.await()
                     val cards = if (ankiState.config.enabled) ankiState.snapshot else AnkiCardSnapshot()
                     val matcher = VocabMatcher(vocab.toSnapshotInput(cards, skipHapax = hapax))
-                    val tagOverride = (if (!jiebaPref && hasLtp) "ltp" else "jieba") + (if (hasKiwi) "-kiwi" else "")
+                    val tagOverride = (if (!jiebaPref && hasLtp) "ltp" else "jieba") + (if (hasKiwi || kiwiOutdated) "-kiwi" else "")
                     val summaries = loadCachedSummariesInternal(phase1.books, matcher, tagOverride)
                     val syncedEditions = syncDuChineseEditionsFromBooks(phase1.books, editionsDeferred.await())
                     warmLookupsDeferred.await()
@@ -863,7 +871,13 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             this.readAloudConfig = loaded.audioConfig
             this.azureVoices = loaded.azureVoices
             this.duChineseAccount = loaded.duAccount
+            // Before the words are there, because nothing is analysed without them.
+            val closedBy = withContext(Dispatchers.IO) { runCatching { analysisGuard.leftOut() }.getOrDefault(emptyList()) }
             synchronized(vocabLock) { matcherInstance = loaded.matcher }
+            phase1.books.filter { it.id in closedBy }.takeIf { it.isNotEmpty() }?.let { left ->
+                val what = if (left.size == 1) "“${left.single().title}”" else "${left.size} books"
+                edited = Edited("夜读 closed while analysing $what. It is left out for now; Reanalyse in the Library tries again.", null)
+            }
             if (reviewKnownByLang.isNotEmpty()) viewModelScope.launch { refreshAnkiWords() }
             // On existing installs that predated the setup wizard, pre-seed promptedLanguages
             // with every language the user already has books or vocabulary in so only genuinely
@@ -894,6 +908,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 ankiWaiting = withContext(Dispatchers.IO) { ankiWaitingStore.cards() }
                 sendWaitingAnkiCards(anki)
             }
+            if (kiwiOutdated) upgradeKiwi()
             // Warm lookup tables & library word counts quietly in the background after initial paint.
             viewModelScope.launch(Dispatchers.IO) {
                 quietly { io.github.caocaochan.hanstat.readerbridge.warmVocabTables() }
@@ -989,7 +1004,14 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     // analysed the shelf with jieba, pruned the LTP profiles, then analysed it again.
     private fun segmenterTag(): String =
         (if (!preferJieba && (ltpStore.isLoaded() || ltpState == LtpModelState.Loading || ltpState == LtpModelState.Ready)) "ltp" else "jieba") +
-            (if (kiwiStore.isLoaded() || kiwiState == LtpModelState.Loading || kiwiState == LtpModelState.Ready) "-kiwi" else "")
+            (if (kiwiOutdated || kiwiStore.isLoaded() || kiwiState == LtpModelState.Loading || kiwiState == LtpModelState.Ready) "-kiwi" else "")
+
+    /**
+     * Another version of Kiwi analyses Korean books again, and only those. What the last version
+     * found stays until the new model is there.
+     */
+    private fun segmenterTag(book: ImportedBook, tag: String = segmenterTag()): String =
+        if (book.language == BookLanguage.Korean && !kiwiOutdated) tag.replace("-kiwi", "-kiwi${kiwiStore.version}") else tag
 
     fun updateSkipHapax(skip: Boolean) {
         if (skipHapax == skip) return
@@ -1088,7 +1110,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val words = matcher?.segmentationDigest()?.take(8) ?: "none"
         // Korean TXT now analyses named sections and keeps the paragraph boundaries in its fallback.
         val sections = if (book.isKoreanTxt) "_chapters" else ""
-        val tag = tagOverride ?: segmenterTag()
+        val tag = segmenterTag(book, tagOverride ?: segmenterTag())
         val safeKey = "${book.id}_${book.options.encoding.name}_${book.options.language.name}_${tag}_${words}$sections"
         return File(analysisCacheDir, "$safeKey.bin")
     }
@@ -1150,11 +1172,14 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 return fresh
             }
         }
-        if (segmentersLoading()) return null
+        val guardKey = analysisGuardKey()
+        if (segmentersLoading() || analysisGuard.isLeftOut(book.id, guardKey)) return null
         val built = withContext(Dispatchers.Default) {
             runCatching {
-                book.open().use { reader ->
-                    buildAndSaveBookProfile(reader, matcher, file.path, null)
+                analysisGuard.analysing(book.id, guardKey) {
+                    book.open().use { reader ->
+                        buildAndSaveBookProfile(reader, matcher, file.path, null)
+                    }
                 }.also { pruneProfiles(book, file) }
             }.getOrNull()
         } ?: return null
@@ -1178,7 +1203,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val initialMatcher = matcherInstance ?: return
         // Missing or unreadable (written by an older profile version or another segmenter).
         val readable = withContext(Dispatchers.Default) { loadCachedSummariesInternal(targetBooks, initialMatcher) }
-        val uncached = targetBooks.filter { it.id !in readable }
+        val guardKey = analysisGuardKey()
+        val uncached = targetBooks.filter { it.id !in readable && !analysisGuard.isLeftOut(it.id, guardKey) }
         if (uncached.isEmpty() || segmentersLoading()) {
             val latestMatcher = matcherInstance ?: initialMatcher
             val refreshed = withContext(Dispatchers.Default) {
@@ -1197,8 +1223,10 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 val file = profileFileFor(book, curMatcher)
                 val built = withContext(Dispatchers.Default) {
                     runCatching {
-                        book.open().use { reader ->
-                            buildAndSaveBookProfile(reader, curMatcher, file.path, null)
+                        analysisGuard.analysing(book.id, guardKey) {
+                            book.open().use { reader ->
+                                buildAndSaveBookProfile(reader, curMatcher, file.path, null)
+                            }
                         }.also { pruneProfiles(book, file) }
                     }.getOrNull()
                 }
@@ -2608,7 +2636,39 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
     }
 
-    /** Download the Kiwi model (88 MB, checksum-verified), unpack and load it. */
+    /** Fetches the model for this version's Kiwi by itself, as soon as there is a connection that isn't metered. */
+    private fun upgradeKiwi() {
+        if (kiwiUpgrade != null || !kiwiStore.isSupported()) return
+        val manager = appContext.getSystemService(android.net.ConnectivityManager::class.java) ?: return
+        val callback = object : android.net.ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: android.net.Network) {
+                viewModelScope.launch { if (kiwiOutdated) downloadKiwiModel() }
+            }
+        }
+        quietly {
+            manager.registerNetworkCallback(
+                android.net.NetworkRequest.Builder()
+                    .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                    .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                    .build(),
+                callback,
+            )
+            kiwiUpgrade = callback
+        }
+    }
+
+    private fun endKiwiUpgrade() {
+        kiwiOutdated = false
+        stopWaitingForKiwi()
+    }
+
+    private fun stopWaitingForKiwi() {
+        val callback = kiwiUpgrade ?: return
+        kiwiUpgrade = null
+        quietly { appContext.getSystemService(android.net.ConnectivityManager::class.java)?.unregisterNetworkCallback(callback) }
+    }
+
+    /** Download the Kiwi model (98 MB, checksum-verified), unpack and load it. */
     fun downloadKiwiModel() {
         if (kiwiState is LtpModelState.Downloading || kiwiState is LtpModelState.Loading) return
         if (!kiwiStore.isSupported()) {
@@ -2628,6 +2688,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             }
             result.fold(
                 onSuccess = {
+                    endKiwiUpgrade()
                     kiwiState = LtpModelState.Loading
                     loadKiwiModel()
                 },
@@ -2673,6 +2734,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     fun removeKiwiModel() {
         if (kiwiState is LtpModelState.Downloading || kiwiState is LtpModelState.Loading) return
         viewModelScope.launch {
+            endKiwiUpgrade()
             withContext(Dispatchers.IO) { kiwiStore.remove() }
             kiwiState = LtpModelState.Missing
         }
@@ -2848,7 +2910,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 enc.native,
                 book.options.language.native,
             ).use { reader ->
-                val session = BookAnalysisSession.buildWithOptions(reader, matcher, langOverride?.dictCode, segmenterOverride)
+                val session = analysisGuard.analysing(book.id, analysisGuardKey()) {
+                    BookAnalysisSession.buildWithOptions(reader, matcher, langOverride?.dictCode, segmenterOverride)
+                }
                 synchronized(vocabLock) {
                     analysisCacheKey = key
                     analysisCacheSession = session
@@ -2878,6 +2942,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 analysisCacheKey = null
             }
             analysisCacheDir.listFiles()?.filter { it.name.startsWith("${book.id}_") }?.forEach { it.delete() }
+            analysisGuard.tryAgain(book.id)
         }
         shelfSummaries = shelfSummaries - book.id
         ensureBookProfile(book)
@@ -4852,7 +4917,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                                 .creationTime().toMillis()
                         }.getOrNull()
                     }?.takeIf { it > 0 }?.let { localReadingDayEpoch(hour, it).toInt() },
-                    settings = segmenterTag(), style = styles[b.id]?.toFloat(),
+                    settings = segmenterTag(b), style = styles[b.id]?.toFloat(),
                     document = b.document.path, profile = profileFileFor(b, matcher).path)
             }, code, matcher)
     }
@@ -8399,6 +8464,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     }
 
     override fun onCleared() {
+        stopWaitingForKiwi()
         discardScratch()
         pendingImport?.bundle?.delete()
         pendingImportConflict?.bundle?.delete()

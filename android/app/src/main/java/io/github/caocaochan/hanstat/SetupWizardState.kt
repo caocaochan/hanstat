@@ -45,9 +45,9 @@ internal enum class AnalysisModelId(
         licence = "LTP academic/personal licence (HIT-SCIR)",
     ),
     Kiwi(
-        id = "kiwi-cong-0.24.1",
+        id = "kiwi-cong-0.26.0",
         langCode = "ko",
-        title = "Kiwi CoNg 0.24.1",
+        title = "Kiwi CoNg 0.26.0",
         description = "Korean lemma, morphology, and grammar analysis matching desktop.",
         licence = "Apache-2.0",
     ),

@@ -1,4 +1,4 @@
-//! Korean morphology results (Kiwi 0.24.1 CoNg) and how they are counted,
+//! Korean morphology results (Kiwi 0.26.0 CoNg) and how they are counted,
 //! shared by the desktop (Kiwi's C API) and Android (Kiwi's Java binding).
 //! Both run Kiwi with the options below and hand over each morpheme's form,
 //! tag, UTF-16 span and sentence; [`morphemes_from_spans`] maps the spans

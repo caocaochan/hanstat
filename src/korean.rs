@@ -1,4 +1,4 @@
-//! Kiwi 0.24.1 CoNg morphology through Kiwi's C API (a downloaded
+//! Kiwi 0.26.0 CoNg morphology through Kiwi's C API (a downloaded
 //! library). What the results mean and how they are counted is shared with
 //! Android in [`hanstat_analysis::korean`].
 

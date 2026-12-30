@@ -272,7 +272,7 @@ fun registerNativeReaderTask(variantName: String, cargoProfile: String) =
  * Kiwi's Android binding (Java API + `libKiwiJava.so` for arm64-v8a and
  * x86_64), the release asset the desktop's Kiwi version comes from, pinned
  * by SHA-256. Android cannot load native code downloaded at run time, so
- * the runtime ships in the APK; the 88 MB model is downloaded on request.
+ * the runtime ships in the APK; the 98 MB model is downloaded on request.
  */
 abstract class FetchPinned : DefaultTask() {
     @get:Input abstract val url: Property<String>
@@ -309,9 +309,9 @@ abstract class FetchPinned : DefaultTask() {
 }
 
 val fetchKiwi = tasks.register<FetchPinned>("fetchKiwiAndroid") {
-    url.set("https://github.com/bab2min/Kiwi/releases/download/v0.24.1/kiwi-android-v0.24.1.aar")
-    sha256.set("4b25fe2dc37c6b8efa1f9a677e7e5f40c6bd97d48e7534bf14fa13a1b959ec21")
-    output.set(rootProject.layout.projectDirectory.file(".tooling/kiwi/kiwi-android-v0.24.1.aar"))
+    url.set("https://github.com/bab2min/Kiwi/releases/download/v0.26.0/kiwi-android-v0.26.0.aar")
+    sha256.set("72a80227added45e2ad10b3436f29b2bef0beed84eac94b3f7c87f4dd572c672")
+    output.set(rootProject.layout.projectDirectory.file(".tooling/kiwi/kiwi-android-v0.26.0.aar"))
 }
 
 val fetchOnyxSdk = tasks.register<FetchPinned>("fetchOnyxSdkDevice") {

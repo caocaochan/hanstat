@@ -6,9 +6,12 @@
 
 - **E-reader edition: starts and opens books much faster.** With *Open last book on start*, the page is there in less than half the time, without an empty "Loading…" page first. Home appears once, complete, where its covers, goal card and coverage used to come in one after another, each with a screen refresh. Opening a book from Home and the first dictionary lookup are faster too.
 - **Chinese idioms are found faster and with less memory,** on the computer and Android. Libraries are analysed again once after the update.
+- **Korean: Kiwi 0.26.0,** on the computer and Android, with better analysis and fixes for memory errors. If you already use the Korean model, 夜读 downloads the new one by itself after the update (98 MB on Android, on a connection without a data limit such as Wi-Fi; about 140 to 175 MB on the computer) and then removes the old one. Korean books are analysed again once.
 
 ### Fixed
 
+- **Android: a book that crashes the app while it is analysed no longer does so on every start.** It is left out after the first time, and *Reanalyse* in the Library tries it again. *Copy diagnostics* now also says where in native code a crash happened (Android 12 and later).
+- **Android: Korean analysis could crash the app** when names were changed while a book was being analysed.
 - **"The Dropbox sign-in has expired" although it hadn't.** On the computer, *Show the list* under *Books in Dropbox* always said so. On the computer, Android and e-readers, a sync that had dictionaries to upload could stop with the same message. You don't need to sign in again. Only if you do, 夜读 can show the name of the Dropbox account and ask before dictionaries take up more than half of the free space.
 
 ## [2026.12.30.01] - 2026-12-30

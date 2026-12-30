@@ -9,11 +9,14 @@ import java.io.File
  * rely on synced desktop analysis and lightweight built-in matching.
  */
 internal class KiwiModelStore(context: Context) {
-    val dir = File(File(context.filesDir, "models"), "kiwi-cong-0.24.1")
+    val version = "0.26.0"
+    val dir = File(File(context.filesDir, "models"), "kiwi-cong-$version")
     val sizeBytes: Long = 0L
     val unpackedBytes: Long = 0L
 
     fun isDownloaded(): Boolean = false
+
+    fun isOutdated(): Boolean = false
 
     fun isLoaded(): Boolean = false
 

@@ -15,7 +15,7 @@ import kr.pe.bab2min.KiwiBuilder
 import java.io.File
 
 /**
- * The desktop's Kiwi CoNg model (`kiwi_model_v0.24.1_base.tgz`, 88 MB, pinned
+ * The desktop's Kiwi CoNg model (`kiwi_model_v0.26.0_base.tgz`, 98 MB, pinned
  * by SHA-256), unpacked into app-private storage, and Kiwi's Java binding
  * (bundled in the APK for arm64-v8a and x86_64) lent to Rust for Korean
  * analysis. Until it is ready, Korean books use the eojeol approximation.
@@ -23,11 +23,19 @@ import java.io.File
 internal class KiwiModelStore(context: Context) {
     private val spec by lazy { kiwiModelSpec() }
     private val models = File(context.filesDir, "models")
-    val dir = File(models, "kiwi-cong-0.24.1")
+    val version = "0.26.0"
+    val dir = File(models, "kiwi-cong-$version")
     val sizeBytes: Long get() = spec.size.toLong()
     val unpackedBytes: Long get() = spec.unpackedSize.toLong()
 
     fun isDownloaded(): Boolean = kiwiModelComplete(dir.path)
+
+    /** The models of earlier Kiwis, which this one cannot use. */
+    private fun older(): List<File> =
+        models.listFiles { file -> file.name.startsWith("kiwi-cong-") && file != dir }.orEmpty().toList()
+
+    /** Whether Kiwi was installed and needs its new model. */
+    fun isOutdated(): Boolean = older().isNotEmpty() && !isDownloaded()
 
     fun isLoaded(): Boolean = koreanMorphologyReady()
 
@@ -37,16 +45,17 @@ internal class KiwiModelStore(context: Context) {
     /** Build Kiwi from the model and lend it to Rust (blocking; a few seconds). */
     fun load() {
         val morphology = KiwiMorphology(dir.path)
-        morphology.prepare(emptyList())
+        morphology.prepare()
         setKoreanMorphology(morphology)
+        // Only now that the new one works.
+        older().forEach { it.deleteRecursively() }
     }
 
-    fun diskSizeBytes(): Long = if (dir.isDirectory) {
-        dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
-    } else 0L
+    fun diskSizeBytes(): Long =
+        (older() + dir).sumOf { folder -> folder.walkTopDown().filter { it.isFile }.sumOf { it.length() } }
 
     fun remove() {
-        dir.deleteRecursively()
+        (older() + dir).forEach { it.deleteRecursively() }
     }
 
     /** Download, verify and unpack the model (blocking). */
@@ -68,8 +77,14 @@ internal class KiwiModelStore(context: Context) {
  */
 private class KiwiMorphology(private val modelDir: String) : KoreanMorphology {
     private val settings = kiwiSettings()
-    private var plain: Kiwi? = null
-    private var named: Pair<List<String>, Kiwi>? = null
+    private var plain: Shared? = null
+    private var named: Shared? = null
+
+    /** Closing a Kiwi that another thread still analyses with crashes the app, so the last user closes a replaced one. */
+    private class Shared(val words: List<String>, val kiwi: Kiwi) {
+        var users = 0
+        var replaced = false
+    }
 
     private fun build(words: List<String>): Kiwi {
         KiwiBuilder(modelDir, 1, settings.buildOptions, settings.modelType).use { builder ->
@@ -78,20 +93,42 @@ private class KiwiMorphology(private val modelDir: String) : KoreanMorphology {
         }
     }
 
+    /** Builds the plain Kiwi, so that a broken model shows here and not in the first analysis. */
+    fun prepare() = release(acquire(emptyList()))
+
     @Synchronized
-    fun prepare(words: List<String>): Kiwi {
-        if (words.isEmpty()) return plain ?: build(words).also { plain = it }
-        named?.let { (key, kiwi) -> if (key == words) return kiwi }
-        named?.second?.close()
-        return build(words).also { named = words to it }
+    private fun acquire(words: List<String>): Shared {
+        val current = if (words.isEmpty()) plain else named
+        val shared = current?.takeIf { it.words == words } ?: Shared(words, build(words)).also { new ->
+            if (words.isEmpty()) plain = new else named = new
+            current?.let {
+                it.replaced = true
+                if (it.users == 0) it.kiwi.close()
+            }
+        }
+        shared.users++
+        return shared
+    }
+
+    @Synchronized
+    private fun release(shared: Shared) {
+        if (--shared.users == 0 && shared.replaced) shared.kiwi.close()
     }
 
     override fun analyze(userWords: List<String>, paragraphs: List<String>): List<List<KiwiToken>> {
-        val kiwi = try {
-            prepare(userWords)
+        val shared = try {
+            acquire(userWords)
         } catch (err: Exception) {
             throw ReaderException.Open(err.localizedMessage ?: "Kiwi could not be built.")
         }
+        return try {
+            analyze(shared.kiwi, paragraphs)
+        } finally {
+            release(shared)
+        }
+    }
+
+    private fun analyze(kiwi: Kiwi, paragraphs: List<String>): List<List<KiwiToken>> {
         return paragraphs.map { text ->
             if (text.isBlank()) return@map emptyList()
             val result = kiwi.analyze(

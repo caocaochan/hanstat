@@ -2662,6 +2662,10 @@ private fun StorageModelCard(
             LtpModelState.Missing -> {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = onDownload) { Text(downloadLabel) }
+                    // The model of an earlier version.
+                    if (diskBytes > 0L) {
+                        TextButton(onClick = onRemove) { Text("Remove", color = p.red) }
+                    }
                 }
             }
             is LtpModelState.Downloading -> {
@@ -2915,6 +2919,11 @@ internal object CrashLogStore {
         if (installed) return
         installed = true
         val appCtx = context.applicationContext
+        // Android keeps this with the reason why the app ended.
+        if (android.os.Build.VERSION.SDK_INT >= 30) quietly {
+            appCtx.getSystemService(android.app.ActivityManager::class.java)
+                ?.setProcessStateSummary(BuildConfig.VERSION_NAME.toByteArray())
+        }
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             quietly {
@@ -2971,8 +2980,24 @@ internal object CrashLogStore {
                 }
                 val open = e.importance <= android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE
                 "${java.time.Instant.ofEpochMilli(e.timestamp)} · $why · ${if (open) "in use" else "in the background"} · ${e.rss / 1024} MB" +
-                    e.description?.let { " · $it" }.orEmpty()
+                    e.description?.let { " · $it" }.orEmpty() +
+                    e.processStateSummary?.let { " · ${it.decodeToString()}" }.orEmpty()
             }.take(5)
+        }.getOrDefault(emptyList())
+    }
+
+    /** Where the last crashes in native code happened, newest first. Android 12 and later keep them for the app. */
+    fun nativeCrashes(context: android.content.Context): List<String> {
+        if (android.os.Build.VERSION.SDK_INT < 31) return emptyList()
+        val manager = context.getSystemService(android.app.ActivityManager::class.java) ?: return emptyList()
+        return runCatching {
+            manager.getHistoricalProcessExitReasons(null, 0, 20)
+                .filter { it.reason == android.app.ApplicationExitInfo.REASON_CRASH_NATIVE }
+                .take(3)
+                .mapNotNull { e ->
+                    val trace = runCatching { e.traceInputStream?.use { it.readBytes() } }.getOrNull()?.let(::nativeCrashTrace)
+                    trace?.let { "${java.time.Instant.ofEpochMilli(e.timestamp)}\n$it" }
+                }
         }.getOrDefault(emptyList())
     }
 
@@ -3000,6 +3025,12 @@ internal object CrashLogStore {
             appendLine()
             appendLine("--- Recent unexpected exits ---")
             exits.forEach(::appendLine)
+        }
+        val native = nativeCrashes(context)
+        if (native.isNotEmpty()) {
+            appendLine()
+            appendLine("--- Crashes in native code ---")
+            appendLine(native.joinToString("\n\n"))
         }
     }.trimEnd()
 }

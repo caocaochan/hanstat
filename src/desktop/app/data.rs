@@ -415,6 +415,9 @@ impl YeduApp {
                         } else {
                             None
                         };
+                        if upgraded_lang == Some(Lang::Ko) {
+                            std::thread::spawn(hanstat::models::remove_older_kiwi);
+                        }
                         if let Some(lang) = upgraded_lang {
                             crate::reader_state::invalidate_word_mark_cache();
                             if app.store.open_book.as_ref().is_some_and(|b| b.lang == lang) {
