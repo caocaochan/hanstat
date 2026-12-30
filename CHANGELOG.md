@@ -1,6 +1,10 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.30.02] - 2026-12-30
+
+### Added
+
+- **Seven new Chinese mascots,** on the computer and Android: Wei Wuxian with his flute, Lan Wangji with his guqin, Zhaoye with a lantern and Yunjian with a crane, each in a regular and a chibi style. *WWX Chibi* takes the place of *Flute*, also where that was chosen before. Each character says five lines of their own besides the usual ones.
 
 ### Changed
 
