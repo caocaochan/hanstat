@@ -239,8 +239,7 @@ impl ReviewDesk {
         }
         let books = Arc::new(books);
         // Reuse recently opened EPUBs (cap 3) so study cards don't reopen ZIP/OPF on every lookup.
-        let open_cache: Arc<std::sync::Mutex<Vec<(String, Arc<ReaderBook>)>>> =
-            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let open_cache = std::sync::Mutex::new(Vec::<(String, Arc<ReaderBook>)>::new());
         self.desk.set_sentence_finder(Some(Arc::new(
             move |lang, word, current_sentence, limit| {
                 let mut found = Vec::new();
