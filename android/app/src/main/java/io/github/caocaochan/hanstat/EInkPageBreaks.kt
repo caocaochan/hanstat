@@ -159,7 +159,12 @@ internal val PageTabKey = SemanticsPropertyKey<String>("YeduPageTab")
 /** The number of the pager whose content this is. */
 internal val PagerKey = SemanticsPropertyKey<Int>("YeduPager")
 
-internal class PageMarks(val blocks: List<PageBlock>, val tabs: List<PageTab>)
+internal class PageMarks(
+    val blocks: List<PageBlock>,
+    val tabs: List<PageTab>,
+    /** Every text and where it begins, in the order of the tree, which doesn't change with the width. */
+    val texts: List<Pair<String, Int>> = emptyList(),
+)
 
 private const val WholeTextLines = 3
 
@@ -226,6 +231,20 @@ internal fun readPageMarks(pager: SemanticsNode, viewportPx: Int, offset: Int, c
     }
     for (child in pager.children) visit(child)
     return PageMarks(withFrames(joinBlocks(found.distinct(), closePx, pictureGapPx), frames), tabs.sortedBy { it.top })
+}
+
+/** The texts below [pager] for [PageMarks.texts]. [offset] is how far its content is scrolled. */
+internal fun readPageTexts(pager: SemanticsNode, offset: Int): List<Pair<String, Int>> {
+    val origin = pager.positionInRoot.y - offset
+    val found = ArrayList<Pair<String, Int>>()
+    fun visit(node: SemanticsNode) {
+        if (!node.layoutInfo.isPlaced || node.config.contains(PagerKey)) return
+        val text = node.config.getOrNull(SemanticsProperties.Text)?.firstOrNull { it.isNotBlank() }?.text
+        if (text != null) found += text to (node.positionInRoot.y - origin).toInt()
+        for (child in node.children) visit(child)
+    }
+    for (child in pager.children) visit(child)
+    return found
 }
 
 internal fun findPager(root: SemanticsNode, id: Int): SemanticsNode? {

@@ -6,6 +6,7 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,13 +16,20 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -148,6 +156,95 @@ class EInkPagesTest {
                 assertEquals("$name: frame $odd shows an unfinished page", -1, odd)
                 val shown = frames.indexOfFirst { !empty(it) }
                 android.util.Log.i("EInkPagesTest", "$name: shown after ${shown + 1} frames")
+            }
+        } finally {
+            inst.runOnMainSync { activity.finish() }
+        }
+    }
+
+    private fun findPagerTop(node: androidx.compose.ui.semantics.SemanticsNode): Int? =
+        if (node.config.contains(PagerKey)) node.positionInRoot.y.toInt() else node.children.firstNotNullOfOrNull(::findPagerTop)
+
+    /** The page that is shown stays when the screen gets another shape, and comes back with the old one. */
+    @Test
+    fun aPageStaysAcrossRotation() {
+        assumeTrue(BuildConfig.EREADER_BUILD)
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val activity = inst.startActivitySync(Intent(inst.targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        var wide by mutableStateOf(false)
+        var shown by mutableStateOf(true)
+        lateinit var state: ScrollState
+        fun texts(): List<Pair<String, Int>> {
+            var found = emptyList<Pair<String, Int>>()
+            inst.runOnMainSync {
+                fun collect(node: androidx.compose.ui.semantics.SemanticsNode, out: MutableList<Pair<String, Int>>) {
+                    node.config.getOrNull(SemanticsProperties.Text)?.forEach { out += it.text to node.positionInRoot.y.toInt() }
+                    for (child in node.children) collect(child, out)
+                }
+                found = ArrayList<Pair<String, Int>>().also { collect(composeRoot(activity.window.decorView)!!.semanticsOwner.unmergedRootSemanticsNode, it) }
+            }
+            return found
+        }
+        fun settle() { inst.waitForIdleSync(); Thread.sleep(150) }
+        fun page() = texts().map { it.first }.first { Regex("\\d+ of \\d+").matches(it) }
+        /** As a rotation does: all is made anew from what was saved, in another shape. Or the shape alone changes. */
+        fun turnScreen(to: Boolean, anew: Boolean) {
+            if (anew) { inst.runOnMainSync { shown = false }; settle() }
+            inst.runOnMainSync { wide = to; shown = true }
+            settle()
+        }
+        try {
+            for (anew in listOf(true, false)) for (pages in 0..5) {
+                inst.runOnMainSync {
+                    wide = false
+                    shown = true
+                    activity.setContent {
+                        YeduTheme(einkSettings = EInkSettings()) {
+                            androidx.compose.runtime.key(anew, pages) {
+                                val saved = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+                                Box(Modifier.fillMaxSize().background(LocalYedu.current.base).safeDrawingPadding()) { if (shown) saved.SaveableStateProvider("page") {
+                                    state = rememberScrollState()
+                                    PagedColumn(if (wide) Modifier.size(410.dp, 260.dp) else Modifier.size(200.dp, 520.dp), state = state) {
+                                        // Texts of all lengths wrap differently, so that px don't say the same row.
+                                        for (i in 1..60) Column(Modifier.fillMaxWidth().pageRow()) {
+                                            Text("Row $i")
+                                            Text("wraps ".repeat(1 + i * 7 % 23))
+                                            Text("The same")
+                                        }
+                                    }
+                                } }
+                            }
+                        }
+                    }
+                }
+                settle()
+                repeat(pages) {
+                    inst.runOnMainSync {
+                        val root = composeRoot(activity.window.decorView)!!.semanticsOwner.unmergedRootSemanticsNode
+                        fun find(node: androidx.compose.ui.semantics.SemanticsNode): androidx.compose.ui.semantics.SemanticsNode? =
+                            if (node.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("Next page") == true) node
+                            else node.children.firstNotNullOfOrNull(::find)
+                        assertTrue(find(root)!!.config[SemanticsActions.OnClick].action!!.invoke())
+                    }
+                    settle()
+                }
+                val name = "after $pages pages, ${if (anew) "made anew" else "resized"}"
+                val before = page()
+                assertTrue("$name: $before", before.startsWith("${pages + 1} of"))
+                val at = state.value
+                // Where the content begins, below the system bar.
+                var top = 0
+                inst.runOnMainSync { top = findPagerTop(composeRoot(activity.window.decorView)!!.semanticsOwner.unmergedRootSemanticsNode)!! }
+                val first = texts().first { it.first.startsWith("Row ") && it.second >= top }.first
+                repeat(2) {
+                    turnScreen(true, anew)
+                    val row = texts().first { it.first == first }.second
+                    val height = 260 * activity.resources.displayMetrics.density
+                    assertTrue("$name: $first is at $row of $height", row >= top && row < top + height)
+                    turnScreen(false, anew)
+                    assertEquals("$name: page", before, page())
+                    assertEquals("$name: scrolled to", at, state.value)
+                }
             }
         } finally {
             inst.runOnMainSync { activity.finish() }

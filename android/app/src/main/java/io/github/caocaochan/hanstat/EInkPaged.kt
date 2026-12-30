@@ -54,6 +54,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -282,7 +284,8 @@ internal abstract class Pager(val scope: CoroutineScope) {
 private fun marksOf(view: View, id: Int, viewport: Int, offset: Int, density: Density): PageMarks? {
     val root = (view as? RootForTest)?.semanticsOwner?.unmergedRootSemanticsNode ?: return null
     val node = findPager(root, id) ?: return null
-    return with(density) { readPageMarks(node, viewport, offset, 5.dp.roundToPx(), 40.dp.roundToPx()) }
+    val marks = with(density) { readPageMarks(node, viewport, offset, 5.dp.roundToPx(), 40.dp.roundToPx()) }
+    return PageMarks(marks.blocks, marks.tabs, readPageTexts(node, offset))
 }
 
 /** Shows [cut] px from the top, and takes no taps below. */
@@ -297,7 +300,20 @@ private fun Modifier.showCut(pager: Pager): Modifier = graphicsLayer {
     if (pager is LazyPager && !pager.placed) alpha = 0f
 }
 
-private class ColumnPager(val state: ScrollState, scope: CoroutineScope) : Pager(scope) {
+/**
+ * The row that began the page when it was last turned to: the [nth] one that says [text]. After a rotation the
+ * same px are another row. Turning the pages sets it and a new layout doesn't, so rotating back shows the same page.
+ */
+private class PageRow(var text: String? = null, var nth: Int = 0, /** Where the page shown now begins. */ var start: Int = 0) {
+    companion object {
+        val Saver = listSaver<PageRow, Any>({ listOf(it.text.orEmpty(), it.nth, it.start) }) {
+            PageRow((it[0] as String).ifEmpty { null }, it[1] as Int, it[2] as Int)
+        }
+    }
+}
+
+private class ColumnPager(val state: ScrollState, val row: PageRow, scope: CoroutineScope) : Pager(scope) {
+    private var texts = emptyList<Pair<String, Int>>()
     var content by mutableIntStateOf(0)
     var changes by mutableIntStateOf(0)
     var spans by mutableStateOf<List<PageSpan>>(emptyList())
@@ -318,20 +334,34 @@ private class ColumnPager(val state: ScrollState, scope: CoroutineScope) : Pager
     fun measured(marks: PageMarks, marginPx: Int) {
         titles = marks.tabs.map { it.title }
         spans = breakPages(marks.blocks, marks.tabs, content, viewport, marginPx)
+        texts = marks.texts
         settle(marks.blocks.firstOrNull { it.editing }?.top)
     }
 
     private fun pageOf(y: Int) = spans.indexOfLast { it.start <= y }.coerceAtLeast(0)
 
-    /** After the content or the scroll position changed by itself: the page that holds it, from its beginning. */
-    fun settle(editing: Int?) {
+    /** After the content or its room changed: the page that holds what was shown, from its beginning. */
+    private fun settle(editing: Int?) {
         if (spans.isEmpty()) return
-        open(pageOf(editing ?: state.value))
+        // Content that got shorter pulls the scroll position back; any other difference is a jump by something else.
+        val stayed = state.value == row.start || state.value == state.maxValue && state.value < row.start
+        val top = if (stayed) texts.filter { it.first == row.text }.getOrNull(row.nth)?.second else null
+        if (editing != null || top != null) show(pageOf(editing ?: top ?: 0)) else open(pageOf(state.value))
     }
 
     override fun open(page: Int) {
+        show(page)
+        val span = spans.getOrNull(page) ?: return
+        // The first page stays the first one, whatever stands there.
+        val first = if (page == 0) -1 else texts.indexOfFirst { it.second >= span.start && it.second < span.end }
+        row.text = texts.getOrNull(first)?.first
+        row.nth = if (first < 0) 0 else texts.take(first).count { it.first == row.text }
+    }
+
+    private fun show(page: Int) {
         val span = spans.getOrNull(page) ?: return
         at = page
+        row.start = span.start
         cut = if (spans.size == 1) Int.MAX_VALUE else span.end - span.start
         if (state.value != span.start) scope.launch { state.scrollTo(span.start) }
     }
@@ -354,7 +384,9 @@ private class ColumnPager(val state: ScrollState, scope: CoroutineScope) : Pager
 
     fun moved(y: Int) {
         val span = spans.getOrNull(at) ?: return
-        if (y != span.start) settle(y)
+        // Shorter content is measured anew anyway.
+        if (y == span.start || y == state.maxValue && y < span.start) return
+        open(pageOf(y))
     }
 }
 
@@ -380,7 +412,8 @@ internal fun PagedColumn(
         return
     }
     val scope = rememberCoroutineScope()
-    val pager = remember(state) { ColumnPager(state, scope) }
+    val row = rememberSaveable(state, saver = PageRow.Saver) { PageRow() }
+    val pager = remember(state, row) { ColumnPager(state, row, scope) }
     val view = LocalView.current
     val density = LocalDensity.current
     LaunchedEffect(pager, density) {

@@ -10,6 +10,7 @@
 - **E-reader edition: leaving and entering full screen.** An icon in the status bar now shows how to leave full screen, and when no status bar can be tapped, a button at the top right does it. The bottom toolbar has a new full-screen button.
 - **E-reader edition: settings and panels no longer flash as one long page** before their tabs appear.
 - **Android: "Edit goal…" and the Anki shortcut on Home** open their settings page at the top, not where it was last scrolled to.
+- **E-reader edition: rotating the device** and back returns to the same page of settings and other paged screens. It could end up a page earlier each time.
 
 ## [2026.12.30.00] - 2026-12-30
 
