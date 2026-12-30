@@ -110,9 +110,8 @@ fn both_festivals_come_whole_every_year() {
 
 #[test]
 fn hats_fit_every_design_and_frame() {
+    use crate::mascot::{FRAME_W, FRAMES, ROW_FLUTE, source_density};
     for season in ALL {
-        let (width, height) = season.hat_size();
-        assert_eq!(season.hat_rgba().len(), width * height * 4);
         assert_eq!(Season::from_code(season.code().0, season.code().1), season);
         let hat = season.hat();
         assert!(
@@ -122,22 +121,24 @@ fn hats_fit_every_design_and_frame() {
                 .all(|key| key == b' ' || hat.palette.iter().any(|(k, _)| *k == key))
         );
         for design in 1..=DESIGNS {
-            for frame in 0..crate::mascot::FRAMES {
-                // The taller hats sit partly above the Indonesian frames.
-                let (x, y) = season.hat_origin(design, frame);
-                assert!(x as usize + width <= crate::mascot::FRAME_W as usize + 4);
-                // The eyes begin about ten rows below the brim.
-                assert!(y >= -10);
-                let brim = i16::from(BRIMS[design as usize - 1].1);
-                for (row, cells) in hat.rows.iter().enumerate() {
-                    if y + row as i16 > brim + 8 {
-                        // Only hair at the sides may be covered.
-                        let face = (width / 2).saturating_sub(8)..width / 2 + 8;
+            let density = i16::from(source_density(design));
+            let (width, height, pixels) = season.hat_art(design);
+            assert_eq!(pixels.len(), width * height * 4);
+            let (middle, brim, percent) = head(design);
+            for row in 0..=ROW_FLUTE {
+                for frame in 0..FRAMES {
+                    let (x, y) = season.hat_origin(design, row, frame);
+                    // Wide brims and tall tips may reach a little out of the frame.
+                    assert!(x >= -4 * density);
+                    assert!(x + width as i16 <= (FRAME_W as i16 + 4) * density);
+                    assert!(y >= -10 * density, "{season:?} on design {design}: {y}");
+                    // The eyes begin about eight rows of a full-size hat below the brim.
+                    let eyes = i16::from(brim) + (8 * percent / 100) as i16;
+                    let face = 8 * percent as i16 / 100;
+                    for (i, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
+                        let (px, py) = (x + (i % width) as i16, y + (i / width) as i16);
                         assert!(
-                            !cells
-                                .bytes()
-                                .enumerate()
-                                .any(|(x, key)| face.contains(&x) && key != b' '),
+                            pixel[3] == 0 || py < eyes || (px - i16::from(middle)).abs() > face,
                             "{season:?} covers the face of design {design}"
                         );
                     }
@@ -145,6 +146,57 @@ fn hats_fit_every_design_and_frame() {
             }
         }
     }
+}
+
+#[test]
+fn hats_keep_their_art_at_full_size_and_their_colours_at_others() {
+    let hat = &hats::SANTA;
+    let (width, height, cells) = hat.scaled(100);
+    assert_eq!((width, height), (hat.width(), hat.rows.len()));
+    for (row, cells) in hat.rows.iter().zip(cells.chunks(width)) {
+        assert_eq!(row.as_bytes(), cells[..row.len()].trim_ascii_end());
+    }
+    for percent in [130, 145, 270, 290] {
+        let (w, h, cells) = hat.scaled(percent);
+        assert_eq!(
+            (w, h),
+            (
+                (width * percent).div_ceil(100),
+                (height * percent).div_ceil(100)
+            )
+        );
+        assert_eq!(cells.len(), w * h);
+        for (key, _) in hat.palette {
+            assert!(cells.contains(key));
+        }
+    }
+}
+
+/// Every hat's art and places as raw files, to lay over the sheets and look at them:
+/// `HANSTAT_HATS_OUT=<folder> cargo test -p hanstat-reading-core hat_pictures -- --ignored`
+#[test]
+#[ignore = "Writes files for looking at"]
+fn hat_pictures() {
+    use crate::mascot::{FRAMES, ROW_FLUTE};
+    let out = std::path::PathBuf::from(std::env::var("HANSTAT_HATS_OUT").unwrap());
+    std::fs::create_dir_all(&out).unwrap();
+    let mut places = String::new();
+    for design in 1..=DESIGNS {
+        for season in ALL {
+            let kind = season.code().0;
+            let (width, height, pixels) = season.hat_art(design);
+            std::fs::write(out.join(format!("{design}-{kind}.rgba")), pixels).unwrap();
+            places += &format!("{design} {kind} {width} {height}");
+            for row in 0..=ROW_FLUTE {
+                for frame in 0..FRAMES {
+                    let (x, y) = season.hat_origin(design, row, frame);
+                    places += &format!(" {x},{y}");
+                }
+            }
+            places.push('\n');
+        }
+    }
+    std::fs::write(out.join("places.txt"), places).unwrap();
 }
 
 #[test]

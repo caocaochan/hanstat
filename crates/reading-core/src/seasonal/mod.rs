@@ -209,111 +209,126 @@ impl Season {
         }
     }
 
-    /// Width and height of the headwear in sprite pixels.
-    pub fn hat_size(self) -> (usize, usize) {
+    /// The headwear in the size of the design's head: width, height and RGBA, in
+    /// pixels of the design's sheet.
+    pub fn hat_art(self, design: u8) -> (usize, usize, Vec<u8>) {
         let hat = self.hat();
-        (hat.width(), hat.rows.len())
+        let (width, height, cells) = hat.scaled(head(design).2.into());
+        let pixels = cells
+            .iter()
+            .flat_map(
+                |key| match hat.palette.iter().find(|(known, _)| known == key) {
+                    Some(&(_, rgb)) => {
+                        let [_, r, g, b] = rgb.to_be_bytes();
+                        [r, g, b, 255]
+                    }
+                    None => [0; 4],
+                },
+            )
+            .collect();
+        (width, height, pixels)
     }
 
-    /// Where the headwear's top left corner lies in a frame of the sprite.
-    pub fn hat_origin(self, design: u8, frame: usize) -> (u8, i16) {
-        let (x, y) = BRIMS[design.clamp(1, DESIGNS) as usize - 1];
+    /// Where the headwear's top left corner lies in a frame of the design's sheet, in
+    /// pixels of that sheet. Tall hats can reach above the frame.
+    pub fn hat_origin(self, design: u8, row: u8, frame: usize) -> (i16, i16) {
+        let (x, y, percent) = head(design);
         let (ax, ay) = self.hat().anchor;
-        // The original flutist sways down, designs 2–11 keep their heads still,
-        // and the later sheets lift the face one pixel in the middle of the loop.
-        let y = match (design, frame % crate::mascot::FRAMES) {
-            (1, 1..=6) => y + 1,
-            (12.., 4..=7) => y - 1,
-            _ => y,
-        };
-        // Tall hats can extend above the frame on the higher-set faces.
-        (x - ax, i16::from(y) - i16::from(ay))
-    }
-
-    pub fn hat_rgba(self) -> Vec<u8> {
-        let hat = self.hat();
-        let (width, height) = self.hat_size();
-        let mut pixels = vec![0; width * height * 4];
-        for (y, row) in hat.rows.iter().enumerate() {
-            for (x, key) in row.bytes().enumerate() {
-                let Some(&(_, rgb)) = hat.palette.iter().find(|(k, _)| *k == key) else {
-                    continue;
-                };
-                let [_, r, g, b] = rgb.to_be_bytes();
-                let offset = (y * width + x) * 4;
-                pixels[offset..offset + 4].copy_from_slice(&[r, g, b, 255]);
-            }
-        }
-        pixels
+        let scaled = |cells: u8| ((u32::from(cells) * u32::from(percent) + 50) / 100) as i16;
+        (
+            i16::from(x) - scaled(ax),
+            i16::from(y) - scaled(ay) - head_lift(design, row, frame),
+        )
     }
 }
 
-// Centre of the brim and its bottom edge in 70×78 layout units, in
-// design-number order. Day and night sheets share the same face placement.
-const BRIMS: [(u8, u8); DESIGNS as usize] = [
-    (40, 35),
-    (35, 25),
-    (34, 24),
-    (35, 25),
-    (35, 25),
-    (35, 25),
-    (36, 25),
-    (36, 25),
-    (36, 25),
-    (36, 25),
-    (36, 25),
-    (34, 26),
-    (35, 26),
-    (38, 29),
-    (36, 24),
-    (44, 26),
-    (36, 28),
-    (38, 28),
-    (35, 29),
-    (35, 29),
-    (34, 28),
-    (42, 27),
-    (36, 27),
-    (36, 27),
-    (40, 29),
-    (34, 28),
-    (36, 28),
-    (39, 27),
-    (39, 27),
-    (36, 27),
-    (36, 28),
-    (36, 27),
-    (37, 28),
-    (42, 27),
-    (39, 26),
-    (40, 25),
-    (36, 28),
-    (38, 27),
-    (38, 27),
-    (40, 27),
-    (37, 28),
-    (38, 27),
-    (35, 28),
-    (40, 27),
-    (38, 27),
-    (40, 27),
-    (36, 27),
-    (39, 27),
-    (36, 15),
-    (39, 14),
-    (36, 14),
-    (36, 14),
-    (36, 15),
-    (36, 15),
-    // Lantern and crane, tall and chibi. Coordinates in 70×78 layout units.
-    (35, 15),
-    (35, 15),
-    (39, 34),
-    (36, 33),
-    // Guqin chibi follows the original 58 IDs. The flute chibi is the new default.
-    (31, 33),
-    (38, 19),
-    (33, 18),
+fn head(design: u8) -> (u8, u8, u16) {
+    HEADS[design.clamp(1, DESIGNS) as usize - 1]
+}
+
+/// How far a frame draws the head above its place in the first one, in sheet pixels.
+/// Measured on every row of all day and night sheets.
+fn head_lift(design: u8, row: u8, frame: usize) -> i16 {
+    use crate::mascot::{FRAMES, ROW_CHEER, ROW_FLUTE};
+    let cheers = (ROW_CHEER..ROW_FLUTE).contains(&row);
+    let lifts: [i16; FRAMES] = match (design, cheers) {
+        (2..=11, true) => [0, 0, 1, 1, 1, 0, 0, 0, 1, 1, 1, 0],
+        (12..=48, true) => [0, 1, 2, 2, 1, 0, 0, 1, 2, 2, 1, 0],
+        (49..=54, false) => [0, 0, 0, 1, 1, 2, 2, 1, 1, 0, 0, 0],
+        (49..=54, true) => [1, 2, 2, 2, 1, 0, 1, 2, 2, 2, 1, 0],
+        (12..=48, false) | (55..=58, _) => [0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0],
+        _ => [0; FRAMES],
+    };
+    lifts[frame % FRAMES]
+}
+
+/// For each design the middle of a brim, its bottom edge, and the size of the headwear
+/// in percent of its drawn size: all in pixels of the design's own sheet, which has
+/// one or two for each unit of the 70×78 layout (`source_density`). Day and night
+/// sheets share the same face placement.
+#[rustfmt::skip]
+const HEADS: [(u8, u8, u16); DESIGNS as usize] = [
+    (80, 70, 270), // WWX Chibi
+    (35, 25, 100), // Konghou
+    (34, 24, 100), // Sword
+    (35, 25, 100), // Fan
+    (35, 25, 100), // Spear
+    (35, 25, 100), // Guqin
+    (36, 25, 100), // Archer
+    (36, 25, 100), // WL Classic
+    (36, 25, 100), // WL Ascend
+    (36, 25, 100), // WL Demon
+    (36, 25, 100), // WL Purple
+    (34, 26, 100), // Samurai
+    (35, 28, 100), // Onmyoji
+    (38, 29, 100), // Kabuto
+    (36, 24, 100), // Miko
+    (44, 26, 100), // Sakura
+    (36, 28, 100), // Kitsune
+    (38, 28, 100), // Hinako
+    (35, 29, 100), // Seonbi
+    (35, 29, 100), // Musa
+    (34, 29, 100), // Hwarang
+    (42, 28, 100), // Hwagwan
+    (36, 28, 100), // Dangui
+    (36, 27, 100), // Janggu
+    (40, 29, 100), // Detective
+    (34, 28, 100), // Knight
+    (36, 28, 100), // Bard
+    (39, 27, 100), // Regency
+    (39, 27, 100), // Wonderland
+    (36, 27, 100), // Oxford
+    (36, 28, 100), // Caballero
+    (36, 27, 100), // Guitarrista
+    (37, 28, 100), // Navegante
+    (42, 28, 100), // Flamenca
+    (39, 27, 100), // Fallera
+    (40, 25, 100), // Mantilla
+    (36, 28, 100), // Landsknecht
+    (38, 28, 100), // Komponist
+    (38, 27, 100), // Wanderer
+    (40, 27, 100), // Dirndl
+    (37, 28, 100), // Bollenhut
+    (38, 27, 100), // Märchen
+    (35, 28, 100), // Mousquetaire
+    (40, 27, 100), // Peintre
+    (38, 27, 120), // Pâtissier
+    (40, 27, 100), // Versailles
+    (36, 27, 100), // Parisienne
+    (39, 27, 100), // Provençale
+    (72, 35, 160), // Silat
+    (77, 35, 145), // Dalang
+    (72, 34, 160), // Angklung
+    (71, 35, 160), // Kebaya
+    (72, 36, 165), // Batik
+    (71, 37, 160), // Bali
+    (73, 38, 140), // Hua Cheng
+    (70, 38, 135), // Xie Lian
+    (78, 69, 280), // Hua Cheng Chibi
+    (73, 67, 290), // Xie Lian Chibi
+    (60, 66, 270), // LWJ Chibi
+    (78, 40, 140), // Wei Wuxian
+    (66, 39, 130), // Lan Wangji
 ];
 
 #[cfg(test)]

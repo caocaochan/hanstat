@@ -40,7 +40,7 @@ class SeasonalEffectsTest {
         for (season in seasons) {
             val hat = mascotHat(season, 10u)
             assertEquals(hat.width * hat.height * 4, hat.rgba.size)
-            assertEquals(12, hat.tops.size)
+            assertEquals(9 * 12, hat.tops.size)
             fun behind(seconds: Float) =
                 seasonBehind(season, SeasonStage(412f, 892f, true, true, 22f, 100f, 143f, emptyList(), seconds))
             assertFalse(behind(0f).contentEquals(behind(1f)))

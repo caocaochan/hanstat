@@ -720,7 +720,7 @@ internal fun MascotOnHome(modifier: Modifier = Modifier) {
                 drawNightFireflies(now / 1e9, fireflyMode)
             }
             drawMascotFrame(sheet ?: return@Canvas, frame, row, up)
-            hat?.draw(this, frame, up, scale)
+            hat?.draw(this, row, frame, up, scale)
             if (row == ROW_FLUTE) {
                 if (isMusical(design)) drawFluteNotes(now / 1e9, night)
                 else drawWeaponGlints(now / 1e9, night)
@@ -780,8 +780,9 @@ internal fun MascotPopupOverlay(
             Canvas(Modifier.requiredSize(spriteSize).semantics { this.contentDescription = contentDescription }) {
                 val scale = size.width / W
                 if (night) drawNightFireflies(t, if (showSparks) FireflyMode.Scatter else FireflyMode.Idle)
-                drawMascotFrame(bmp, frame, rowBase + mouth.coerceIn(0, 2), hop)
-                hat?.draw(this, frame, hop, scale)
+                val row = rowBase + mouth.coerceIn(0, 2)
+                drawMascotFrame(bmp, frame, row, hop)
+                hat?.draw(this, row, frame, hop, scale)
                 if (showSparks && moves) drawCheerSparks(t)
             }
         }

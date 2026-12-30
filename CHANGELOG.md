@@ -6,6 +6,7 @@
 
 - **"Follow app theme" uses the app's theme.** On the computer the book's pages took the Catppuccin colours, light or dark, whatever theme the app had. With Yedu Day or Yedu Night, Catppuccin Frappé or Macchiato, they now match it.
 - **Read aloud panel: the *Audiobook…* button** no longer sticks out of the panel.
+- **Seasonal hats fit every mascot,** on the computer and Android. They have the size of each mascot's head, sit on it instead of above it, and move with it when the mascot cheers. The blossom, lotus and maple pins are in the hair, no longer beside it.
 
 ## [2026.12.30.02] - 2026-12-30
 

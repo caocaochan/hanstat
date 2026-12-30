@@ -11,6 +11,65 @@ impl Hat {
     pub fn width(&self) -> usize {
         self.rows.iter().map(|row| row.len()).max().unwrap_or(0)
     }
+
+    /// The art as palette keys, `percent` of its drawn size: width, height, cells.
+    /// Rounding the steps with Scale2x first keeps outlines whole at sizes between
+    /// the round ones, where plain sampling would leave pixels of uneven width.
+    pub fn scaled(&self, percent: usize) -> (usize, usize, Vec<u8>) {
+        let (width, height) = (self.width(), self.rows.len());
+        let mut cells = Vec::with_capacity(width * height);
+        for row in self.rows {
+            cells.extend(row.bytes());
+            cells.resize(cells.len().next_multiple_of(width), b' ');
+        }
+        if percent == 100 {
+            return (width, height, cells);
+        }
+        let cells = scale2x(&scale2x(&cells, width), width * 2);
+        let (out_width, out_height) = (
+            (width * percent).div_ceil(100),
+            (height * percent).div_ceil(100),
+        );
+        // The middle of each new pixel, on the art drawn four times as large.
+        let source = |i: usize, size: usize| ((2 * i + 1) * 200 / percent).min(size * 4 - 1);
+        let out = (0..out_height)
+            .flat_map(|y| (0..out_width).map(move |x| (x, y)))
+            .map(|(x, y)| cells[source(y, height) * width * 4 + source(x, width)])
+            .collect();
+        (out_width, out_height, out)
+    }
+}
+
+/// Doubles pixel art and rounds its corners (the Scale2x rules).
+fn scale2x(cells: &[u8], width: usize) -> Vec<u8> {
+    let height = cells.len() / width;
+    let mut out = vec![b' '; cells.len() * 4];
+    for y in 0..height {
+        for x in 0..width {
+            let i = y * width + x;
+            let up = if y > 0 { cells[i - width] } else { b' ' };
+            let left = if x > 0 { cells[i - 1] } else { b' ' };
+            let right = if x + 1 < width { cells[i + 1] } else { b' ' };
+            let down = if y + 1 < height {
+                cells[i + width]
+            } else {
+                b' '
+            };
+            let corner = |a: u8, b: u8| {
+                if a == b && up != down && left != right {
+                    a
+                } else {
+                    cells[i]
+                }
+            };
+            let o = y * width * 4 + x * 2;
+            out[o] = corner(left, up);
+            out[o + 1] = corner(right, up);
+            out[o + width * 2] = corner(left, down);
+            out[o + width * 2 + 1] = corner(right, down);
+        }
+    }
+    out
 }
 
 /// 虎头帽: the red tiger cap of the Spring Festival.
@@ -57,7 +116,7 @@ pub(super) const TIGER: Hat = Hat {
 
 /// A cherry sprig at the side of the hair or on the brim.
 pub(super) const BLOSSOM: Hat = Hat {
-    anchor: (22, 15),
+    anchor: (17, 14),
     rows: &[
         "     ####      ###",
         "    #pppp#   ##lll#",
@@ -91,7 +150,7 @@ pub(super) const BLOSSOM: Hat = Hat {
 
 /// A small lotus leaf with a flower: a pin, since summer is long.
 pub(super) const LOTUS: Hat = Hat {
-    anchor: (20, 13),
+    anchor: (16, 12),
     rows: &[
         "    #######",
         "   ##kkkhll#",
@@ -166,7 +225,7 @@ pub(super) const RABBIT: Hat = Hat {
 
 /// A maple-leaf pin with a ginkgo leaf and berries.
 pub(super) const MAPLE: Hat = Hat {
-    anchor: (22, 15),
+    anchor: (17, 14),
     rows: &[
         "       #",
         "      #h#",

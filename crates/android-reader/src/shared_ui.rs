@@ -647,26 +647,29 @@ pub fn season_live(
     ))
 }
 
+/// Sizes and places are in pixels of the design's sheet.
 #[derive(uniffi::Record)]
 pub struct MascotHat {
     pub width: i32,
     pub height: i32,
     pub rgba: Vec<u8>,
     pub left: i32,
+    /// For each row of the sheet, the top in each of its frames.
     pub tops: Vec<i32>,
 }
 
 #[uniffi::export]
 pub fn mascot_hat(season: SeasonNow, design: u8) -> MascotHat {
     let season = season.season();
-    let (width, height) = season.hat_size();
+    let (width, height, rgba) = season.hat_art(design);
     MascotHat {
         width: width as i32,
         height: height as i32,
-        rgba: season.hat_rgba(),
-        left: season.hat_origin(design, 0).0.into(),
-        tops: (0..mascot::FRAMES)
-            .map(|frame| season.hat_origin(design, frame).1.into())
+        rgba,
+        left: season.hat_origin(design, mascot::ROW_IDLE, 0).0.into(),
+        tops: (0..=mascot::ROW_FLUTE)
+            .flat_map(|row| (0..mascot::FRAMES).map(move |frame| (row, frame)))
+            .map(|(row, frame)| season.hat_origin(design, row, frame).1.into())
             .collect(),
     }
 }

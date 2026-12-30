@@ -3576,17 +3576,20 @@ fn render_mascot_overlay_inner(
     sprite_box = sprite_box.child(pixel_image(image, dpr));
 
     if let Some(season) = hat {
-        let (x, y) = season.hat_origin(settings.mascot_design.number(), mascot.frame);
-        let (width, height) = season.hat_size();
+        let design = settings.mascot_design;
+        let (x, y) = season.hat_origin(design.number(), mascot.row as u8, mascot.frame);
+        // Physical pixels for each pixel of the sheet.
+        let zoom = phys_scale / source_density(design);
         if let Some((_, old)) = mascot.hat.take_if(|(kept, _)| *kept != season) {
             let _ = window.drop_image(old);
         }
         let (_, image) = mascot.hat.get_or_insert_with(|| {
-            let art = RgbaImage::from_raw(width as u32, height as u32, season.hat_rgba()).unwrap();
+            let (width, height, pixels) = season.hat_art(design.number());
+            let art = RgbaImage::from_raw(width as u32, height as u32, pixels).unwrap();
             let image = crate::quote_export::rgba_to_render_image(image::imageops::resize(
                 &art,
-                width as u32 * phys_scale,
-                height as u32 * phys_scale,
+                width as u32 * zoom,
+                height as u32 * zoom,
                 image::imageops::FilterType::Nearest,
             ));
             (season, image)
@@ -3594,8 +3597,8 @@ fn render_mascot_overlay_inner(
         sprite_box = sprite_box.child(
             pixel_image(image.clone(), dpr)
                 .absolute()
-                .left(px(x as f32 * sprite_px))
-                .top(px(y as f32 * sprite_px)),
+                .left(px(x as f32 * zoom as f32 / dpr))
+                .top(px(y as f32 * zoom as f32 / dpr)),
         );
     }
 

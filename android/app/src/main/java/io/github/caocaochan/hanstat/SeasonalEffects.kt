@@ -55,6 +55,7 @@ import io.github.caocaochan.hanstat.readerbridge.MascotHat
 import io.github.caocaochan.hanstat.readerbridge.SeasonNow
 import io.github.caocaochan.hanstat.readerbridge.SeasonStage
 import io.github.caocaochan.hanstat.readerbridge.mascotHat
+import io.github.caocaochan.hanstat.readerbridge.mascotSourceDensity
 import io.github.caocaochan.hanstat.readerbridge.seasonBehind
 import io.github.caocaochan.hanstat.readerbridge.seasonLive
 import io.github.caocaochan.hanstat.readerbridge.seasonOn
@@ -291,19 +292,22 @@ internal fun rememberHomeScenery(list: LazyListState): HomeScenery? {
 internal fun rememberHat(design: Int): HatOverlay? {
     val season = LocalSeason.current
     if (season == null || BuildConfig.EREADER_BUILD) return null
-    return remember(season, design) { HatOverlay(mascotHat(season, design.toUByte())) }
+    return remember(season, design) { HatOverlay(mascotHat(season, design.toUByte()), mascotSourceDensity(design.toUByte()).toInt()) }
 }
 
-internal class HatOverlay(private val art: MascotHat) {
+/** [sheetDensity] is the sheet's pixels for each unit of the mascot's layout. */
+internal class HatOverlay(private val art: MascotHat, private val sheetDensity: Int) {
     private val image = Bitmap.createBitmap(art.width, art.height, Bitmap.Config.ARGB_8888).apply {
         copyPixelsFromBuffer(ByteBuffer.wrap(art.rgba))
     }.asImageBitmap()
 
-    fun draw(scope: DrawScope, frame: Int, up: Int, scale: Float) = with(scope) {
+    fun draw(scope: DrawScope, row: Int, frame: Int, up: Int, scale: Float) = with(scope) {
+        val pixel = scale / sheetDensity
+        val top = art.tops[row * FRAMES + frame] - up * sheetDensity
         drawImage(
             image,
-            dstOffset = IntOffset((art.left * scale).roundToInt(), ((art.tops[frame] - up) * scale).roundToInt()),
-            dstSize = IntSize((art.width * scale).roundToInt(), (art.height * scale).roundToInt()),
+            dstOffset = IntOffset((art.left * pixel).roundToInt(), (top * pixel).roundToInt()),
+            dstSize = IntSize((art.width * pixel).roundToInt(), (art.height * pixel).roundToInt()),
             filterQuality = FilterQuality.None,
         )
     }
