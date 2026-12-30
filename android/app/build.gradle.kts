@@ -9,7 +9,7 @@ import org.gradle.process.ExecOperations
 
 plugins {
     id("com.android.application") version "9.5.3"
-    id("org.jetbrains.kotlin.plugin.compose") version "2.4.21"
+    id("org.jetbrains.kotlin.plugin.compose") version "2.5.0"
 }
 
 val desktopAssets = rootProject.layout.projectDirectory.dir("../assets")
@@ -404,14 +404,14 @@ androidComponents.onVariants { variant ->
 }
 
 dependencies {
-    implementation(platform("androidx.compose:compose-bom:2026.11.01"))
-    implementation("androidx.activity:activity-compose:1.13.0")
+    implementation(platform("androidx.compose:compose-bom:2026.12.00"))
+    implementation("androidx.activity:activity-compose:1.13.1")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.material3.adaptive:adaptive:1.2.0")
-    implementation("androidx.compose.material3.adaptive:adaptive-layout:1.2.0")
+    implementation("androidx.compose.material3.adaptive:adaptive:1.3.0")
+    implementation("androidx.compose.material3.adaptive:adaptive-layout:1.3.0")
     implementation("androidx.compose.ui:ui-tooling-preview")
-    implementation("androidx.core:core-ktx:1.19.0")
+    implementation("androidx.core:core-ktx:1.20.0")
     implementation("androidx.core:core-splashscreen:1.2.0")
     // "Read on the web": page messages, the script at the start of a page, a profile of its own.
     implementation("androidx.webkit:webkit:1.18.0")
@@ -421,10 +421,10 @@ dependencies {
     "standardImplementation"("androidx.camera:camera-camera2:1.7.0")
     "standardImplementation"("androidx.camera:camera-lifecycle:1.7.0")
     "standardImplementation"("androidx.camera:camera-view:1.7.0")
-    implementation("androidx.media3:media3-exoplayer:1.6.1")
-    implementation("androidx.media3:media3-session:1.6.1")
-    implementation("androidx.media3:media3-common:1.6.1")
-    "standardImplementation"("com.google.zxing:core:3.5.4")
+    implementation("androidx.media3:media3-exoplayer:1.11.2")
+    implementation("androidx.media3:media3-session:1.11.2")
+    implementation("androidx.media3:media3-common:1.11.2")
+    "standardImplementation"("com.google.zxing:core:3.6.0")
     debugImplementation("androidx.compose.ui:ui-tooling")
     implementation("net.java.dev.jna:jna:5.19.1@aar")
     "standardImplementation"(files(fetchKiwi.flatMap { it.output }).builtBy(fetchKiwi))
