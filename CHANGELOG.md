@@ -13,6 +13,7 @@
 - **Android: a book that crashes the app while it is analysed no longer does so on every start.** It is left out after the first time, and *Reanalyse* in the Library tries it again. *Copy diagnostics* now also says where in native code a crash happened (Android 12 and later).
 - **Android: Korean analysis could crash the app** when names were changed while a book was being analysed.
 - **"The Dropbox sign-in has expired" although it hadn't.** On the computer, *Show the list* under *Books in Dropbox* always said so. On the computer, Android and e-readers, a sync that had dictionaries to upload could stop with the same message. You don't need to sign in again. Only if you do, 夜读 can show the name of the Dropbox account and ask before dictionaries take up more than half of the free space.
+- **Linux: titles in the wrong typeface.** Titles and other text in the built-in LXGW WenKai appeared in a plain system font.
 
 ## [2026.12.30.01] - 2026-12-30
 

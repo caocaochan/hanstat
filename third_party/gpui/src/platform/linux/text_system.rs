@@ -203,6 +203,9 @@ impl CosmicTextSystemState {
                 }
             }
         }
+        // Families that were asked for before they were added are there now.
+        self.font_ids_by_family_cache
+            .retain(|_, ids| !ids.is_empty());
         Ok(())
     }
 

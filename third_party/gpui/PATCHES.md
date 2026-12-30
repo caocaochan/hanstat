@@ -68,6 +68,8 @@
 14. `src/text_system.rs` (`TextSystem::add_fonts`): forgets which fonts were not
    found. Upstream keeps a miss for good, so a font that was drawn once before
    it was added stayed the fallback font until a restart.
+   `src/platform/linux/text_system.rs` keeps a list of its own, which
+   `add_fonts` clears in the same way.
 15. `src/elements/div.rs` (`Div::prepaint`): writes `bounds` into the tracked
    `ScrollHandle` before calling `scroll_to_active_item`. Upstream only updates
    `bounds` afterwards in `compute_scroll_offset`, so `scroll_to_top_of_item`
