@@ -874,7 +874,7 @@ pub fn render_wizard_modal(
         WizardStep::AiAndTts => render_step_ai_and_tts(app, th, cx),
         WizardStep::Vocabulary => render_step_vocabulary(app, th, cx),
         WizardStep::AnkiAndSync => render_step_anki_and_sync(app, th, window, cx),
-        WizardStep::Personalize => render_step_personalize(app, th, cx),
+        WizardStep::Personalize => render_step_personalize(app, th, window, cx),
         WizardStep::Finish => render_step_finish(app, &installed_dict_titles, th, cx),
     };
 
@@ -2826,7 +2826,12 @@ fn render_step_anki_and_sync(
     col
 }
 
-fn render_step_personalize(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
+fn render_step_personalize(
+    app: &YeduApp,
+    th: &YeduTheme,
+    window: &Window,
+    cx: &mut Context<YeduApp>,
+) -> Div {
     let cur_goal_mins = app.store.summary.goal.map(|g| g.minutes).unwrap_or(0);
     let cur_rtheme = app.reader_theme_id.as_str();
     let mascot_on = app.store.settings.mascot;
@@ -3007,13 +3012,15 @@ fn render_step_personalize(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
             }
             mascot_card = mascot_card.child(mtrack);
         }
+        let picker = mascot::PickerLayout::new(window.scale_factor(), 62.0, th.sz(110.0));
         let mut designs = div().w_full().min_w_0().flex().flex_wrap().gap(px(8.0));
         for &d in MascotDesign::for_lang(mascot_lang) {
             let active = selected_design == d;
 
             designs = designs.child(
                 choice_card(("wiz-mascot", d.number() as usize), active, th)
-                    .min_w(th.sz(94.0))
+                    .flex_none()
+                    .w(picker.card_width)
                     .p(px(8.0))
                     .flex()
                     .flex_col()
@@ -3024,7 +3031,7 @@ fn render_step_personalize(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                         let _ = this.store.settings.save();
                         cx.notify();
                     }))
-                    .child(mascot::preview(d, th.dark, 62.0))
+                    .child(picker.preview(d, th.dark))
                     .child(
                         div()
                             .w_full()
@@ -3032,8 +3039,7 @@ fn render_step_personalize(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                             .text_center()
                             .text_size(th.sz(11.0))
                             .text_color(if active { th.mauve_ink } else { th.subtext1 })
-                            .truncate()
-                            .child(d.label()),
+                            .child(d.name()),
                     ),
             );
         }

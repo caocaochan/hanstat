@@ -43,6 +43,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -2807,19 +2808,20 @@ private fun MascotSettings(prefs: android.content.SharedPreferences) {
             )
         }
     }
+    val picker = mascotPickerSize(cropped = true)
     FlowRow(
         Modifier.fillMaxWidth().padding(vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         activeTab.designs.forEach { d ->
             val thumb = thumbs[d]
             val selected = d == m.design
             val name = remember(d) { mascotDesignName(d) }
-            val thumbSize = mascotThumbnailSize(d, 56.dp)
             Column(
                 modifier = Modifier
-                    .size(maxOf(86.dp, thumbSize.width + 10.dp), maxOf(90.dp, thumbSize.height + 36.dp))
+                    .width(picker.cardWidth)
+                    .heightIn(min = maxOf(90.dp, picker.frame.height + 36.dp))
                     .clip(RoundedCornerShape(10.dp))
                     .background(if (selected) p.accent.tint(0.22f) else p.surface)
                     .border(if (selected) 2.dp else 1.dp, if (selected) p.accent else p.border, RoundedCornerShape(10.dp))
@@ -2838,17 +2840,16 @@ private fun MascotSettings(prefs: android.content.SharedPreferences) {
                         thumb,
                         contentDescription = name,
                         filterQuality = androidx.compose.ui.graphics.FilterQuality.None,
-                        modifier = Modifier.requiredSize(thumbSize),
+                        modifier = Modifier.requiredSize(picker.frame),
                     )
                 } else {
-                    Box(Modifier.requiredSize(thumbSize))
+                    Box(Modifier.requiredSize(picker.frame))
                 }
                 Text(
                     name,
                     style = MaterialTheme.typography.labelSmall,
                     color = if (selected) p.accentText else p.muted,
-                    maxLines = 1,
-                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 )
             }
         }

@@ -1,11 +1,11 @@
 # Lantern and crane
 
-The Chinese picker lists Zhaoye (照夜) and Yunjian (云笺) in regular and chibi styles. Design numbers 55–58 follow the original 54 designs so saved selections and sync IDs stay stable.
+The Chinese picker lists Hua Cheng (花城) and Xie Lian (谢怜) from 天官赐福 in regular and chibi styles. Saved selections and sync use the same design numbers as before.
 
-| Character | Regular | Chibi | Dialogue from 天官赐福 |
+| Character | Regular | Chibi | Asset filename stem |
 | --- | --- | --- | --- |
-| Zhaoye | 55 | 57 | Hua Cheng (花城) |
-| Yunjian | 56 | 58 | Xie Lian (谢怜) |
+| Hua Cheng | 55 | 57 | `zhaoye` |
+| Xie Lian | 56 | 58 | `yunjian` |
 
 Both day and night sheets use 12 columns and 9 rows of 140 × 156 pixels. Each frame occupies the same 70 × 78 layout units as other mascots. The renderer rounds each requested scale up to a whole multiple of the source pixel size, as it does for the Indonesian designs.
 

@@ -49,6 +49,7 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.IntOffset
@@ -94,6 +95,31 @@ internal fun mascotThumbnailSize(design: Int, height: Dp): DpSize = with(LocalDe
     val source = remember(design) { sourceDensity(design) }
     val scale = mascotPixelScale(height.toPx() / THUMB_H, source)
     DpSize((THUMB_W * scale).toDp(), (THUMB_H * scale).toDp())
+}
+
+internal data class MascotPickerSize(val frame: DpSize, val cardWidth: Dp)
+
+/** Both 1× and 2× sheets need the same whole-pixel scale in a grid. Reserve the longest
+ * label across tabs so neither the name nor the selected language changes the card size. */
+@Composable
+internal fun mascotPickerSize(cropped: Boolean): MascotPickerSize {
+    val metrics = LocalDensity.current
+    val style = MaterialTheme.typography.labelSmall
+    val measurer = rememberTextMeasurer()
+    return remember(metrics, style, measurer, cropped) {
+        with(metrics) {
+            val w = if (cropped) THUMB_W else W
+            val h = if (cropped) THUMB_H else H
+            val requested = if (cropped) 56.dp.toPx() / h else mascotDpPerPixel(1) * density
+            val scale = mascotPixelScale(requested, source = 2)
+            val frame = DpSize((w * scale).toDp(), (h * scale).toDp())
+            val label = (1..MASCOT_DESIGNS).maxOf {
+                measurer.measure(mascotDesignName(it), style, softWrap = false).size.width
+            }.toDp()
+            val padding = if (cropped) 8.dp else 28.dp
+            MascotPickerSize(frame, maxOf(86.dp, maxOf(frame.width + 2.dp, label) + padding))
+        }
+    }
 }
 internal const val FRAMES = 12
 private const val ROW_IDLE = 0
@@ -889,8 +915,13 @@ internal fun MascotSpeechBubble(
 /** Static pixel-crisp preview sprite for Settings → Mascot so the user can judge size and design immediately. */
 @Composable
 internal fun MascotLivePreview(design: Int, night: Boolean, scaleStep: Int, modifier: Modifier = Modifier) {
+    MascotLivePreview(design, night, mascotSize(design, scaleStep), modifier)
+}
+
+@Composable
+internal fun MascotLivePreview(design: Int, night: Boolean, frame: DpSize, modifier: Modifier = Modifier) {
     val sheet = rememberMascotSheet(design, night)
-    Canvas(modifier.requiredSize(mascotSize(design, scaleStep))) {
+    Canvas(modifier.requiredSize(frame)) {
         drawMascotFrame(sheet ?: return@Canvas, 0, ROW_IDLE)
         if (night) drawNightFireflies(1.5)
     }

@@ -107,6 +107,7 @@ pub(super) fn render_settings_appearance(
         );
     }
 
+    let picker = mascot::PickerLayout::new(window.scale_factor(), 78.0, th.sz(110.0));
     let mut mascot_chips = div().flex().flex_wrap().gap(px(10.0));
     for &d in MascotDesign::for_lang(active_mascot_lang) {
         let active = selected_design == d;
@@ -121,7 +122,8 @@ pub(super) fn render_settings_appearance(
         mascot_chips = mascot_chips.child(
             div()
                 .id(("mascot-design", d.number() as usize))
-                .min_w(th.sz(104.0))
+                .flex_none()
+                .w(picker.card_width)
                 .py(px(10.0))
                 .px(px(8.0))
                 .rounded(px(10.0))
@@ -140,7 +142,7 @@ pub(super) fn render_settings_appearance(
                     let _ = this.store.settings.save();
                     cx.notify();
                 }))
-                .child(mascot::preview(d, night_preview, 78.0))
+                .child(picker.preview(d, night_preview))
                 .child(
                     div()
                         .text_size(th.sz(11.5))

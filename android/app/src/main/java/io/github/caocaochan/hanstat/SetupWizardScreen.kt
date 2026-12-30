@@ -1595,26 +1595,26 @@ private fun WizardPersonalizeBody(
                 val matchingDesigns = remember(activeTab) {
                     mascotLangTabs().firstOrNull { it.tag == activeTab }?.designs.orEmpty()
                 }
+                val picker = mascotPickerSize(cropped = false)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     matchingDesigns.forEach { d ->
                         val active = d == mascotDesign
                         WizardSelectableCard(
                             selected = active,
                             onClick = { onSelectMascotDesign(d) },
-                            modifier = Modifier.width(maxOf(96.dp, mascotSize(d, 1).width + 30.dp)),
+                            modifier = Modifier.width(picker.cardWidth),
                         ) {
                             Column(
                                 Modifier.fillMaxWidth(),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                MascotLivePreview(design = d, night = p.dark, scaleStep = 1)
+                                MascotLivePreview(design = d, night = p.dark, frame = picker.frame)
                                 Text(
                                     mascotDesignName(d),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (active) p.accentText else p.muted,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                                 )
                             }
                         }

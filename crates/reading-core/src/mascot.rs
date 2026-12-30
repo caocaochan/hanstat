@@ -497,10 +497,10 @@ pub const DESIGN_NAMES: [&str; DESIGNS as usize] = [
     "Batik",
     "Bali",
     // Chinese additions keep the earlier saved and synced IDs intact.
-    "Zhaoye",
-    "Yunjian",
-    "Zhaoye Chibi",
-    "Yunjian Chibi",
+    "Hua Cheng",
+    "Xie Lian",
+    "Hua Cheng Chibi",
+    "Xie Lian Chibi",
     "LWJ Chibi",
     "Wei Wuxian",
     "Lan Wangji",
@@ -1122,6 +1122,19 @@ mod tests {
         }
         assert!(!is_indonesian(48));
         assert!(!is_indonesian(55));
+    }
+
+    #[test]
+    fn lantern_and_crane_names_keep_saved_ids_and_clip_stems() {
+        for (id, name, stem) in [
+            (55, "Hua Cheng", "zhaoye"),
+            (56, "Xie Lian", "yunjian"),
+            (57, "Hua Cheng Chibi", "zhaoye"),
+            (58, "Xie Lian Chibi", "yunjian"),
+        ] {
+            assert_eq!(design_name(id), name);
+            assert_eq!(exclusive_voice(id).unwrap().stem(), stem);
+        }
     }
 
     #[test]

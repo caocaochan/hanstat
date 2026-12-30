@@ -32,7 +32,10 @@ fn source_density(design: MascotDesign) -> u32 {
 /// Device pixels per 70×78 layout unit. A 2× sheet needs an even scale
 /// so every source pixel occupies an equal, whole number of device pixels.
 pub(crate) fn snapped_scale(design: MascotDesign, requested: f32) -> u32 {
-    let density = source_density(design);
+    whole_pixel_scale(requested, source_density(design))
+}
+
+fn whole_pixel_scale(requested: f32, density: u32) -> u32 {
     (requested / density as f32).ceil().max(1.0) as u32 * density
 }
 
@@ -2021,6 +2024,35 @@ pub fn pick_shuffled_design(current: MascotDesign) -> MascotDesign {
     }
 }
 
+/// A picker mixes 1× and 2× sheets. One even scale keeps all their frames the
+/// same size without resampling any source pixel at a fractional multiple.
+pub(crate) struct PickerLayout {
+    dpr: f32,
+    scale: u32,
+    pub card_width: Pixels,
+}
+
+impl PickerLayout {
+    pub fn new(dpr: f32, height: f32, label_width: Pixels) -> Self {
+        let scale = whole_pixel_scale(height * dpr / FRAME_H as f32, 2);
+        let frame_width = (FRAME_W * scale) as f32 / dpr;
+        Self {
+            dpr,
+            scale,
+            card_width: px(frame_width.max(f32::from(label_width)) + 18.0),
+        }
+    }
+
+    pub fn preview(&self, design: MascotDesign, night: bool) -> Div {
+        div()
+            .flex_none()
+            .h(px((FRAME_H * self.scale) as f32 / self.dpr))
+            .children(
+                preview_image(design, night, self.scale).map(|image| pixel_image(image, self.dpr)),
+            )
+    }
+}
+
 #[derive(gpui::IntoElement)]
 struct MascotPreview {
     design: MascotDesign,
@@ -3889,6 +3921,21 @@ mod tests {
                 assert_eq!((f32::from(bounds.origin.y) * dpr).floor(), -3.0);
                 assert_eq!((f32::from(bounds.size.width) * dpr).ceil(), w);
                 assert_eq!((f32::from(bounds.size.height) * dpr).ceil(), h);
+            }
+        }
+    }
+
+    #[test]
+    fn picker_cards_fit_every_sheet_at_whole_pixel_scales() {
+        for dpr in [1.0, 1.25, 1.5, 1.75, 2.0, 2.625, 3.0] {
+            for height in [62.0, 78.0] {
+                let picker = PickerLayout::new(dpr, height, px(110.0));
+                let available = f32::from(picker.card_width) - 18.0;
+                assert!(available >= 110.0);
+                assert!(available * dpr + 0.001 >= (FRAME_W * picker.scale) as f32);
+                for design in MascotDesign::ALL {
+                    assert!(picker.scale.is_multiple_of(source_density(design)));
+                }
             }
         }
     }
