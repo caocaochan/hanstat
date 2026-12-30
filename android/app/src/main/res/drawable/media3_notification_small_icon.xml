@@ -1,0 +1,5 @@
+<!-- The Reed icon "read-aloud", under the name that Media3 looks up for its playback notification. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="1.95" android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M2 5Q7 4.5 11 8V21Q7 18 2 18ZM11 21Q16 18 21 18V15M15 6Q18 8.3 15 10.5M18.5 3Q25 8.3 18.5 13.5" />
+</vector>

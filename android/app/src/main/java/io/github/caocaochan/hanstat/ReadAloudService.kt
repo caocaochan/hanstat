@@ -1,5 +1,6 @@
 package io.github.caocaochan.hanstat
 
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -1323,7 +1324,15 @@ internal class ReadAloudService : MediaSessionService() {
         super.onCreate()
         val exo = ReadAloudEngine.ensureInitialized(applicationContext)
         val forwarding = ReadAloudEngine.createForwardingPlayer(exo)
-        mediaSession = MediaSession.Builder(this, forwarding).build()
+        val open = packageManager.getLaunchIntentForPackage(packageName)?.let {
+            PendingIntent.getActivity(this, 0, it, PendingIntent.FLAG_IMMUTABLE)
+        }
+        val session = MediaSession.Builder(this, forwarding).apply { open?.let(::setSessionActivity) }.build()
+        mediaSession = session
+        // Media3 registers sessions itself only for controllers and media buttons. The engine starts this
+        // service directly, and without the foreground service Android freezes the app after some seconds
+        // in the background.
+        addSession(session)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
