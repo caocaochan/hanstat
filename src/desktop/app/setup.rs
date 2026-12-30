@@ -531,7 +531,7 @@ impl YeduApp {
                 .background_executor()
                 .spawn(async { LanSyncServer::start_background() })
                 .await;
-            let _ = this.update(cx, |app, _| {
+            let _ = this.update(cx, |app, cx| {
                 if app.lan_server.is_none() {
                     match res {
                         Ok(srv) => {
@@ -542,6 +542,10 @@ impl YeduApp {
                             app.lan_error = Some(e);
                         }
                     }
+                }
+                let paired = |s: &LanSyncServer| !s.paired_peers().is_empty();
+                if app.lan_server.as_ref().is_some_and(paired) {
+                    app.check_firewall(cx);
                 }
             });
         })

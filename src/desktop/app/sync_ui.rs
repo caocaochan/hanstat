@@ -55,6 +55,9 @@ impl YeduApp {
     pub fn sync_needs_attention(&self) -> bool {
         let phones = self.lan_server.as_ref().map(|s| s.paired_peers());
         let phones = phones.unwrap_or_default();
+        if !phones.is_empty() && self.firewall.blocks() {
+            return true;
+        }
         let mut keys: Vec<&str> = phones.iter().map(|p| p.id.as_str()).collect();
         if is_dropbox_connected() {
             keys.push(crate::sync_status::DROPBOX);
@@ -239,6 +242,68 @@ impl YeduApp {
                         app.push_toast(e, cx);
                     }
                 }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Find out whether phones get through the firewall, off the UI thread.
+    pub fn check_firewall(&mut self, cx: &mut Context<Self>) {
+        let Some(srv) = self.lan_server.as_ref().filter(|_| !self.firewall_busy) else {
+            return;
+        };
+        self.firewall_busy = true;
+        let (ip, ports) = (srv.ip, [srv.persistent_port(), srv.pairing_port]);
+        cx.spawn(async move |this, cx| {
+            let state = cx
+                .background_executor()
+                .spawn(async move { crate::firewall::check(ip, &ports) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.firewall_busy = false;
+                if app.firewall != state {
+                    app.firewall = state;
+                    app.firewall_error = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Let phones through the firewall. Windows asks the user first.
+    pub fn allow_in_firewall(&mut self, cx: &mut Context<Self>) {
+        use crate::firewall::{Firewall, NotAllowed, allow, check};
+        let Some(srv) = self.lan_server.as_ref().filter(|_| !self.firewall_asking) else {
+            return;
+        };
+        self.firewall_asking = true;
+        self.firewall_error = None;
+        let (ip, ports) = (srv.ip, [srv.persistent_port(), srv.pairing_port]);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let (done, state) = cx
+                .background_executor()
+                .spawn(async move { (allow(), check(ip, &ports)) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.firewall_asking = false;
+                app.firewall_error = match done {
+                    Err(NotAllowed::Failed(ref e)) => {
+                        Some(format!("The firewall could not be changed: {e}"))
+                    }
+                    Ok(()) if state == Firewall::Blocked => Some(
+                        "Windows still blocks 夜读. On a computer from work or school, only its \
+                         administrators may be able to change this."
+                            .to_owned(),
+                    ),
+                    _ => None,
+                };
+                if done.is_ok() && !state.blocks() {
+                    app.push_toast("Phones can reach this computer now. Try again there.", cx);
+                }
+                app.firewall = state;
                 cx.notify();
             });
         })

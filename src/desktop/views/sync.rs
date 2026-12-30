@@ -5,6 +5,7 @@ use crate::components::{
     ButtonVariant, button, card, kicker, modal_frame, pill_badge, pill_shell, progress_bar,
     segmented_item, segmented_track, tip, toggle_switch, two_step_danger_button,
 };
+use crate::firewall::Firewall;
 use crate::icons::{Icon, icon};
 use crate::sync_backend::{is_dropbox_connected, lan_ipv4_interfaces};
 use crate::sync_status::{self, DROPBOX, SyncResult, count, size_text};
@@ -421,11 +422,59 @@ fn phones(app: &YeduApp, body: Div, th: &YeduTheme, cx: &mut Context<YeduApp>) -
         devices = devices.child(phone(app, i, peer, th, cx));
     }
     let pair = pair_card(app, srv, peers.is_empty(), th, cx);
+    let body = body.children(firewall(app, th, cx));
     if peers.is_empty() {
         body.child(pair)
     } else {
         body.child(devices).child(pair)
     }
+}
+
+/// What keeps phones out, and how to let them in.
+fn firewall(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Option<Div> {
+    let out = match &app.firewall {
+        Firewall::Open => return None,
+        Firewall::Blocked => ask(
+            "Windows Firewall is blocking 夜读, so your phone can’t reach this computer.",
+            th,
+        )
+        .child(left(
+            button(
+                "lan-allow-firewall",
+                if app.firewall_asking {
+                    "Waiting for Windows…"
+                } else {
+                    "Allow 夜读"
+                },
+                None,
+                ButtonVariant::Primary,
+                app.firewall_asking,
+                th,
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.allow_in_firewall(cx))),
+        ))
+        .child(note(
+            "Windows asks for permission; choose Yes. This only lets in devices on the same network.",
+            th,
+        )),
+        Firewall::BlocksAll => ask(
+            "Windows Firewall is set to block all incoming connections, so your phone can’t reach this computer. In the firewall settings, open the network marked as active and untick “Blocks all incoming connections”.",
+            th,
+        )
+        .child(left(
+            small_button("lan-firewall-settings", "Firewall settings", None, th)
+                .on_click(|_, _, cx| cx.open_url("windowsdefender://network")),
+        )),
+        Firewall::Other(name) => {
+            return Some(note(
+                format!("This computer uses {name} as its firewall. If the phone says that the computer did not answer, allow 夜读 (hanstat.exe) there."),
+                th,
+            ));
+        }
+    };
+    Some(out.when_some(app.firewall_error.clone(), |d, e| {
+        d.child(note(e, th).text_color(th.red_ink))
+    }))
 }
 
 fn phone(

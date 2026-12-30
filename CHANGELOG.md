@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Windows: 夜读 says when the firewall keeps your phone out.** If Windows Firewall blocks 夜读, the phone or e-reader only says that the computer did not answer. *Sync* on the computer now tells you, and *Allow 夜读* fixes it after Windows has asked for permission. Only devices on the same network are let in. The message on Android mentions the firewall too.
+
 ### Fixed
 
 - **"Follow app theme" uses the app's theme.** On the computer the book's pages took the Catppuccin colours, light or dark, whatever theme the app had. With Yedu Day or Yedu Night, Catppuccin Frappé or Macchiato, they now match it.

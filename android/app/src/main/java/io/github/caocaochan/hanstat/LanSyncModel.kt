@@ -865,7 +865,8 @@ internal class LanSyncModel(
                 if (failure is LanUnreachable) {
                     // An automatic sync finds a computer that is off all the time.
                     if (manual) peerErrors = peerErrors + (desktop.desktopId to
-                        "$name did not answer. Check that 夜读 is open there and both are on the same Wi-Fi.")
+                        "$name did not answer. Check that 夜读 is open there and both are on the same Wi-Fi. " +
+                            "If they are, open Sync there: a firewall may be blocking 夜读.")
                     return@launch
                 }
                 val text = when (failure) {
@@ -1316,7 +1317,8 @@ internal class LanSyncModel(
         val known = (error as? LanRejected)?.text(savedName)
         val message = known ?: when (error) {
             is LanUnreachable, is SocketTimeoutException ->
-                "The computer did not answer. Check that both are on the same Wi-Fi, and use a new code."
+                "The computer did not answer. Check that both are on the same Wi-Fi, and use a new code. " +
+                    "If it still doesn’t, look at Sync on the computer: a firewall may be blocking 夜读."
             is SSLException -> error.message?.takeIf { it.isNotBlank() }
                 ?: "Could not verify the computer. Use a new code and try again."
             is EOFException, is SocketException -> "The connection to the computer was lost. Use a new code to try again."

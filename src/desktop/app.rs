@@ -568,6 +568,13 @@ pub struct YeduApp {
     pub sync_review_media: Option<(usize, u64)>,
     pub lan_server: Option<LanSyncServer>,
     pub lan_error: Option<String>,
+    /// Whether phones get through Windows Firewall; see [`Self::check_firewall`].
+    pub firewall: crate::firewall::Firewall,
+    pub firewall_busy: bool,
+    /// Windows is asking the user whether 夜读 may change the firewall.
+    pub firewall_asking: bool,
+    /// Why the button to let them through did not work.
+    pub firewall_error: Option<String>,
     pub dropbox_status: Option<String>,
     pub dropbox_ask_space: Option<hanstat::dict::sync_files::AskSpace>,
     pub dropbox_syncing: bool,
@@ -1643,6 +1650,14 @@ impl YeduApp {
                             }
                             app.lt_last_reader_pos = Some(cur);
                         }
+                        // The user may be answering Windows' own question, or
+                        // changing its settings.
+                        if is_second
+                            && app.active_modal == Some(ActiveModal::Sync)
+                            && app.sync_tab == SyncTab::AndroidLan
+                        {
+                            app.check_firewall(cx);
+                        }
                         if is_second {
                             let date = hanstat::reading_stats::local_now().date();
                             if date != app.local_date {
@@ -2236,6 +2251,10 @@ impl YeduApp {
             sync_review_media: None,
             lan_server: None,
             lan_error: None,
+            firewall: Default::default(),
+            firewall_busy: false,
+            firewall_asking: false,
+            firewall_error: None,
             dropbox_status: None,
             dropbox_ask_space: None,
             dropbox_syncing: false,

@@ -104,7 +104,8 @@ zip = { version = "9.5.1", default-features = false, features = ["deflate-flate2
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"] }
 # src/reader/tts/system.rs: Windows WinRT offline speech synthesis (OneCore/SAPI voices).
 # src/update/network.rs: whether the connection is metered.
-windows = { version = "0.62.2", features = ["Media_Core", "Media_SpeechSynthesis", "Networking_Connectivity", "Storage_Streams", "Foundation", "Foundation_Collections", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell"] }
+# src/desktop/firewall.rs: whether Windows Firewall lets phones in.
+windows = { version = "0.62.2", features = ["Media_Core", "Media_SpeechSynthesis", "Networking", "Networking_Connectivity", "Storage_Streams", "Foundation", "Foundation_Collections", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_NetworkManagement_WindowsFirewall", "Win32_Networking_NetworkListManager", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Registry", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 # src/desktop/web_view.rs: what wry leaves out (wry's own version).
 webview2-com = "0.39.1"
 # src/desktop/app_icon.rs: the window's HWND, for its icon (GPUI's own version).

@@ -33,6 +33,8 @@ mod dict_popup;
 mod edit_book_tests;
 #[path = "desktop/emblems.rs"]
 mod emblems;
+#[path = "desktop/firewall.rs"]
+mod firewall;
 #[path = "desktop/fonts.rs"]
 mod fonts;
 #[path = "desktop/review_browse.rs"]
@@ -137,6 +139,12 @@ fn main() -> std::process::ExitCode {
     // Comics' text recognition, started by `hanstat::ocr`.
     if std::env::args().nth(1).as_deref() == Some(hanstat::ocr::WORKER_ARG) {
         return hanstat::ocr::run_worker(std::env::args_os().skip(2));
+    }
+
+    // Lets phones through Windows Firewall, started by `firewall::allow`.
+    #[cfg(windows)]
+    if std::env::args().nth(1).as_deref() == Some(firewall::ARG) {
+        return firewall::run_helper();
     }
 
     // Cards of a folder to look at, before there is a tab for them.
