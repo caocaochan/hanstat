@@ -1,7 +1,7 @@
 //! Logical TOC chapters shared by the batch picker and cached narration indicators.
 use super::*;
 use crate::store::OpenBook;
-use hanstat::tts_core::local::LocalSettings;
+use hanstat::tts_core::local::{self, LocalSettings};
 use hanstat_reading_core::tree::SheetCache;
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -37,8 +37,14 @@ pub fn choices(open: &OpenBook) -> Vec<ChapterChoice> {
     chapters
 }
 
+/// A spoken sentence and the paragraph it is in.
+struct Line {
+    para: usize,
+    text: String,
+}
+
 // Background workers must also handle books opened before lazy hydration finishes.
-fn sentences(open: &OpenBook, idx: usize, sheets: &mut SheetCache) -> Vec<String> {
+fn sentences(open: &OpenBook, idx: usize, sheets: &mut SheetCache) -> Vec<Line> {
     let ch = &open.chapters[idx];
     let hydrated;
     let ch = if !ch.loaded
@@ -52,8 +58,12 @@ fn sentences(open: &OpenBook, idx: usize, sheets: &mut SheetCache) -> Vec<String
     };
     ch.speakable_paragraphs(open.lang)
         .into_iter()
-        .flat_map(|p| split_spoken_sentences(&p, open.lang))
-        .map(|(_, text)| text)
+        .enumerate()
+        .flat_map(|(para, p)| {
+            split_spoken_sentences(&p, open.lang)
+                .into_iter()
+                .map(move |(_, text)| Line { para, text })
+        })
         .collect()
 }
 
@@ -61,14 +71,19 @@ fn selected_sentences(
     open: &OpenBook,
     selected: Vec<ChapterChoice>,
     cancel: &AtomicBool,
-) -> Vec<String> {
+) -> Vec<Line> {
     let mut sheets = SheetCache::default();
-    let mut queue = Vec::new();
+    let mut queue: Vec<Line> = Vec::new();
     for idx in selected.into_iter().flat_map(|c| c.range) {
         if cancel.load(Ordering::Relaxed) {
             break;
         }
-        queue.extend(sentences(open, idx, &mut sheets));
+        // Paragraphs keep counting from one chapter to the next.
+        let first = queue.last().map_or(0, |l| l.para + 1);
+        queue.extend(sentences(open, idx, &mut sheets).into_iter().map(|l| Line {
+            para: first + l.para,
+            ..l
+        }));
     }
     queue
 }
@@ -91,13 +106,13 @@ pub(super) fn generate(
     progress.total.store(queue.len(), Ordering::Relaxed);
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     if cfg.source == TtsSource::Local {
-        let downloaded = hanstat::tts_core::local::downloaded();
+        let downloaded = local::downloaded();
         let local = cfg.local_settings(open.lang);
         let prefix = local.key_text();
         save_local_speech_profile(dir, &local);
-        let batch_size = cfg.local_parallel.clamp(1, 8);
-        let mut pending: Vec<(String, std::path::PathBuf)> = Vec::new();
-        for text in queue {
+        // What is still to be made, in runs without a saved sentence between.
+        let mut runs: Vec<Vec<Pending>> = vec![Vec::new()];
+        for Line { para, text } in queue {
             if cancelled() {
                 break;
             }
@@ -113,28 +128,28 @@ pub(super) fn generate(
                 if !downloaded {
                     return Err("Local Qwen3-TTS models not downloaded".into());
                 }
-                pending.push((text, path));
+                runs.last_mut().unwrap().push(Pending { para, text, path });
+                continue;
+            }
+            if !runs.last().unwrap().is_empty() {
+                runs.push(Vec::new());
             }
         }
-        for chunk in pending.chunks(batch_size) {
-            if cancelled() {
-                break;
-            }
-            let texts: Vec<String> = chunk.iter().map(|(t, _)| t.clone()).collect();
-            let indices: Vec<usize> = (0..texts.len()).collect();
-            let clips = hanstat::tts_core::local::make_chunk(&texts, &indices, None, &local)
-                .map_err(|e| e.to_string())?;
-            if clips.len() != chunk.len() {
-                return Err("Local TTS batch returned mismatched clip count".into());
-            }
-            for ((_, path), pcm) in chunk.iter().zip(clips) {
-                if pcm.is_empty() {
-                    return Err("Empty local audio".into());
-                }
-                let encoded = hanstat::tts_core::opus::encode(&pcm)?;
-                fs::write(path, encoded).map_err(|e| e.to_string())?;
-                progress.done.fetch_add(1, Ordering::Relaxed);
-            }
+        if runs[0].is_empty() {
+            return Ok(());
+        }
+        let missed = make_runs(
+            &runs,
+            local.chunk_chars.clamp(40, 400),
+            local::at_once(local.parallel.clamp(1, 8)),
+            progress,
+            |texts, paras| local::make_chunk(texts, paras, None, &local),
+        )?;
+        if missed > 0 && !cancelled() {
+            let total = progress.total.load(Ordering::Relaxed);
+            return Err(format!(
+                "The local voice couldn't read {missed} of {total} sentences. The rest are saved."
+            ));
         }
     } else if cfg.source == TtsSource::System {
         return Err(
@@ -154,7 +169,7 @@ pub(super) fn generate(
             .into();
         let voice = cfg.active_azure_voice();
         save_azure_speech_profile(dir, voice, cfg.azure_rate);
-        for text in queue {
+        for Line { text, .. } in queue {
             if cancelled() {
                 break;
             }
@@ -167,6 +182,118 @@ pub(super) fn generate(
         }
     }
     Ok(())
+}
+
+/// A sentence the local voice still has to read, and where its clip goes.
+struct Pending {
+    para: usize,
+    text: String,
+    path: PathBuf,
+}
+
+/// Have the local voice (`make`) read every run, in chunks of whole
+/// paragraphs up to `limit` characters, `workers` of them at once. Returns
+/// how many sentences it couldn't read; any other error stops the batch.
+fn make_runs(
+    runs: &[Vec<Pending>],
+    limit: usize,
+    workers: usize,
+    progress: &BatchGenProgress,
+    make: impl Fn(&[String], &[usize]) -> Result<Vec<Vec<i16>>, local::Fail> + Sync,
+) -> Result<usize, String> {
+    let mut jobs: Vec<&[Pending]> = Vec::new();
+    for run in runs {
+        let lens: Vec<usize> = run.iter().map(|p| p.text.chars().count()).collect();
+        let paras: Vec<usize> = run.iter().map(|p| p.para).collect();
+        let chunks = local::chunks(&lens, &paras, 0, |_| limit, usize::MAX);
+        jobs.extend(chunks.into_iter().map(|r| &run[r]));
+    }
+    let next = AtomicUsize::new(0);
+    let missed = AtomicUsize::new(0);
+    let error = Mutex::new(None);
+    let saving = Mutex::new(());
+    let stopped = || progress.cancel.load(Ordering::Relaxed) || error.lock().unwrap().is_some();
+    let workers = workers.clamp(1, jobs.len().max(1));
+    std::thread::scope(|scope| {
+        for worker in 0..workers {
+            let (jobs, next, missed, error, saving) = (&jobs, &next, &missed, &error, &saving);
+            let (stopped, make) = (&stopped, &make);
+            scope.spawn(move || {
+                while !stopped() {
+                    // Someone listening meanwhile gets the last worker's place.
+                    if worker > 0 && worker + 1 == workers && local::listening() {
+                        if next.load(Ordering::Relaxed) >= jobs.len() {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                        continue;
+                    }
+                    let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) else {
+                        break;
+                    };
+                    match make_job(job, progress, saving, stopped, make) {
+                        Ok(n) => {
+                            missed.fetch_add(n, Ordering::Relaxed);
+                        }
+                        Err(e) => {
+                            error.lock().unwrap().get_or_insert(e);
+                        }
+                    }
+                }
+            });
+        }
+    });
+    match error.into_inner().unwrap() {
+        Some(e) => Err(e),
+        None => Ok(missed.into_inner()),
+    }
+}
+
+/// Read one chunk and save its clips. A chunk the voice runs on after fails
+/// the same way every time, so its sentences are then read one by one, as
+/// playback does. Returns how many of them couldn't be read either.
+fn make_job(
+    job: &[Pending],
+    progress: &BatchGenProgress,
+    saving: &Mutex<()>,
+    stopped: &impl Fn() -> bool,
+    make: &impl Fn(&[String], &[usize]) -> Result<Vec<Vec<i16>>, local::Fail>,
+) -> Result<usize, String> {
+    // Playback, or an earlier chunk with the same words, may have made it.
+    if job.iter().all(|p| nonempty(&p.path)) {
+        progress.done.fetch_add(job.len(), Ordering::Relaxed);
+        return Ok(0);
+    }
+    let texts: Vec<String> = job.iter().map(|p| p.text.clone()).collect();
+    let paras: Vec<usize> = job.iter().map(|p| p.para).collect();
+    let clips = match make(&texts, &paras) {
+        Ok(clips) => clips,
+        Err(local::Fail::RanOn(_)) => Vec::new(),
+        Err(local::Fail::Other(e)) => return Err(e),
+    };
+    if clips.len() != job.len() || clips.iter().any(Vec::is_empty) {
+        if job.len() == 1 {
+            return Ok(1);
+        }
+        let mut missed = 0;
+        for one in job.chunks(1) {
+            if stopped() {
+                break;
+            }
+            missed += make_job(one, progress, saving, stopped, make)?;
+        }
+        return Ok(missed);
+    }
+    for (line, pcm) in job.iter().zip(clips) {
+        let encoded = hanstat::tts_core::opus::encode(&pcm)?;
+        // Two chunks may hold the same sentence, so the same file.
+        let _one = saving.lock().unwrap();
+        if !nonempty(&line.path) {
+            fs::write(&line.path, encoded).map_err(|e| e.to_string())?;
+        }
+        progress.done.fetch_add(1, Ordering::Relaxed);
+    }
+    Ok(0)
 }
 
 fn nonempty(path: &Path) -> bool {
@@ -370,7 +497,7 @@ fn scan_in(open: &OpenBook, cfg: &TtsConfig, dir: &Path) -> Vec<Option<ChapterAu
             if !candidates.is_empty() {
                 let lines = sentences(open, i, &mut sheets);
                 spoken |= !lines.is_empty();
-                candidates.retain(|voice| lines.iter().all(|text| voice.has(&clips, text)));
+                candidates.retain(|voice| lines.iter().all(|l| voice.has(&clips, &l.text)));
             }
             if !native_complete && candidates.is_empty() {
                 break;
@@ -431,17 +558,20 @@ mod tests {
         picker[0].checked = true;
         picker.retain(|c| c.checked);
         let queue = selected_sentences(&open, picker, &AtomicBool::new(false));
-        assert_eq!(queue.first().unwrap(), "段落内容0。");
+        assert_eq!(queue[0].text, "段落内容0。");
+        // Every chapter begins a new paragraph.
+        assert!(queue.windows(2).all(|w| w[0].para < w[1].para));
         assert!(
             !queue
                 .iter()
-                .any(|s| s.contains("内容5") || s.contains("第四章"))
+                .any(|l| l.text.contains("内容5") || l.text.contains("第四章"))
         );
-        assert_eq!(queue.iter().filter(|s| s.contains("第三章正文")).count(), 1);
-        assert!(queue.last().unwrap().contains("与花城联手"));
+        let third = queue.iter().filter(|l| l.text.contains("第三章正文"));
+        assert_eq!(third.count(), 1);
+        assert!(queue.last().unwrap().text.contains("与花城联手"));
         assert!(!open.chapters[12].loaded);
         let all = selected_sentences(&open, choices(&open), &AtomicBool::new(false));
-        assert!(all.last().unwrap().contains("第四章"));
+        assert!(all.last().unwrap().text.contains("第四章"));
         assert!(selected_sentences(&open, choices(&open), &AtomicBool::new(true)).is_empty());
     }
 
@@ -459,7 +589,7 @@ mod tests {
             .key_text();
         for line in selected_sentences(&open, choices(&open), &AtomicBool::new(false)) {
             fs::write(
-                legacy_local_clip_path(root, &prefix, &line).unwrap(),
+                legacy_local_clip_path(root, &prefix, &line.text).unwrap(),
                 b"clip",
             )
             .unwrap();
@@ -470,6 +600,118 @@ mod tests {
         assert_eq!(progress.snapshot(), (1, 1, true, None));
         assert!(local_clip_path(root, &prefix, "第四章正文直接开始。").is_file());
         assert!(!local_clip_path(root, &prefix, "段落内容0。").exists());
+    }
+
+    fn pending(dir: &Path, lines: &[(usize, &str)]) -> Vec<Pending> {
+        lines
+            .iter()
+            .enumerate()
+            .map(|(i, &(para, text))| Pending {
+                para,
+                text: text.into(),
+                path: dir.join(format!("{i}.opus")),
+            })
+            .collect()
+    }
+
+    fn clips(n: usize) -> Vec<Vec<i16>> {
+        vec![vec![500; 2400]; n]
+    }
+
+    #[test]
+    fn a_chunk_that_runs_on_is_read_sentence_by_sentence() {
+        let dir = tempfile::tempdir().unwrap();
+        let runs = [pending(
+            dir.path(),
+            &[
+                (0, "甲甲。"),
+                (0, "乙乙。"),
+                (1, "丙丙。"),
+                (2, "丁丁丁丁丁丁。"),
+            ],
+        )];
+        let asked = Mutex::new(Vec::new());
+        let progress = BatchGenProgress::default();
+        let missed = make_runs(&runs, 9, 1, &progress, |texts, paras| {
+            asked.lock().unwrap().push((texts.concat(), paras.to_vec()));
+            // The first chunk runs on, and so does one of its sentences alone.
+            if texts.len() > 1 || texts[0] == "乙乙。" {
+                return Err(local::Fail::RanOn(9));
+            }
+            Ok(clips(texts.len()))
+        });
+        assert_eq!(missed, Ok(1));
+        assert_eq!(progress.done.load(Ordering::Relaxed), 3);
+        assert_eq!(
+            asked.into_inner().unwrap(),
+            [
+                ("甲甲。乙乙。丙丙。".to_owned(), vec![0, 0, 1]),
+                ("甲甲。".into(), vec![0]),
+                ("乙乙。".into(), vec![0]),
+                ("丙丙。".into(), vec![1]),
+                ("丁丁丁丁丁丁。".into(), vec![2]),
+            ]
+        );
+        let made: Vec<bool> = runs[0].iter().map(|p| nonempty(&p.path)).collect();
+        assert_eq!(made, [true, false, true, true]);
+    }
+
+    #[test]
+    fn chunks_are_read_at_once_and_a_real_error_stops_the_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let lines: Vec<(usize, &str)> = (0..12).map(|i| (i, "字字字。")).collect();
+        let runs = [pending(dir.path(), &lines)];
+        let progress = BatchGenProgress::default();
+        // Nobody gets past the barrier unless three chunks are read at once.
+        let barrier = std::sync::Barrier::new(3);
+        let missed = make_runs(&runs, 4, 3, &progress, |texts, _| {
+            barrier.wait();
+            Ok(clips(texts.len()))
+        });
+        assert_eq!(missed, Ok(0));
+        assert_eq!(progress.done.load(Ordering::Relaxed), 12);
+
+        let dir = tempfile::tempdir().unwrap();
+        let runs = [pending(dir.path(), &lines)];
+        let asked = AtomicUsize::new(0);
+        let r = make_runs(&runs, 4, 1, &BatchGenProgress::default(), |_, _| {
+            asked.fetch_add(1, Ordering::Relaxed);
+            Err(local::Fail::Other("The local voice stopped".into()))
+        });
+        assert_eq!(r, Err("The local voice stopped".into()));
+        assert_eq!(asked.into_inner(), 1);
+    }
+
+    /// The real voice reads a book's chapter as the app does. Needs the
+    /// model (`HANSTAT_MODEL_DIR`), a book (`READER_EPUB`), a chapter
+    /// (`READER_SPINE`) and `LOCALAPPDATA` pointed at a scratch folder.
+    #[test]
+    #[ignore = "needs the model, a graphics card and a book"]
+    fn a_real_chapter() {
+        let env = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("set {k}"));
+        let book = PathBuf::from(env("READER_EPUB"));
+        let mut open = crate::store::load_open_book_blocking(&book, Some("tts-test"), None, false)
+            .unwrap()
+            .0;
+        open.current_chapter = env("READER_SPINE").parse().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = TtsConfig {
+            source: TtsSource::Local,
+            ..Default::default()
+        };
+        let mut selected = choices(&open);
+        selected.retain(|c| c.checked);
+        let progress = BatchGenProgress::default();
+        let t = std::time::Instant::now();
+        let result = generate(&open, selected, &cfg, &progress, dir.path());
+        let (done, total, ..) = progress.snapshot();
+        println!(
+            "{done}/{total} sentences in {:.1} s: {result:?}",
+            t.elapsed().as_secs_f64()
+        );
+        local::unload();
+        result.unwrap();
+        assert_eq!(done, total);
     }
 
     #[test]

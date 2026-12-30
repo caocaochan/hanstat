@@ -1556,6 +1556,7 @@ impl TtsController {
                 let _ = std::fs::create_dir_all(&book_cache);
 
                 let local_s = (source == TtsSource::Local).then(|| cfg.local_settings(lang));
+                let _listening = local_s.as_ref().map(|_| hanstat::tts_core::local::listen());
                 let key_prefix = local_s.as_ref().map(|s| s.key_text()).unwrap_or_default();
                 let key = azure_key.unwrap_or_default();
                 let region = cfg.region.clone();

@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- **Pre-generating audio with the local voice stopped at the same place in a chapter every time.** Some passages make the voice run on without an end. Such a passage is now read sentence by sentence, as normal playback does, and a sentence that still fails is skipped and counted instead of ending the whole job. Error messages in the Read aloud panel are no longer cut off.
+- **Pre-generating with the local voice uses *Parallel batch* as meant.** It now reads that many passages at once, where it used to read one after another. Passages follow the paragraphs of the book. While you listen to the local voice, one place stays free for it.
+
 ## [2026.12.30.00] - 2026-12-30
 
 ### Added

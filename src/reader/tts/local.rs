@@ -13,7 +13,6 @@
 //! chunk's audio is then cut back into one clip per sentence at its pauses
 //! ([`cuts`]), so the reader still highlights and starts per sentence.
 
-use super::azure::Fail;
 use super::opus;
 use crate::Repaint;
 use hanstat::models::{
@@ -1417,6 +1416,51 @@ pub const NOT_DOWNLOADED: &str =
     "Download the local voice first (Read aloud → On this computer → Download).";
 pub const DESIGN_NOT_DOWNLOADED: &str = "Download the models in Design a voice first.";
 
+/// Why a chunk wasn't read.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Fail {
+    /// Both takes ran on past the end of this many characters. The seeds
+    /// follow the text, so the same chunk fails again every time; its
+    /// sentences one by one are other texts and usually work.
+    RanOn(usize),
+    /// Anything else: other chunks would fail as well.
+    Other(String),
+}
+
+impl std::fmt::Display for Fail {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Fail::RanOn(chars) => write!(
+                f,
+                "The local voice couldn't finish reading a passage of {chars} characters"
+            ),
+            Fail::Other(e) => f.write_str(e),
+        }
+    }
+}
+
+/// How many are listening to the local voice now ([`listen`]).
+static LISTENING: AtomicUsize = AtomicUsize::new(0);
+
+/// Held while the local voice reads aloud: a batch then leaves it one of
+/// the requests at once, so playback doesn't wait behind long chunks.
+pub struct Listening(());
+
+pub fn listen() -> Listening {
+    LISTENING.fetch_add(1, Ordering::Relaxed);
+    Listening(())
+}
+
+pub fn listening() -> bool {
+    LISTENING.load(Ordering::Relaxed) > 0
+}
+
+impl Drop for Listening {
+    fn drop(&mut self) {
+        LISTENING.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 /// Text read before a chunk and thrown away ([`lead_in`]): the end of the
 /// sentence before it, and whether that is in the chunk's first paragraph.
 #[derive(Clone, Debug, PartialEq)]
@@ -1426,12 +1470,13 @@ pub struct Lead {
 }
 
 /// What is sent for a chunk: the lead-in (if any) then the chunk's
-/// sentences, paragraphs on lines of their own, sentences run together;
-/// and the sentences and paragraphs as read (the lead-in first).
+/// sentences, paragraphs on lines of their own, sentences with `space`
+/// between them (nothing in Chinese and Japanese); and the sentences and paragraphs as read (the lead-in first).
 fn assemble(
     texts: &[String],
     paras: &[usize],
     lead: Option<&Lead>,
+    space: &str,
 ) -> (String, Vec<String>, Vec<usize>) {
     let mut all = Vec::with_capacity(texts.len() + 1);
     let mut all_paras = Vec::with_capacity(texts.len() + 1);
@@ -1447,8 +1492,12 @@ fn assemble(
     all_paras.extend_from_slice(paras);
     let mut text = String::new();
     for (i, t) in all.iter().enumerate() {
-        if i > 0 && all_paras[i] != all_paras[i - 1] {
-            text.push('\n');
+        if i > 0 {
+            text.push_str(if all_paras[i] != all_paras[i - 1] {
+                "\n"
+            } else {
+                space
+            });
         }
         text.push_str(t);
     }
@@ -1484,12 +1533,16 @@ pub fn make_chunk(
         .as_deref()
         .map(|id| VoiceStore::default().reference(id))
         .transpose()
-        .map_err(Fail::Refused)?;
+        .map_err(Fail::Other)?;
     let voice = reference.as_deref().map_or(Voice::Custom, Voice::Base);
-    let (text, all, all_paras) = assemble(texts, paras, lead);
+    let space = match s.qwen_language() {
+        "chinese" | "japanese" => "",
+        _ => " ",
+    };
+    let (text, all, all_paras) = assemble(texts, paras, lead, space);
     let chars: usize = all.iter().map(|t| t.chars().count()).sum();
     // The seed follows the chunk's own text, lead-in or not.
-    let (own, _, _) = assemble(texts, paras, None);
+    let (own, _, _) = assemble(texts, paras, None, space);
     let base = hanstat::dict::xxh64::xxh64(own.as_bytes(), s.seed as u64);
     // If the server won't start, there is no use trying the next chunk.
     let mut ran_out = 0;
@@ -1506,7 +1559,7 @@ pub fn make_chunk(
             }
             Ok(take)
         })
-        .map_err(Fail::Refused)?;
+        .map_err(Fail::Other)?;
         match r {
             // The server starts again with fewer requests at once.
             Err(e) if e.starts_with(RAN_OUT) && ran_out < 3 => ran_out += 1,
@@ -1516,11 +1569,7 @@ pub fn make_chunk(
     if stopped {
         // Twice past its budget: cut into clips, the text it never reached
         // would put every highlight in the wrong place.
-        return Err(Fail::Other(format!(
-            "The local voice ran past {} characters of text twice without finishing; \
-             a shorter chunk length (Advanced) may help",
-            chars
-        )));
+        return Err(Fail::RanOn(chars));
     }
     let points = cut_points(&pcm, &all, &all_paras);
     let mut cut: Vec<usize> = points.iter().map(|c| c.0).collect();
@@ -2010,7 +2059,7 @@ mod tests {
             text: "前面。".into(),
             same_para: false,
         };
-        let (text, all, paras) = assemble(&texts, &[5, 6], Some(&lead));
+        let (text, all, paras) = assemble(&texts, &[5, 6], Some(&lead), "");
         assert_eq!(text, "前面。\n字字字。\n字字。");
         assert_eq!(all.len(), 3);
         assert_eq!(paras, [4, 5, 6]);
@@ -2019,10 +2068,16 @@ mod tests {
             ..lead
         };
         assert_eq!(
-            assemble(&texts, &[5, 6], Some(&same)).0,
+            assemble(&texts, &[5, 6], Some(&same), "").0,
             "前面。字字字。\n字字。"
         );
-        assert_eq!(assemble(&texts, &[5, 6], None).0, "字字字。\n字字。");
+        assert_eq!(assemble(&texts, &[5, 6], None, "").0, "字字字。\n字字。");
+        // Languages with spaces keep the one between sentences.
+        let latin = ["One.".to_owned(), "Two.".into(), "Three.".into()];
+        assert_eq!(
+            assemble(&latin, &[0, 0, 1], None, " ").0,
+            "One. Two.\nThree."
+        );
     }
 
     #[test]

@@ -988,7 +988,14 @@ pub(super) fn render_tts_popover(
                                     } else {
                                         rth.text()
                                     })
-                                    .truncate()
+                                    // An error is shown whole: its end says what to do.
+                                    .map(|d| {
+                                        if err.is_some() {
+                                            d.line_clamp(8)
+                                        } else {
+                                            d.truncate()
+                                        }
+                                    })
                                     .child(if let Some(e) = err {
                                         e
                                     } else if finished {
