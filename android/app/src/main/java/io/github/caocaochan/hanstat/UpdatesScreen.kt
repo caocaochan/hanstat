@@ -52,7 +52,7 @@ private sealed interface UpdateState {
     data object NoApk : UpdateState
     data class Available(val release: AndroidRelease) : UpdateState
     data class Ready(val file: File) : UpdateState
-    data object Installing : UpdateState
+    data class Installing(val file: File) : UpdateState
     data class Failed(val message: String) : UpdateState
 }
 
@@ -121,14 +121,10 @@ internal fun UpdatesScreen(initial: AndroidRelease? = null, beforeInstall: () ->
     val install: (File) -> Unit = { file ->
         scope.launch {
             try {
-                if (AppUpdate.mayInstall(context)) {
-                    status = UpdateState.Installing
-                    ReadAloudEngine.stop()
-                    beforeInstall()
-                    AppUpdate.install(context, file)
-                } else {
-                    status = UpdateState.Ready(file)
-                }
+                status = UpdateState.Installing(file)
+                ReadAloudEngine.stop()
+                beforeInstall()
+                AppUpdate.install(context, file)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -159,7 +155,7 @@ internal fun UpdatesScreen(initial: AndroidRelease? = null, beforeInstall: () ->
             null -> return@LaunchedEffect
             is AppUpdate.InstallAnswer.Failed -> status = UpdateState.Failed(given.message)
             // Said no to Android's question: the file is still there.
-            AppUpdate.InstallAnswer.Cancelled -> if (status == UpdateState.Installing) status = UpdateState.Idle
+            AppUpdate.InstallAnswer.Cancelled -> (status as? UpdateState.Installing)?.let { status = UpdateState.Ready(it.file) }
         }
         AppUpdate.answer.value = null
     }
@@ -239,7 +235,7 @@ internal fun UpdatesScreen(initial: AndroidRelease? = null, beforeInstall: () ->
                 Text("Android may ask you to allow installs from 夜读 first. 夜读 closes while the update is installed.", color = p.muted)
                 Button(onClick = { install(current.file) }) { Text("Install update") }
             }
-            UpdateState.Installing -> UpdateProgress("Android is installing the update. 夜读 closes for it.")
+            is UpdateState.Installing -> UpdateProgress("Android is installing the update. 夜读 closes for it.")
         }
         var autoUpdate by rememberSaveable { mutableStateOf(isAutoUpdateCheckEnabled(context)) }
         AnalysisCheckRow(

@@ -8,10 +8,8 @@ import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
-import android.net.Uri
 import android.os.Build
 import android.os.UserManager
-import android.provider.Settings
 import android.util.Log
 import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationCompat
@@ -279,7 +277,7 @@ internal object AppUpdate {
 
     /**
      * Whether no app but a store may install apps on this device. Android's Advanced Protection does that, and so
-     * can an employer. Its page for [mayInstall] has nothing to switch on then.
+     * can an employer.
      */
     fun installsBlocked(context: Context): Boolean {
         val manager = context.getSystemService(UserManager::class.java) ?: return false
@@ -287,16 +285,10 @@ internal object AppUpdate {
             manager.hasUserRestriction(UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY)
     }
 
-    /** Whether the user lets 夜读 install apps. If not, opens Android's page for it. */
-    fun mayInstall(context: Context): Boolean {
-        if (context.packageManager.canRequestPackageInstalls()) return true
-        context.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.fromParts("package", context.packageName, null)))
-        return false
-    }
-
     /**
      * Hand [file] to Android. From Android 12 on it installs an app's update of itself without a question where
-     * it can; else [InstallReceiver] shows the question. Android ends 夜读 for it, so everything must be saved.
+     * it can; else [InstallReceiver] shows the question, which also covers whether 夜读 may install apps at all.
+     * Android ends 夜读 for it, so everything must be saved.
      */
     suspend fun install(context: Context, file: File) = withContext(Dispatchers.IO) {
         answer.value = null
@@ -462,13 +454,16 @@ class InstallReceiver : BroadcastReceiver() {
     }
 }
 
-/** After an update that 夜读 installed itself: Android has closed it, so a notification opens it again. */
+/**
+ * After an update that 夜读 installed itself: Android has closed it, so a notification opens it again. It makes no
+ * sound, because newer Android versions open 夜读 themselves if it was in front, which takes the notification away.
+ */
 class UpdatedReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED || !forget(context) || !ReviewReminder.may(context)) return
         val notifications = NotificationManagerCompat.from(context)
         notifications.createNotificationChannel(
-            NotificationChannelCompat.Builder(CHANNEL, NotificationManagerCompat.IMPORTANCE_DEFAULT)
+            NotificationChannelCompat.Builder(CHANNEL, NotificationManagerCompat.IMPORTANCE_LOW)
                 .setName("Updates").setDescription("When 夜读 has updated itself").build(),
         )
         val open = PendingIntent.getActivity(
