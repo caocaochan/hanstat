@@ -217,16 +217,45 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  verify-release:
+    name: Verify release code
+    needs: [version, release-standard, release-ereader]
+    if: needs.version.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: unsigned-release-*
+          merge-multiple: true
+          path: apks
+      - name: Allow hardware acceleration for the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      # The APKs of one edition differ only in their native libraries, so one ABI each is enough.
+      - name: Run Android's verifier over the release code
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 35
+          arch: x86_64
+          target: default
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: pwsh android/verify-release.ps1 apks/app-standard-arm64-v8a-release-unsigned.apk apks/app-ereader-arm64-v8a-release-unsigned.apk
+
   android:
     name: Android
-    needs: [version, preview-standard, preview-ereader, release-standard, release-ereader]
+    needs: [version, preview-standard, preview-ereader, release-standard, release-ereader, verify-release]
     if: >-
       !cancelled() &&
       needs.version.result == 'success' &&
       needs.preview-standard.result == 'success' &&
       needs.preview-ereader.result == 'success' &&
       (needs.release-standard.result == 'success' || needs.release-standard.result == 'skipped') &&
-      (needs.release-ereader.result == 'success' || needs.release-ereader.result == 'skipped')
+      (needs.release-ereader.result == 'success' || needs.release-ereader.result == 'skipped') &&
+      (needs.verify-release.result == 'success' || needs.verify-release.result == 'skipped')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v8
