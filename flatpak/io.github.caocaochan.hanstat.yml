@@ -83,6 +83,9 @@ modules:
     build-commands:
       - cargo build --release --locked --bins
       - install -Dm755 -t /app/bin target/release/hanstat target/release/hanstat-cli
+      # The bundled literary font: a file here, inside the exe on Windows and
+      # macOS (literary_font in src/desktop/icons.rs).
+      - install -Dm644 -t /app/share/hanstat/bundled assets/fonts/LXGWWenKai-Medium.ttf
       - install -Dm644 -t /app/share/applications flatpak/io.github.caocaochan.hanstat.desktop
       - install -Dm644 -t /app/share/metainfo flatpak/io.github.caocaochan.hanstat.metainfo.xml
       # The default icon at every size (Appearance > App icon puts another

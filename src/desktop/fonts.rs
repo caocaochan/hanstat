@@ -1311,7 +1311,7 @@ mod tests {
     #[test]
     fn scanner_keeps_cjk_korean_and_latin_book_fonts() {
         let dir = tempfile::tempdir().unwrap();
-        let wenkai = include_bytes!("../../assets/fonts/LXGWWenKai-Medium.ttf");
+        let wenkai = crate::icons::literary_font().unwrap();
         let inter = include_bytes!("../../assets/fonts/Inter-Regular.ttf");
         std::fs::write(dir.path().join("wenkai.ttf"), wenkai).unwrap();
         std::fs::write(dir.path().join("inter.ttf"), inter).unwrap();

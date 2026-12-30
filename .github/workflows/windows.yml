@@ -76,7 +76,7 @@ jobs:
         run: cargo test --profile check-release --locked --lib --bins --tests
 
       - name: Test shared reading core and comics
-        run: cargo test --profile check-release --locked --lib --tests -p hanstat-reading-core -p hanstat-sync -p hanstat-stats -p hanstat-progress -p hanstat-media -p hanstat-comics -p hanstat-ocr -p hanstat-review
+        run: cargo test --profile check-release --locked --lib --tests -p hanstat-reading-core -p hanstat-sync -p hanstat-stats -p hanstat-progress -p hanstat-media -p hanstat-comics -p hanstat-ocr -p hanstat-review -p hanstat-update --features hanstat-update/make
 
       - name: Korean morphology with Kiwi
         run: cargo test --profile check-release --locked --lib matching_spans_lemmas_sentences_and_curriculum -- --ignored

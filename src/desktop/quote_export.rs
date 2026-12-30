@@ -10,10 +10,12 @@ use image::{Frame, Rgba, RgbaImage};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
-fn wenkai() -> &'static FontRef<'static> {
+pub(crate) fn wenkai() -> &'static FontRef<'static> {
     static F: OnceLock<FontRef<'static>> = OnceLock::new();
     F.get_or_init(|| {
-        FontRef::try_from_slice(crate::icons::LXGW_WENKAI).expect("bundled WenKai font")
+        crate::icons::literary_font()
+            .and_then(|font| FontRef::try_from_slice(font).ok())
+            .unwrap_or_else(|| inter_reg().clone())
     })
 }
 

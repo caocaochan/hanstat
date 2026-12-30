@@ -1,0 +1,160 @@
+name: Update packs
+run-name: Update packs ${{ inputs.tag }}
+
+# Makes the files the app updates itself from (crates/update): for each
+# platform a pack with patches from the last releases and the compressed full
+# files, and one manifest for all of them. release.yml calls it before
+# publishing.
+#
+# By hand it does the same for a release that is out already and publishes
+# nothing: a trial, whose files are the run's artifacts.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+      sha:
+        type: string
+        required: true
+      windows:
+        description: The runs that built this release
+        type: string
+        required: true
+      macos:
+        type: string
+        required: true
+      android:
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: A published release, e.g. 2026.12.30.01
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  GH_REPO: ${{ github.repository }}
+  TAG: ${{ inputs.tag }}
+  SHA: ${{ inputs.sha || github.sha }}
+  # How many releases back a patch goes.
+  RELEASES: 10
+
+jobs:
+  pack:
+    name: ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    # A release is published without the pack rather than not at all: the app
+    # then downloads the zip or the APK.
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: windows-x64, platform: windows, artifact: hanstat-x86_64-pc-windows-msvc, file: hanstat-x86_64-pc-windows-msvc.zip }
+          - { target: macos-arm64, platform: macos, artifact: hanstat-aarch64-apple-darwin, file: hanstat-aarch64-apple-darwin.zip }
+          - { target: android-arm64, platform: android, artifact: hanstat-android, file: hanstat-android.apk }
+          - { target: android-armv7, platform: android, artifact: hanstat-android, file: hanstat-android-armeabi-v7a.apk }
+          - { target: android-x64, platform: android, artifact: hanstat-android, file: hanstat-android-x86_64.apk }
+          - { target: ereader-arm64, platform: android, artifact: hanstat-android, file: yedu-ereader.apk }
+          - { target: ereader-armv7, platform: android, artifact: hanstat-android, file: yedu-ereader-armeabi-v7a.apk }
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SHA }}
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build yedu-packs
+        run: cargo build --profile check-release --locked -p hanstat-update --features make --bin yedu-packs
+
+      - name: The new files, as built
+        if: inputs.windows != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ matrix.artifact }}
+          path: new
+          run-id: ${{ inputs[matrix.platform] }}
+          github-token: ${{ github.token }}
+
+      - name: Make the pack
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ matrix.target }}
+          FILE: ${{ matrix.file }}
+          LC_ALL: C
+          TRIAL: ${{ github.event_name == 'workflow_dispatch' && inputs.windows == '' }}
+        run: |
+          set -euo pipefail
+          if [ ! -f "new/$FILE" ]; then
+            gh release download "$TAG" --pattern "$FILE" --dir new
+          fi
+          old=()
+          # Tags sort as text; newest first.
+          for tag in $(gh release list --exclude-drafts --exclude-pre-releases --limit 100 --json tagName --jq '.[].tagName' | sort -r); do
+            if [ "${#old[@]}" -ge "$RELEASES" ]; then break; fi
+            if [[ ! "$tag" < "$TAG" ]]; then continue; fi
+            # Older versions of the app can't use patches. A trial makes them anyway.
+            if [ "$TRIAL" != true ] && ! gh api "repos/$GH_REPO/contents/crates/update/Cargo.toml?ref=$tag" --silent 2>/dev/null; then
+              echo "$tag has no updater for patches: no patches from there and before."
+              break
+            fi
+            if gh release download "$tag" --pattern "$FILE" --dir "old/$tag"; then
+              old+=("$tag=old/$tag/$FILE")
+            else
+              echo "::notice::$tag has no $FILE: no patch from there."
+            fi
+          done
+          target/check-release/yedu-packs pack "$TARGET" "$TAG" "new/$FILE" packs "${old[@]}"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pack-${{ matrix.target }}
+          path: packs
+          if-no-files-found: error
+          # Compressed already.
+          compression-level: 0
+          retention-days: 3
+
+  manifest:
+    name: Manifest
+    needs: pack
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SHA }}
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: pack-*
+          path: packs
+          merge-multiple: true
+
+      - name: Put the manifest together
+        run: |
+          set -euo pipefail
+          count=$(find packs -name '*.pack' | wc -l)
+          if [ "$count" -lt 7 ]; then
+            echo "::warning::Only $count of 7 update packs were made. The others update with a full download."
+          fi
+          cargo run --profile check-release --locked -p hanstat-update --features make --bin yedu-packs -- manifest "$TAG" packs
+          ls -l packs
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: yedu-updates
+          path: packs
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3

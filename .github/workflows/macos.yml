@@ -53,7 +53,7 @@ jobs:
         run: cargo test --profile check-release --locked --lib --bins --tests
 
       - name: Test review crate
-        run: cargo test --profile check-release --locked -p hanstat-review --lib --tests
+        run: cargo test --profile check-release --locked -p hanstat-review -p hanstat-update --lib --tests
 
       - name: Korean morphology with Kiwi
         run: cargo test --profile check-release --locked --lib matching_spans_lemmas_sentences_and_curriculum -- --ignored
@@ -74,6 +74,27 @@ jobs:
         run: |
           sh macos/bundle.sh dist
           unzip -l dist/hanstat-aarch64-apple-darwin.zip
+
+      # Nobody runs the app on a Mac before a release: the last release is
+      # updated to this build here, by patch and by the full files, and the
+      # result's signature checked.
+      - name: Update the last release to this build
+        if: needs.version.outputs.release == 'true' || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HANSTAT_TEST_TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          zip=hanstat-aarch64-apple-darwin.zip
+          last=$(gh release view --json tagName --jq .tagName)
+          gh release download "$last" --pattern "$zip" --dir last
+          ditto -x -k "last/$zip" last
+          packs() { cargo run --profile check-release --locked -p hanstat-update --features make --bin yedu-packs -- "$@"; }
+          packs pack macos-arm64 "$HANSTAT_TEST_TAG" "dist/$zip" packs "$last=last/$zip"
+          packs manifest "$HANSTAT_TEST_TAG" packs
+          HANSTAT_TEST_INSTALLED="$PWD/$(ls -d last/*.app)" HANSTAT_TEST_INSTALLED_TAG="$last" \
+            HANSTAT_TEST_PACKS="$PWD/packs" \
+            cargo test --profile check-release --locked --lib a_released_copy -- --ignored --nocapture
 
       - uses: actions/upload-artifact@v7
         if: needs.version.outputs.release == 'true' || github.event_name == 'workflow_dispatch'

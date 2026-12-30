@@ -1,25 +1,37 @@
 //! Self-update from GitHub releases.
 //!
-//! The latest release is looked up through the GitHub API. Its zip is
-//! downloaded into memory and checked against the release's `.sha256` file.
-//! On Windows each file in it then replaces the one next to the running exe.
+//! The latest release is looked up through the GitHub API. The new files come
+//! by the first of these ways that works:
+//!
+//! 1. a patch from this version ([`pack`]), usually a tenth of the zip;
+//! 2. all files compressed with zstd, from the same pack;
+//! 3. the release's zip, checked against its `.sha256` file.
+//!
+//! Each way leaves checked files in the cache folder, which are then copied
+//! over the installed ones.
+//!
+//! On Windows each of them replaces the one next to the running exe.
 //! Windows lets a running exe be renamed but not overwritten, so the old file
 //! is renamed to `<name>.<pid>.hanstat-old` first and deleted at the next start.
 //! Every rename is rolled back if any step fails, so a failed update leaves the
 //! old version in place.
 //!
 //! On macOS (from linlin56's PR #1) the zip holds `hanstat.app`, which
-//! replaces the whole bundle the running exe is in: it is unpacked next to it
-//! as `hanstat.app.hanstat-new`, the running bundle is renamed to
+//! replaces the whole bundle the running exe is in: the new one is put next to
+//! it as `hanstat.app.hanstat-new`, the running bundle is renamed to
 //! `hanstat.app.<pid>.hanstat-old` (macOS keeps running a moved executable)
 //! and the new one takes its name. Writing new files rather than overwriting
 //! the running ones also keeps the kernel's cached code signature valid.
 
+mod network;
+mod pack;
+
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::io::{Cursor, Read};
+use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use hanstat_reading_core::update as core_update;
 pub use hanstat_reading_core::update::{
@@ -56,7 +68,24 @@ pub struct Release {
     pub zip_name: String,
     pub zip_url: String,
     pub sha256_url: String,
+    /// Bytes this copy has to download: a patch, the compressed files or the zip.
     pub size: u64,
+    pack: Option<pack::Pack>,
+}
+
+impl Release {
+    /// Whether only what changed is downloaded.
+    pub fn has_patch(&self) -> bool {
+        self.pack.as_ref().is_some_and(pack::Pack::has_patch)
+    }
+
+    /// After a patch that didn't work: offer the full download and its size.
+    pub fn drop_patch(&mut self) {
+        if let Some(pack) = &mut self.pack {
+            pack.drop_patch();
+            self.size = pack.size();
+        }
+    }
 }
 
 /// Candidate release zip asset names for this platform, in preference order.
@@ -99,6 +128,7 @@ fn parse_release(json: &str) -> Result<Release, String> {
                     zip_url: parsed.download_url,
                     sha256_url: parsed.sha256_url.unwrap_or_default(),
                     size: parsed.size,
+                    pack: None,
                 });
             }
             Err(err) => {
@@ -111,12 +141,41 @@ fn parse_release(json: &str) -> Result<Release, String> {
     Err(first_err.unwrap_or_else(|| "Release has no matching archive".into()))
 }
 
-fn get(url: &str) -> Result<ureq::http::Response<ureq::Body>, String> {
-    ureq::get(url)
+/// Where to ask for `url`. Debug builds take another server from
+/// `HANSTAT_UPDATE_SERVER` (`http://127.0.0.1:8000`), to try updates out.
+fn address(url: &str) -> String {
+    if cfg!(debug_assertions)
+        && let Some(server) = test_server()
+    {
+        for host in ["https://api.github.com", "https://github.com"] {
+            if let Some(path) = url.strip_prefix(host) {
+                return format!("{server}{path}");
+            }
+        }
+    }
+    url.to_owned()
+}
+
+fn test_server() -> Option<String> {
+    std::env::var("HANSTAT_UPDATE_SERVER")
+        .ok()
+        .filter(|_| cfg!(debug_assertions))
+}
+
+fn request(url: &str) -> ureq::RequestBuilder<ureq::typestate::WithoutBody> {
+    ureq::get(address(url))
+        .config()
+        .timeout_connect(Some(Duration::from_secs(30)))
+        .timeout_recv_response(Some(Duration::from_secs(60)))
+        // A connection that has died must not hold an update up for ever.
+        .timeout_recv_body(Some(Duration::from_secs(30 * 60)))
+        .build()
         .header("User-Agent", USER_AGENT)
         .header("Accept", "application/vnd.github+json")
-        .call()
-        .map_err(|e| format!("{url}: {e}"))
+}
+
+fn get(url: &str) -> Result<ureq::http::Response<ureq::Body>, String> {
+    request(url).call().map_err(|e| format!("{url}: {e}"))
 }
 
 /// The latest release, if it is newer than this build.
@@ -127,8 +186,24 @@ pub fn check() -> Result<Option<Release>, String> {
     .body_mut()
     .read_to_string()
     .map_err(|e| e.to_string())?;
-    let rel = parse_release(&json)?;
-    Ok((rel.version > current_version()).then_some(rel))
+    let mut rel = parse_release(&json)?;
+    if rel.version <= current_version() {
+        pack::tidy(None);
+        return Ok(None);
+    }
+    pack::tidy(Some(&rel.tag));
+    if disabled_reason().is_none() {
+        match pack::find(&json, &rel.tag) {
+            Ok(Some(pack)) => {
+                rel.size = pack.size();
+                rel.pack = Some(pack);
+            }
+            Ok(None) => {}
+            // The zip still works.
+            Err(e) => eprintln!("夜读: update packs: {e}"),
+        }
+    }
+    Ok(Some(rel))
 }
 
 /// The hash from a `sha256sum`-style line: `<hex>  <file name>`.
@@ -140,9 +215,65 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Download the release zip and verify it against the release's `.sha256`.
-/// `progress(done_bytes, total_bytes)`.
-pub fn download(rel: &Release, progress: &dyn Fn(u64, u64)) -> Result<Vec<u8>, String> {
+/// Get an update ready without being asked, so that installing it takes a
+/// moment: downloads the patch and rebuilds the new files, but touches nothing
+/// installed. `false` if this release has no patch for this copy, or the
+/// connection may cost money or broke off. An error means that the patch
+/// doesn't work, which is no reason to download more unasked.
+pub fn prepare_by_itself(rel: &Release, progress: &dyn Fn(u64, u64)) -> Result<bool, String> {
+    let Some(pack) = rel.pack.as_ref().filter(|p| p.has_patch()) else {
+        return Ok(false);
+    };
+    if !network::is_unmetered() {
+        return Ok(false);
+    }
+    match pack::prepare(&rel.tag, pack, pack::Kind::Patch, progress) {
+        Ok(_) => Ok(true),
+        Err(e) if pack::is_unfinished(&rel.tag, pack) => {
+            eprintln!("夜读: update {}: {e}", rel.tag);
+            Ok(false)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Download what [`prepare_by_itself`] hasn't, and install the release.
+/// `progress(done_bytes, total_bytes)` is about the download, `installing` is
+/// called after it.
+pub fn update(
+    rel: &Release,
+    progress: &dyn Fn(u64, u64),
+    installing: &dyn Fn(),
+) -> Result<(), String> {
+    let mut ready = None;
+    if let Some(pack) = &rel.pack {
+        for kind in [pack::Kind::Patch, pack::Kind::Full] {
+            if kind == pack::Kind::Patch && !pack.has_patch() {
+                continue;
+            }
+            match pack::prepare(&rel.tag, pack, kind, progress) {
+                Ok(r) => {
+                    ready = Some(r);
+                    break;
+                }
+                // Logged only: the next way may well work.
+                Err(e) => eprintln!("夜读: update by {kind:?}: {e}"),
+            }
+        }
+    }
+    let ready = match ready {
+        Some(r) => r,
+        None => prepare_zip(rel, progress)?,
+    };
+    installing();
+    install_here(&ready)?;
+    pack::tidy(None);
+    Ok(())
+}
+
+/// Download the release zip, verify it against the release's `.sha256` and
+/// unpack it.
+fn prepare_zip(rel: &Release, progress: &dyn Fn(u64, u64)) -> Result<pack::Ready, String> {
     let zip_name = rel.zip_name.as_str();
     let sha_text = get(&rel.sha256_url)?
         .body_mut()
@@ -150,26 +281,37 @@ pub fn download(rel: &Release, progress: &dyn Fn(u64, u64)) -> Result<Vec<u8>, S
         .map_err(|e| e.to_string())?;
     let want = parse_sha256_file(&sha_text, zip_name)?;
 
-    let mut resp = get(&rel.zip_url)?;
-    let mut reader = resp.body_mut().as_reader();
-    let mut data = Vec::with_capacity(rel.size as usize);
+    let resp = get(&rel.zip_url)?;
+    let size = resp
+        .headers()
+        .get("Content-Length")
+        .and_then(|v| v.to_str().ok()?.parse().ok())
+        .unwrap_or(0);
+    let mut reader = resp.into_body().into_reader();
+    // Deleted by itself.
+    let mut file = tempfile::tempfile().map_err(|e| format!("Cannot save the update: {e}"))?;
+    let mut hash = Sha256::new();
+    let mut done = 0u64;
     let mut buf = vec![0u8; 1 << 16];
     loop {
         let n = reader.read(&mut buf).map_err(|e| e.to_string())?;
         if n == 0 {
             break;
         }
-        data.extend_from_slice(&buf[..n]);
-        progress(data.len() as u64, rel.size.max(data.len() as u64));
+        file.write_all(&buf[..n])
+            .map_err(|e| format!("Cannot save the update: {e}"))?;
+        hash.update(&buf[..n]);
+        done += n as u64;
+        progress(done, done.max(size));
     }
-    let got = hex(&Sha256::digest(&data));
+    let got = hex(&hash.finalize());
     if got != want {
         return Err(format!(
-            "Checksum mismatch for {zip_name} (expected {want}, got {got}, {} bytes)",
-            data.len()
+            "Checksum mismatch for {zip_name} (expected {want}, got {got}, {done} bytes)"
         ));
     }
-    Ok(data)
+    file.rewind().map_err(|e| e.to_string())?;
+    pack::unpack(&rel.tag, file)
 }
 
 /// Path of the running exe, captured once: after an update renames it, the
@@ -204,7 +346,7 @@ pub fn disabled_reason() -> Option<String> {
                 .into(),
         );
     }
-    if cfg!(debug_assertions) {
+    if cfg!(debug_assertions) && test_server().is_none() {
         return Some("Debug build: updates are off.".into());
     }
     if std::env::var_os("HANSTAT_NO_UPDATE").is_some() {
@@ -249,23 +391,64 @@ fn is_translocated(exe: &Path) -> bool {
 /// an update installed meanwhile stages.
 static INSTALL_DIR_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Install a downloaded release zip over the running copy: the files next to
-/// the exe on Windows, the `.app` bundle on macOS.
-pub fn install_here(zip: &[u8]) -> Result<(), String> {
+/// The running copy: the folder of the exe on Windows, the `.app` bundle on
+/// macOS.
+struct Installed {
+    dir: &'static Path,
+    /// The exe's file name, in case it was renamed.
+    exe: String,
+}
+
+impl Installed {
+    fn here() -> Result<Self, String> {
+        let exe = exe_path()?;
+        let dir = if cfg!(target_os = "macos") {
+            bundle_of(exe)
+                .ok_or_else(|| format!("{} is not inside an .app bundle", exe.display()))?
+        } else {
+            exe.parent()
+                .ok_or_else(|| format!("Unexpected exe path {}", exe.display()))?
+        };
+        let name = exe.file_name().unwrap_or_default().to_string_lossy();
+        Ok(Self {
+            dir,
+            exe: name.into_owned(),
+        })
+    }
+
+    /// Where the release's file `path` is installed.
+    fn path(&self, path: &str) -> PathBuf {
+        if !cfg!(target_os = "macos") && is_windows_gui_exe(path) {
+            self.dir.join(&self.exe)
+        } else {
+            self.dir.join(path)
+        }
+    }
+}
+
+/// A file of the new release, ready to install.
+struct NewFile {
+    /// Inside the install folder or bundle, with `/`.
+    path: String,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    executable: bool,
+}
+
+/// Install the new files over the running copy.
+fn install_here(ready: &pack::Ready) -> Result<(), String> {
     let _lock = INSTALL_DIR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let exe = exe_path()?;
+    let here = Installed::here()?;
     #[cfg(target_os = "macos")]
     {
-        let bundle = bundle_of(exe)
-            .ok_or_else(|| format!("{} is not inside an .app bundle", exe.display()))?;
-        install_app(zip, bundle)
+        let old = unused_old_path(here.dir, std::process::id());
+        install_bundle(&ready.dir, &ready.files, here.dir, &old)
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let (Some(dir), Some(name)) = (exe.parent(), exe.file_name()) else {
-            return Err(format!("Unexpected exe path {}", exe.display()));
-        };
-        install(zip, dir, &name.to_string_lossy())
+        let pid = std::process::id();
+        install_files(&ready.dir, &ready.files, here.dir, &here.exe, |dest| {
+            unused_old_path(dest, pid)
+        })
     }
 }
 
@@ -361,19 +544,29 @@ fn safe_file_name(name: &str) -> bool {
         && !name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|', '\0'])
 }
 
-#[cfg(any(not(target_os = "macos"), test))]
 fn is_windows_gui_exe(name: &str) -> bool {
     name.eq_ignore_ascii_case("yedu.exe") || name.eq_ignore_ascii_case("hanstat.exe")
 }
 
-/// The release's files: `(file name, contents)`. The zip holds one top-level
+/// Write a file of the zip to `path` in `to`.
+fn unpack_file(from: &mut impl Read, to: &Path, path: &str) -> Result<(), String> {
+    let to = to.join(path);
+    let err = |e: std::io::Error| format!("Cannot unpack {}: {e}", to.display());
+    if let Some(dir) = to.parent() {
+        std::fs::create_dir_all(dir).map_err(err)?;
+    }
+    let mut out = std::fs::File::create(&to).map_err(err)?;
+    std::io::copy(from, &mut out).map_err(err)?;
+    out.flush().map_err(err)
+}
+
+/// Unpack the release's files to the folder `to`. The zip holds one top-level
 /// folder (`yedu/` or legacy `hanstat/`; `hanstat-<tag>-<target>/` up to 0.3.1)
 /// with the files directly inside it. The folder's name doesn't matter here.
 #[cfg(any(not(target_os = "macos"), test))]
-fn release_files(zip: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
-    let mut ar =
-        zip::ZipArchive::new(Cursor::new(zip)).map_err(|e| format!("Bad release zip: {e}"))?;
-    let mut out = Vec::new();
+fn unpack_files(zip: impl Read + Seek, to: &Path) -> Result<Vec<NewFile>, String> {
+    let mut ar = zip::ZipArchive::new(zip).map_err(|e| format!("Bad release zip: {e}"))?;
+    let mut out: Vec<NewFile> = Vec::new();
     for i in 0..ar.len() {
         let mut f = ar
             .by_index(i)
@@ -394,15 +587,29 @@ fn release_files(zip: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
         if !safe_file_name(base) {
             return Err(format!("Release zip has an unsafe file name: {name:?}"));
         }
-        let mut data = Vec::with_capacity(f.size() as usize);
-        f.read_to_end(&mut data)
-            .map_err(|e| format!("Bad release zip ({name}): {e}"))?;
-        out.push((base.to_owned(), data));
+        unpack_file(&mut f, to, base)?;
+        out.push(NewFile {
+            path: base.to_owned(),
+            executable: false,
+        });
     }
-    if !out.iter().any(|(n, _)| is_windows_gui_exe(n)) {
+    if !out.iter().any(|f| is_windows_gui_exe(&f.path)) {
         return Err("Release zip has no yedu.exe".into());
     }
     Ok(out)
+}
+
+/// Copy a new file to where it is swapped in from. A copy rather than a move:
+/// on Windows it gets the permissions of the folder it goes to.
+fn stage_file(from: &Path, to: &Path) -> Result<(), String> {
+    let err = |e: std::io::Error| format!("Cannot write {}: {e}", to.display());
+    std::fs::copy(from, to).map_err(err)?;
+    // On the disk before the old file goes.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(to)
+        .and_then(|f| f.sync_all())
+        .map_err(err)
 }
 
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
@@ -435,37 +642,34 @@ fn unused_old_path(path: &Path, pid: u32) -> PathBuf {
     unreachable!()
 }
 
-/// Install the release zip's files into `dir`. The zip's `hanstat.exe` is
-/// written as `gui_name` (the running exe's file name, in case it was renamed).
+/// Install the new `files` from the folder `from` into `dir`. The release's
+/// `yedu.exe` is written as `gui_name` (the running exe's file name, in case it
+/// was renamed). `old_for` says where an installed file goes.
 #[cfg(any(not(target_os = "macos"), test))]
-fn install(zip: &[u8], dir: &Path, gui_name: &str) -> Result<(), String> {
-    let pid = std::process::id();
-    install_with_old(zip, dir, gui_name, |dest| unused_old_path(dest, pid))
-}
-
-#[cfg(any(not(target_os = "macos"), test))]
-fn install_with_old(
-    zip: &[u8],
+fn install_files(
+    from: &Path,
+    files: &[NewFile],
     dir: &Path,
     gui_name: &str,
     mut old_for: impl FnMut(&Path) -> PathBuf,
 ) -> Result<(), String> {
-    let mut files = release_files(zip)?;
-    for (name, _) in &mut files {
-        if is_windows_gui_exe(name) {
-            *name = gui_name.to_owned();
-        }
-    }
+    let dest_of = |path: &str| {
+        dir.join(if is_windows_gui_exe(path) {
+            gui_name
+        } else {
+            path
+        })
+    };
     let err = |what: &str, p: &Path, e: std::io::Error| format!("{what} {}: {e}", p.display());
 
     // Stage every file first so a full disk or a permissions problem stops the
     // update before anything is replaced.
     let mut staged = Vec::new();
     let stage = |staged: &mut Vec<PathBuf>| -> Result<(), String> {
-        for (name, data) in &files {
-            let new = with_suffix(&dir.join(name), NEW_SUFFIX);
-            std::fs::write(&new, data).map_err(|e| err("Cannot write", &new, e))?;
-            staged.push(new);
+        for f in files {
+            let new = with_suffix(&dest_of(&f.path), NEW_SUFFIX);
+            staged.push(new.clone());
+            stage_file(&from.join(&f.path), &new)?;
         }
         Ok(())
     };
@@ -480,8 +684,8 @@ fn install_with_old(
     // (installed path, where the previous file went, if there was one).
     let mut done: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
     let mut result = Ok(());
-    for (name, _) in &files {
-        let dest = dir.join(name);
+    for f in files {
+        let dest = dest_of(&f.path);
         let new = with_suffix(&dest, NEW_SUFFIX);
         let old = old_for(&dest);
         let moved = if dest.exists() {
@@ -520,15 +724,15 @@ fn install_with_old(
     result
 }
 
-/// The `Yedu.app` (or legacy `hanstat.app`) bundle's files in the release zip:
-/// `(path inside the bundle, contents, Unix mode)`. Anything outside the
+/// Unpack the `Yedu.app` (or legacy `hanstat.app`) bundle in the release zip
+/// to the folder `to`, without the bundle's own name. Anything outside the
 /// recognised `.app/` root is ignored (`__MACOSX/` included); links, unsafe
 /// names, and zips mixing two bundles are refused.
 #[cfg(any(target_os = "macos", test))]
-fn release_app_files(zip: &[u8]) -> Result<Vec<(PathBuf, Vec<u8>, u32)>, String> {
+fn unpack_bundle(zip: impl Read + Seek, to: &Path) -> Result<Vec<NewFile>, String> {
     let bad = |e: zip::result::ZipError| format!("Bad release zip: {e}");
-    let mut ar = zip::ZipArchive::new(Cursor::new(zip)).map_err(bad)?;
-    let mut out = Vec::new();
+    let mut ar = zip::ZipArchive::new(zip).map_err(bad)?;
+    let mut out: Vec<NewFile> = Vec::new();
     let mut bundle_root: Option<String> = None;
     for i in 0..ar.len() {
         let mut f = ar.by_index(i).map_err(bad)?;
@@ -559,29 +763,24 @@ fn release_app_files(zip: &[u8]) -> Result<Vec<(PathBuf, Vec<u8>, u32)>, String>
         if rest.last().is_some_and(|p| p.starts_with("._")) {
             continue; // AppleDouble metadata, not part of the bundle
         }
-        let mut data = Vec::with_capacity(f.size() as usize);
-        f.read_to_end(&mut data)
-            .map_err(|e| format!("Bad release zip ({name}): {e}"))?;
         // Only two modes: executable (anything in Contents/MacOS, even if the
         // zip lost its mode bits, or marked executable) or not. A zip written
         // without Unix modes reports synthesised ones (0o775 for DOS entries).
         let executable = rest.starts_with(&["Contents", "MacOS"])
             || f.unix_mode().is_some_and(|m| m & 0o111 != 0);
-        let mode = if executable { 0o755 } else { 0o644 };
-        out.push((rest.iter().collect(), data, mode));
+        let path = rest.join("/");
+        unpack_file(&mut f, to, &path)?;
+        out.push(NewFile { path, executable });
     }
     let root_label = bundle_root.as_deref().unwrap_or("Yedu.app");
-    if !out
-        .iter()
-        .any(|(p, ..)| p == Path::new("Contents/Info.plist"))
-    {
+    if !out.iter().any(|f| f.path == "Contents/Info.plist") {
         return Err(format!(
             "Release zip has no {root_label}/Contents/Info.plist"
         ));
     }
-    let has_exe = out.iter().any(|(p, ..)| {
-        p == Path::new("Contents/MacOS/yedu") || p == Path::new("Contents/MacOS/hanstat")
-    });
+    let has_exe = out
+        .iter()
+        .any(|f| f.path == "Contents/MacOS/yedu" || f.path == "Contents/MacOS/hanstat");
     if !has_exe {
         return Err(format!(
             "Release zip has no {root_label}/Contents/MacOS/yedu"
@@ -590,23 +789,16 @@ fn release_app_files(zip: &[u8]) -> Result<Vec<(PathBuf, Vec<u8>, u32)>, String>
     Ok(out)
 }
 
-/// Replace the `bundle` (`…/hanstat.app`) with the release zip's
-/// `hanstat.app`. Either the new bundle is in place, or the old one is back
-/// and nothing is left behind but, at worst, a `.hanstat-new` folder that
-/// [`clean_up`] removes.
+/// Replace the `bundle` (`…/hanstat.app`) with one made of the new `files` in
+/// the folder `from`; it goes to `old`. Either the new bundle is in place, or
+/// the old one is back and nothing is left behind but, at worst, a
+/// `.hanstat-new` folder that [`clean_up`] removes.
 #[cfg(any(target_os = "macos", test))]
-fn install_app(zip: &[u8], bundle: &Path) -> Result<(), String> {
-    let old = unused_old_path(bundle, std::process::id());
-    install_app_with_old(zip, bundle, &old)
-}
-
-#[cfg(any(target_os = "macos", test))]
-fn install_app_with_old(zip: &[u8], bundle: &Path, old: &Path) -> Result<(), String> {
-    let files = release_app_files(zip)?;
+fn install_bundle(from: &Path, files: &[NewFile], bundle: &Path, old: &Path) -> Result<(), String> {
     let err = |what: &str, p: &Path, e: std::io::Error| format!("{what} {}: {e}", p.display());
     let new = with_suffix(bundle, NEW_SUFFIX);
 
-    let unpack = || -> Result<(), String> {
+    let stage = || -> Result<(), String> {
         if let Ok(meta) = std::fs::symlink_metadata(&new) {
             let rm = if meta.file_type().is_dir() {
                 std::fs::remove_dir_all(&new)
@@ -615,24 +807,23 @@ fn install_app_with_old(zip: &[u8], bundle: &Path, old: &Path) -> Result<(), Str
             };
             rm.map_err(|e| err("Cannot remove", &new, e))?;
         }
-        for (rel, data, mode) in &files {
-            let dest = new.join(rel);
+        for f in files {
+            let dest = new.join(&f.path);
             if let Some(d) = dest.parent() {
                 std::fs::create_dir_all(d).map_err(|e| err("Cannot create", d, e))?;
             }
-            std::fs::write(&dest, data).map_err(|e| err("Cannot write", &dest, e))?;
+            stage_file(&from.join(&f.path), &dest)?;
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                let perm = std::fs::Permissions::from_mode(*mode);
+                let mode = if f.executable { 0o755 } else { 0o644 };
+                let perm = std::fs::Permissions::from_mode(mode);
                 std::fs::set_permissions(&dest, perm).map_err(|e| err("Cannot set", &dest, e))?;
             }
-            #[cfg(not(unix))]
-            let _ = mode;
         }
         Ok(())
     };
-    if let Err(e) = unpack() {
+    if let Err(e) = stage() {
         let _ = std::fs::remove_dir_all(&new);
         return Err(e);
     }
@@ -684,7 +875,7 @@ fn clean_up(dir: &Path) {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Settings {
-    /// Check at startup and install a newer release in the background.
+    /// Check at startup, and get a newer release's patch ready to install.
     pub auto_update: bool,
     /// The version started last (`2026.11.17.15`), for the app's What's new
     /// window: its release notes show once, on the first start of a newer one.
@@ -725,7 +916,34 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
+    use std::io::Cursor;
+
+    fn install(zip: &[u8], dir: &Path, gui_name: &str) -> Result<(), String> {
+        let pid = std::process::id();
+        install_with_old(zip, dir, gui_name, |dest| unused_old_path(dest, pid))
+    }
+
+    fn install_with_old(
+        zip: &[u8],
+        dir: &Path,
+        gui_name: &str,
+        old_for: impl FnMut(&Path) -> PathBuf,
+    ) -> Result<(), String> {
+        let from = tempfile::tempdir().unwrap();
+        let files = unpack_files(Cursor::new(zip), from.path())?;
+        install_files(from.path(), &files, dir, gui_name, old_for)
+    }
+
+    fn install_app(zip: &[u8], bundle: &Path) -> Result<(), String> {
+        let old = unused_old_path(bundle, std::process::id());
+        install_app_with_old(zip, bundle, &old)
+    }
+
+    fn install_app_with_old(zip: &[u8], bundle: &Path, old: &Path) -> Result<(), String> {
+        let from = tempfile::tempdir().unwrap();
+        let files = unpack_bundle(Cursor::new(zip), from.path())?;
+        install_bundle(from.path(), &files, bundle, old)
+    }
 
     #[test]
     fn versions() {
@@ -1194,10 +1412,11 @@ mod tests {
             w.write_all(data).unwrap();
         }
         let zip = w.finish().unwrap().into_inner();
-        let files = release_app_files(&zip).unwrap();
-        let mode = |p: &str| files.iter().find(|(q, ..)| q == Path::new(p)).unwrap().2;
-        assert_eq!(mode("Contents/MacOS/hanstat"), 0o755);
-        assert_eq!(mode("Contents/Info.plist"), 0o644);
+        let dir = tempfile::tempdir().unwrap();
+        let files = unpack_bundle(Cursor::new(&zip), dir.path()).unwrap();
+        let executable = |p: &str| files.iter().find(|f| f.path == p).unwrap().executable;
+        assert!(executable("Contents/MacOS/hanstat"));
+        assert!(!executable("Contents/Info.plist"));
     }
 
     #[test]
@@ -1309,7 +1528,8 @@ mod tests {
             ("Yedu.app/Contents/Info.plist", b"p", 0o644),
             ("hanstat.app/Contents/MacOS/hanstat", b"x", 0o755),
         ]);
-        assert!(release_app_files(&mixed).is_err());
+        let to = tempfile::tempdir().unwrap();
+        assert!(unpack_bundle(Cursor::new(&mixed), to.path()).is_err());
 
         // bundle_of accepts Yedu.app as well as hanstat.app.
         assert_eq!(

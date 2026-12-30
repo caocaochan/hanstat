@@ -15,7 +15,9 @@ param(
     [switch]$Install,
     [string]$Test,
     [switch]$NoBuild,
-    [switch]$EReader
+    [switch]$EReader,
+    # Another version than the usual 1, to test updates (yedu-packs serve).
+    [string]$Version
 )
 $ErrorActionPreference = 'Stop'
 $edition = $EReader ? 'Ereader' : 'Standard'
@@ -40,7 +42,8 @@ foreach ($needed in $adb, "$env:ANDROID_USER_HOME\debug.keystore", $env:CARGO_TA
 if (-not $NoBuild) {
     Push-Location $PSScriptRoot
     try {
-        & .\gradlew.bat '-Pyedu.scratch' ":app:assemble${edition}Debug" ":app:assemble${edition}DebugAndroidTest" '--console=plain'
+        $as = $Version ? @("-Pyedu.scratchVersion=$Version") : @()
+        & .\gradlew.bat '-Pyedu.scratch' @as ":app:assemble${edition}Debug" ":app:assemble${edition}DebugAndroidTest" '--console=plain'
         if ($LASTEXITCODE) { throw "The build failed ($LASTEXITCODE)." }
     } finally {
         Pop-Location
@@ -60,7 +63,8 @@ $packages
 
 if ($Install -or $Test) {
     foreach ($apk in $packages) {
-        & $adb install -r $apk
+        # -d: also over a newer version from a test of the updates.
+        & $adb install -r -d $apk
         if ($LASTEXITCODE) { throw "Not installed: $apk" }
     }
 }

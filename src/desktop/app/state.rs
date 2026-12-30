@@ -159,6 +159,32 @@ pub enum UpdateInstallStage {
     Installing,
 }
 
+/// Told by the job that gets an update, read by the window.
+#[derive(Default)]
+pub struct UpdateProgress {
+    pub done: AtomicU64,
+    pub total: AtomicU64,
+    pub installing: AtomicBool,
+}
+
+impl UpdateProgress {
+    pub fn set(&self, done: u64, total: u64) {
+        self.done.store(done, Ordering::Relaxed);
+        self.total.store(total, Ordering::Relaxed);
+    }
+
+    pub fn stage(&self) -> UpdateInstallStage {
+        if self.installing.load(Ordering::Relaxed) {
+            UpdateInstallStage::Installing
+        } else {
+            UpdateInstallStage::Downloading {
+                done: self.done.load(Ordering::Relaxed),
+                total: self.total.load(Ordering::Relaxed),
+            }
+        }
+    }
+}
+
 pub fn format_update_tag(tag: &str) -> String {
     format!("v{}", tag.trim_start_matches('v'))
 }

@@ -10,7 +10,47 @@ static ANKI_ICON_PNG: &[u8] = include_bytes!("../../assets/anki.png");
 pub(crate) static INTER_REGULAR: &[u8] = include_bytes!("../../assets/fonts/Inter-Regular.ttf");
 pub(crate) static INTER_MEDIUM: &[u8] = include_bytes!("../../assets/fonts/Inter-Medium.ttf");
 pub(crate) static INTER_SEMIBOLD: &[u8] = include_bytes!("../../assets/fonts/Inter-SemiBold.ttf");
-pub(crate) static LXGW_WENKAI: &[u8] = include_bytes!("../../assets/fonts/LXGWWenKai-Medium.ttf");
+
+/// The bundled literary font. Inside the exe on Windows and macOS, so the exe
+/// works alone.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn literary_font() -> Option<&'static [u8]> {
+    Some(include_bytes!("../../assets/fonts/LXGWWenKai-Medium.ttf"))
+}
+
+/// The bundled literary font. A file of its own on Linux: the Flatpak's
+/// repository is on GitHub, which refuses files over 100 MiB, and Flatpak
+/// downloads a changed program file whole. `share/hanstat/bundled` is beside
+/// the `fonts` folder rather than in it, so the font picker doesn't find the
+/// font a second time.
+#[cfg(target_os = "linux")]
+pub(crate) fn literary_font() -> Option<&'static [u8]> {
+    static FONT: OnceLock<Option<memmap2::Mmap>> = OnceLock::new();
+    FONT.get_or_init(|| {
+        let installed = std::env::current_exe().ok().and_then(|exe| {
+            Some(
+                exe.parent()?
+                    .parent()?
+                    .join("share/hanstat/bundled/LXGWWenKai-Medium.ttf"),
+            )
+        });
+        let source = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/fonts/LXGWWenKai-Medium.ttf"
+        );
+        let file = installed
+            .into_iter()
+            .chain([source.into()])
+            .find_map(|p| std::fs::File::open(p).ok());
+        // SAFETY: the file belongs to the installed app and is only read.
+        let font = file.and_then(|f| unsafe { memmap2::Mmap::map(&f) }.ok());
+        if font.is_none() {
+            eprintln!("hanstat-gpui: the LXGW WenKai font file is missing");
+        }
+        font
+    })
+    .as_deref()
+}
 
 pub const FONT_UI: &str = "Inter";
 pub const FONT_LITERARY: &str = "LXGW WenKai";
@@ -206,7 +246,8 @@ pub fn register_ui_fonts(cx: &App) {
 /// Register the 25.8 MB bundled `LXGW WenKai` literary font after window creation
 /// so startup isn't blocked (~18 ms).
 pub fn register_literary_font(cx: &App) {
-    if let Err(err) = cx.text_system().add_fonts(vec![Cow::Borrowed(LXGW_WENKAI)]) {
+    let Some(font) = literary_font() else { return };
+    if let Err(err) = cx.text_system().add_fonts(vec![Cow::Borrowed(font)]) {
         eprintln!("hanstat-gpui: failed to register LXGW WenKai font: {err:#}");
     }
 }

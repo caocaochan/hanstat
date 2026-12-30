@@ -23,6 +23,8 @@ val readerAbis = providers.gradleProperty("yedu.androidAbis").orElse(defaultAbis
 val abiSplits = providers.gradleProperty("yedu.abiSplits").map { it.toBoolean() }.orElse(releaseTag != null)
 // -Pyedu.scratch installs beside the preview app with data of its own, for tests that write or delete.
 val scratch = providers.gradleProperty("yedu.scratch").isPresent
+// A scratch app of another version (-Pyedu.scratchVersion=2099.01.01.00), to test updates.
+val appVersion = releaseTag ?: providers.gradleProperty("yedu.scratchVersion").orNull?.takeIf { scratch }
 val ndkRevision = "30.0.16248370"
 
 // Compile the shared 24-unit drawings into path data, without runtime file I/O.
@@ -149,8 +151,8 @@ android {
         applicationId = "io.github.caocaochan.hanstat"
         minSdk = 29
         targetSdk = 36
-        versionCode = releaseTag?.replace(".", "")?.toInt() ?: 1
-        versionName = releaseTag ?: "0.1.0-stage0"
+        versionCode = appVersion?.replace(".", "")?.toInt() ?: 1
+        versionName = appVersion ?: "0.1.0-stage0"
         buildConfigField("boolean", "PERFORMANCE_BENCHMARK", "false")
         // Built-in sample books exist only in test builds (preview, benchmark), never in releases.
         buildConfigField("boolean", "SAMPLE_BOOKS", "false")
@@ -241,7 +243,7 @@ fun registerNativeReaderTask(variantName: String, cargoProfile: String) =
             repoDir.dir("crates/dict"), repoDir.dir("crates/hanconv"), repoDir.dir("crates/comics"), repoDir.dir("crates/ocr"),
             repoDir.dir("crates/reader-bindgen"),
             repoDir.dir("crates/sync"), repoDir.dir("crates/stats"), repoDir.dir("crates/progress"), repoDir.dir("crates/media"),
-            repoDir.dir("crates/review"),
+            repoDir.dir("crates/review"), repoDir.dir("crates/update"),
             repoDir.file("data/CEDICT-words.txt"), repoDir.file("data/chengyu.txt"), repoDir.file("data/extra-words.txt"),
             repoDir.file("data/normative-words.txt"), repoDir.file("data/Korean-curriculum-grammar.tsv"),
             repoDir.file("data/TSCharacters.txt"), repoDir.file("data/STCharacters.txt"), repoDir.file("data/STPhrases.txt"),

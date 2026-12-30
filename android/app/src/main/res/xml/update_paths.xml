@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
-    <cache-path name="updates" path="apk-updates/" />
     <cache-path name="anki_audio" path="anki-audio/" />
     <files-path name="word_audio" path="word-audio-cache/" />
     <files-path name="anki_waiting" path="anki-waiting/" />

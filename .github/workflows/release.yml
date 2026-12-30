@@ -4,8 +4,8 @@ run-name: Release ${{ inputs.tag || inputs.sha }}
 # Started by after.yml once all five platforms have passed for a push to main
 # whose Cargo.toml version has no tag yet. Updates the Flatpak OSTree
 # repository (caocaochan/yedu-flatpak), tags yyyy.mm.dd.nn and creates a GitHub
-# release with the Windows/macOS zips, hanstat.flatpakref and the signed
-# Android APKs. Can also be run by hand; does nothing unless all have passed.
+# release with the Windows/macOS zips, hanstat.flatpakref, the signed Android
+# APKs and the update packs (packs.yml). Can also be run by hand; does nothing unless all have passed.
 
 on:
   workflow_dispatch:
@@ -118,9 +118,25 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # Smaller updates: patches from the last releases.
+  packs:
+    name: Update packs
+    needs: [version, ready]
+    if: needs.ready.outputs.ready == 'true'
+    uses: ./.github/workflows/packs.yml
+    with:
+      tag: ${{ needs.version.outputs.tag }}
+      sha: ${{ inputs.sha }}
+      windows: ${{ needs.ready.outputs.windows }}
+      macos: ${{ needs.ready.outputs.macos }}
+      android: ${{ needs.ready.outputs.android }}
+
   publish:
     name: Publish release
-    needs: [version, ready, publish-flatpak]
+    needs: [version, ready, publish-flatpak, packs]
+    # Without packs the app downloads the zip or the APK, so their failure is
+    # no reason not to publish.
+    if: ${{ !cancelled() && needs.publish-flatpak.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       # Creating the release (and its tag).
@@ -156,6 +172,17 @@ jobs:
           path: dist
           run-id: ${{ needs.ready.outputs.android }}
           github-token: ${{ github.token }}
+
+      - uses: actions/download-artifact@v8
+        id: packs
+        continue-on-error: true
+        with:
+          name: yedu-updates
+          path: dist
+
+      - name: Say so if there are no packs
+        if: steps.packs.outcome != 'success'
+        run: echo "::warning::No update packs. Everyone updates to this release with a full download."
 
       - name: Release notes from CHANGELOG.md
         shell: pwsh

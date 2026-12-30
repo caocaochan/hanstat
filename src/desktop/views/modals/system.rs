@@ -1507,6 +1507,8 @@ pub(super) fn render_settings_about(
                                     } else {
                                         "Restart when ready".to_owned()
                                     }
+                                } else if app.update_ready {
+                                    format!("Restart to update ({vtag})")
                                 } else {
                                     format!("Install & restart ({vtag})")
                                 };
@@ -1614,7 +1616,7 @@ pub(super) fn render_settings_about(
             let auto_upd = hanstat::update::Settings::load().auto_update;
             card(th).flex().flex_col().child(setting_row(
                 "Check for updates automatically on launch",
-                "Look for new releases when 夜读 starts",
+                "Look for new releases when 夜读 starts. Small updates are downloaded by themselves, except on a metered connection",
                 toggle_switch("about-auto-upd", auto_upd, th).on_click(cx.listener(
                     |this, _, _, cx| {
                         let mut s = hanstat::update::Settings::load();

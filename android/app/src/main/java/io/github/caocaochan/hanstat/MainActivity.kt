@@ -465,12 +465,19 @@ private fun YeduApp(
     LaunchedEffect(showFirstRunWizard) {
         if (!showFirstRunWizard) {
             FirstScreen.await()
-            startupUpdate = startupUpdateCheck(appContext)
+            val newer = startupUpdateCheck(appContext)
+            // A small update is offered when it is ready to install, a large one before it is downloaded.
+            val prepare = newer != null && AppUpdate.mayPrepare(appContext, newer)
+            if (!prepare) startupUpdate = newer
             whatsNewReleases = withContext(Dispatchers.IO) { checkUpgradeWhatsNew(appContext) }
             newsRead = true
+            if (prepare) {
+                startupUpdate = AppUpdate.prepare(appContext, newer)
+            }
         }
     }
-    if (!showFirstRunWizard && whatsNewReleases.isNotEmpty() && startupUpdate == null) {
+    // Not over an update that was just started either: the next version tells it all.
+    if (!showFirstRunWizard && whatsNewReleases.isNotEmpty() && startupUpdate == null && updateToInstall == null) {
         WhatsNewDialog(
             releases = whatsNewReleases,
             onDismiss = {
@@ -479,7 +486,9 @@ private fun YeduApp(
             },
         )
     }
-    if (!showFirstRunWizard) startupUpdate?.let { release ->
+    // An update that was prepared meanwhile doesn't put its question over a book.
+    val overBook = detail == DetailScreen.Reader && startupUpdate?.hasPatch == true
+    if (!showFirstRunWizard && !overBook) startupUpdate?.let { release ->
         StartupUpdatePrompt(
             release,
             onUpdate = { startupUpdate = null; updateToInstall = release; detail = DetailScreen.Updates },
@@ -2121,7 +2130,7 @@ private fun YeduApp(
                                 }
                             }
                             DetailScreen.SettingsDetail -> renderSettingsDetailPane()
-                            DetailScreen.Updates -> UpdatesScreen(updateToInstall)
+                            DetailScreen.Updates -> UpdatesScreen(updateToInstall, beforeInstall = offlineLibrary::flushAllLivePlaces)
                             DetailScreen.ComicSeries -> ComicSeriesScreen(offlineLibrary.comics, comicSeries.orEmpty(), comicActions) { detail = null }
                             DetailScreen.ComicDetails -> ComicDetailsScreen(
                                 offlineLibrary.comics, comicId.orEmpty(),

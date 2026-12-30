@@ -475,6 +475,7 @@ impl YeduApp {
         if !silent {
             self.update_status = Some("Checking GitHub Releases…".to_owned());
             self.pending_update = None;
+            self.update_ready = false;
             cx.notify();
         }
         cx.spawn(async move |this, cx| {
@@ -496,12 +497,12 @@ impl YeduApp {
                             ));
                         } else {
                             app.update_status = Some(format!(
-                                "Update available: {} (current v{}) — {:.1} MB",
+                                "Update available: {} (current v{})",
                                 format_update_tag(&rel.tag),
                                 hanstat::update::version_string(),
-                                rel.size as f64 / (1024.0 * 1024.0)
                             ));
                             app.pending_update = Some(rel);
+                            app.prepare_pending_update_bg(cx);
                         }
                     }
                     Ok(None) => {
@@ -548,93 +549,138 @@ impl YeduApp {
             cx.notify();
             return;
         }
-        let tag = rel.tag.clone();
-        let vtag = format_update_tag(&tag);
-        let total_size = rel.size;
+        let vtag = format_update_tag(&rel.tag);
         self.update_installing = true;
         self.update_restart_after = restart_after;
-        self.update_install_stage = Some(UpdateInstallStage::Downloading {
-            done: 0,
-            total: total_size,
-        });
         self.update_status = Some(format!("Downloading {vtag}…"));
-        cx.notify();
-
-        let prog_done = Arc::new(AtomicU64::new(0));
-        let prog_total = Arc::new(AtomicU64::new(total_size));
-        let prog_phase = Arc::new(AtomicU8::new(0)); // 0 = downloading, 1 = installing
-
-        // Poll atomic download/install progress at <=10 Hz while the background job runs.
-        {
-            let prog_done = prog_done.clone();
-            let prog_total = prog_total.clone();
-            let prog_phase = prog_phase.clone();
-            let vtag = vtag.clone();
-            cx.spawn(async move |this, cx| {
-                let mut last_stage: Option<UpdateInstallStage> = None;
-                loop {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(100))
-                        .await;
-                    let stage = if prog_phase.load(Ordering::Relaxed) == 0 {
-                        UpdateInstallStage::Downloading {
-                            done: prog_done.load(Ordering::Relaxed),
-                            total: prog_total.load(Ordering::Relaxed),
-                        }
-                    } else {
-                        UpdateInstallStage::Installing
-                    };
-                    let keep_going = this
-                        .update(cx, |app, cx| {
-                            if !app.update_installing {
-                                return false;
-                            }
-                            if last_stage != Some(stage) {
-                                last_stage = Some(stage);
-                                app.update_install_stage = Some(stage);
-                                app.update_status = Some(match stage {
-                                    UpdateInstallStage::Downloading { done, total }
-                                        if total > 0 =>
-                                    {
-                                        let pct =
-                                            ((done as f64 / total as f64) * 100.0).round() as u32;
-                                        format!(
-                                            "Downloading {vtag}… {:.1} / {:.1} MB ({pct}%)",
-                                            done as f64 / (1024.0 * 1024.0),
-                                            total as f64 / (1024.0 * 1024.0),
-                                        )
-                                    }
-                                    UpdateInstallStage::Downloading { .. } => {
-                                        format!("Downloading {vtag}…")
-                                    }
-                                    UpdateInstallStage::Installing => {
-                                        format!("Installing {vtag}…")
-                                    }
-                                });
-                                cx.notify();
-                            }
-                            true
-                        })
-                        .unwrap_or(false);
-                    if !keep_going {
-                        break;
-                    }
-                }
-            })
-            .detach();
+        if !self.update_preparing {
+            self.update_progress = Arc::default();
+            self.update_progress.set(0, rel.size);
         }
+        self.update_install_stage = Some(self.update_progress.stage());
+        cx.notify();
+        self.watch_update_progress(vtag, cx);
+        // Else `prepare_pending_update_bg` goes on from here when it is done.
+        if !self.update_preparing {
+            self.run_update(rel, cx);
+        }
+    }
 
+    /// Download the patch of a newer release without being asked, so that
+    /// installing it takes a moment. Only with automatic updates on, and not
+    /// on a metered connection (see `hanstat::update::prepare_by_itself`).
+    fn prepare_pending_update_bg(&mut self, cx: &mut Context<Self>) {
+        if self.update_preparing || self.update_installing || self.update_ready {
+            return;
+        }
+        let Some(rel) = self.pending_update.clone().filter(|r| r.has_patch()) else {
+            return;
+        };
+        if !hanstat::update::Settings::load().auto_update
+            || hanstat::update::disabled_reason().is_some()
+        {
+            return;
+        }
+        self.update_preparing = true;
+        self.update_progress = Arc::default();
+        self.update_progress.set(0, rel.size);
+        let progress = self.update_progress.clone();
         cx.spawn(async move |this, cx| {
-            let rel_version = rel.version;
+            let tag = rel.tag.clone();
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    let zip = hanstat::update::download(&rel, &|done, total| {
-                        prog_done.store(done, Ordering::Relaxed);
-                        prog_total.store(total, Ordering::Relaxed);
-                    })?;
-                    prog_phase.store(1, Ordering::Relaxed);
-                    hanstat::update::install_here(&zip)
+                    hanstat::update::prepare_by_itself(&rel, &|done, total| {
+                        progress.set(done, total)
+                    })
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.update_preparing = false;
+                let same = app.pending_update.as_ref().is_some_and(|r| r.tag == tag);
+                match res {
+                    Ok(ready) => app.update_ready = ready && same,
+                    // The update is offered all the same, in full.
+                    Err(e) => {
+                        eprintln!("夜读: update {tag}: {e}");
+                        if let Some(rel) = app.pending_update.as_mut().filter(|_| same) {
+                            rel.drop_patch();
+                        }
+                    }
+                }
+                if app.update_installing {
+                    // Asked for meanwhile.
+                    if let Some(rel) = app.pending_update.clone() {
+                        app.run_update(rel, cx);
+                    }
+                } else if !same {
+                    app.prepare_pending_update_bg(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Show the progress of the running update, at most 10 times a second.
+    fn watch_update_progress(&mut self, vtag: String, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let mut last_stage: Option<UpdateInstallStage> = None;
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+                let keep_going = this
+                    .update(cx, |app, cx| {
+                        if !app.update_installing {
+                            return false;
+                        }
+                        let stage = app.update_progress.stage();
+                        if last_stage != Some(stage) {
+                            last_stage = Some(stage);
+                            app.update_install_stage = Some(stage);
+                            app.update_status = Some(match stage {
+                                UpdateInstallStage::Downloading { done, total } if total > 0 => {
+                                    let pct = ((done as f64 / total as f64) * 100.0).round() as u32;
+                                    format!(
+                                        "Downloading {vtag}… {:.1} / {:.1} MB ({pct}%)",
+                                        done as f64 / (1024.0 * 1024.0),
+                                        total as f64 / (1024.0 * 1024.0),
+                                    )
+                                }
+                                UpdateInstallStage::Downloading { .. } => {
+                                    format!("Downloading {vtag}…")
+                                }
+                                UpdateInstallStage::Installing => {
+                                    format!("Installing {vtag}…")
+                                }
+                            });
+                            cx.notify();
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Get what is missing of `rel` and install it.
+    fn run_update(&mut self, rel: hanstat::update::Release, cx: &mut Context<Self>) {
+        let progress = self.update_progress.clone();
+        cx.spawn(async move |this, cx| {
+            let rel_version = rel.version;
+            let tag = rel.tag.clone();
+            let vtag = format_update_tag(&tag);
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    hanstat::update::update(&rel, &|done, total| progress.set(done, total), &|| {
+                        progress.installing.store(true, Ordering::Relaxed)
+                    })
                 })
                 .await;
 
@@ -642,6 +688,7 @@ impl YeduApp {
                 .update(cx, |app, cx| {
                     app.update_installing = false;
                     app.update_install_stage = None;
+                    app.update_ready = false;
                     let should_restart = std::mem::take(&mut app.update_restart_after);
                     match res {
                         Ok(()) => {

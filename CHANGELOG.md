@@ -4,16 +4,19 @@
 
 ### Changed
 
+- **Updates download only what changed.** From the release after this one, an update from the version before is a few MB instead of the whole app: in tests with past releases, about 5 MB instead of 124 on Android and 13 instead of 110 on Windows. macOS gets the same, and Linux through Flatpak. The last 10 releases get such a small update. If one can't be used, 夜读 downloads the whole app as before. **This release itself is still a full download.**
+- **Small updates are ready when 夜读 asks.** With automatic updates on, they are downloaded in the background, except on a metered connection, and you only confirm the installation. A full download still starts only when you ask for it.
+- **Android: updates install after one tap.** On Android 12 and later 夜读 installs its own updates without the system's question, where Android allows that. It saves your place, closes for the update, and a notification opens it again. On devices that only let app stores install apps, such as with Advanced Protection on, 夜读 now says so.
 - **E-reader edition: starts and opens books much faster.** With *Open last book on start*, the page is there in less than half the time, without an empty "Loading…" page first. Home appears once, complete, where its covers, goal card and coverage used to come in one after another, each with a screen refresh. Opening a book from Home and the first dictionary lookup are faster too.
 - **Chinese idioms are found faster and with less memory,** on the computer and Android. Libraries are analysed again once after the update.
 - **Korean: Kiwi 0.26.0,** on the computer and Android, with better analysis and fixes for memory errors. If you already use the Korean model, 夜读 downloads the new one by itself after the update (98 MB on Android, on a connection without a data limit such as Wi-Fi; about 140 to 175 MB on the computer) and then removes the old one. Korean books are analysed again once.
 
 ### Fixed
 
+- **Linux: titles in the wrong typeface.** Titles and other text in the built-in LXGW WenKai appeared in a plain system font.
 - **Android: a book that crashes the app while it is analysed no longer does so on every start.** It is left out after the first time, and *Reanalyse* in the Library tries it again. *Copy diagnostics* now also says where in native code a crash happened (Android 12 and later).
 - **Android: Korean analysis could crash the app** when names were changed while a book was being analysed.
 - **"The Dropbox sign-in has expired" although it hadn't.** On the computer, *Show the list* under *Books in Dropbox* always said so. On the computer, Android and e-readers, a sync that had dictionaries to upload could stop with the same message. You don't need to sign in again. Only if you do, 夜读 can show the name of the Dropbox account and ask before dictionaries take up more than half of the free space.
-- **Linux: titles in the wrong typeface.** Titles and other text in the built-in LXGW WenKai appeared in a plain system font.
 
 ## [2026.12.30.01] - 2026-12-30
 

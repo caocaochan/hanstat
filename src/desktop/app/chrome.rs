@@ -933,6 +933,15 @@ impl YeduApp {
         )
     }
 
+    /// What installing `pending_update` still has to download.
+    fn update_size_label(&self, rel: &hanstat::update::Release) -> String {
+        if self.update_ready {
+            "downloaded".to_owned()
+        } else {
+            format!("{:.1} MB", rel.size as f64 / (1024.0 * 1024.0))
+        }
+    }
+
     pub(super) fn render_update_popover(
         &self,
         th: &YeduTheme,
@@ -961,9 +970,9 @@ impl YeduApp {
                 "Update available".to_owned(),
                 th.blue_ink,
                 format!(
-                    "v{ver} → {} · {:.1} MB",
+                    "v{ver} → {} · {}",
                     format_update_tag(&rel.tag),
-                    rel.size as f64 / (1024.0 * 1024.0)
+                    self.update_size_label(rel)
                 ),
             )
         } else {
@@ -1126,6 +1135,8 @@ impl YeduApp {
                     } else {
                         "Restart when ready"
                     }
+                } else if self.update_ready {
+                    "Restart to update"
                 } else {
                     "Install & restart"
                 };
@@ -1368,8 +1379,8 @@ impl YeduApp {
                 .hover(move |s| s.bg(bg_hover))
                 .tooltip(tip(
                     format!(
-                        "Update available: {vtag} ({:.1} MB) — Click to install & restart",
-                        rel.size as f64 / (1024.0 * 1024.0)
+                        "Update available: {vtag} ({}) — Click to install & restart",
+                        self.update_size_label(rel)
                     ),
                     th.dark,
                 ))

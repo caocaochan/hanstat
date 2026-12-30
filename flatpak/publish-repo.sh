@@ -108,6 +108,22 @@ flatpak build-commit-from \
   "${PAGES_DIR}/repo" \
   "$REF"
 
+# The delta from the previous version. `flatpak build-update-repo` below leaves
+# files over 1 MB out of its deltas, which is all of our program, but keeps a
+# delta that is already there. Without one, updates still work: they fetch the
+# changed files whole. Sizes are in MB; the program is larger than the default
+# limit of 128 for comparing two versions of a file.
+if PREVIOUS=$(ostree rev-parse --repo="${PAGES_DIR}/repo" "${REF}^" 2>/dev/null); then
+  echo "Making the delta from ${PREVIOUS}"
+  ostree static-delta generate \
+    --repo="${PAGES_DIR}/repo" \
+    --min-fallback-size=0 \
+    --max-bsdiff-size=1024 \
+    --from="$PREVIOUS" \
+    --to="$REF" \
+    || echo "::warning::No delta for this Flatpak release; updates fetch whole files."
+fi
+
 # Refresh AppStream branches, summary + signature, static deltas, and prune old
 # commits so the repo stays small while preserving delta updates for recent versions.
 flatpak build-update-repo \
@@ -169,6 +185,8 @@ cat > "${PAGES_DIR}/index.html" <<EOF
 </body>
 </html>
 EOF
+
+bash flatpak/check-sizes.sh "$PAGES_DIR"
 
 # Push as a single orphan commit so Git history never accumulates old binary blobs
 # (OSTree history up to --prune-depth=3 lives inside repo/).

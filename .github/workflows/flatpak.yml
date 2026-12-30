@@ -71,6 +71,11 @@ jobs:
           ostree refs --repo=repo
           ostree rev-parse --repo=repo app/io.github.caocaochan.hanstat/x86_64/stable
 
+      # Here already, not only when publishing: a file GitHub refuses would
+      # stop the release of every platform.
+      - name: File sizes
+        run: bash flatpak/check-sizes.sh repo
+
       - name: Archive Flatpak build repo
         if: needs.version.outputs.release == 'true'
         run: tar -cf flatpak-build-repo.tar -C repo .

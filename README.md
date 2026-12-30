@@ -31,7 +31,7 @@
 - **Linux:** Download [`hanstat.flatpakref`](https://github.com/caocaochan/hanstat/releases/latest/download/hanstat.flatpakref) and open it in your software centre, or run `flatpak install --user https://caocaochan.github.io/yedu-flatpak/hanstat.flatpakref`.
 - **Android & E-Ink:** Download [`hanstat-android.apk`](https://github.com/caocaochan/hanstat/releases/latest/download/hanstat-android.apk) for phones and tablets, or [`yedu-ereader.apk`](https://github.com/caocaochan/hanstat/releases/latest/download/yedu-ereader.apk) for E-Ink devices. *(Other Android builds are on the [Releases](https://github.com/caocaochan/hanstat/releases/latest) page.)*
 
-Windows, macOS, and Android update automatically; Linux updates through Flatpak. An optional [Hanstat TTS](https://ankiweb.net/shared/info/194815963) Anki add-on (code `194815963`) lets you reuse 夜读's read-aloud voices on your Anki cards.
+Windows, macOS, and Android update automatically; Linux updates through Flatpak. Updates download only what changed since your version. An optional [Hanstat TTS](https://ankiweb.net/shared/info/194815963) Anki add-on (code `194815963`) lets you reuse 夜读's read-aloud voices on your Anki cards.
 
 ## More
 

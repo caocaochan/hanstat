@@ -40,6 +40,7 @@ mod sync;
 mod sync_files;
 mod sync_wire;
 mod typeset;
+mod updates;
 pub use script::ScriptTarget;
 mod vn;
 mod vocab;

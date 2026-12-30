@@ -2,10 +2,7 @@ package io.github.caocaochan.hanstat
 
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Build
-import android.provider.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -25,6 +22,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -40,49 +38,11 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import androidx.core.content.FileProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
-import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URI
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
-import java.security.DigestOutputStream
-import java.security.MessageDigest
-
-private val APK = if (BuildConfig.EREADER_BUILD) "yedu-ereader.apk" else "yedu-android.apk"
-// Releases carry one APK per ABI (see .github/workflows/android.yml); prefer yedu-android*.apk
-// and fall back to legacy hanstat-android*.apk during the rename transition.
-private val apkCandidatesForAbi: Map<String, List<String>> = if (BuildConfig.EREADER_BUILD) {
-    mapOf(
-        "arm64-v8a" to listOf("yedu-ereader.apk"),
-        "armeabi-v7a" to listOf("yedu-ereader-armeabi-v7a.apk"),
-    )
-} else {
-    mapOf(
-        "arm64-v8a" to listOf("yedu-android.apk", "hanstat-android.apk"),
-        "armeabi-v7a" to listOf("yedu-android-armeabi-v7a.apk", "hanstat-android-armeabi-v7a.apk"),
-        "x86_64" to listOf("yedu-android-x86_64.apk", "hanstat-android-x86_64.apk"),
-    )
-}
-private const val MAX_APK = 256L * 1024 * 1024
-
-internal data class AndroidRelease(
-    val tag: String,
-    val code: Long,
-    val url: URI,
-    val size: Long,
-    val sha256: ByteArray,
-    val notes: String = "",
-)
 
 private sealed interface UpdateState {
     data object Idle : UpdateState
@@ -91,7 +51,8 @@ private sealed interface UpdateState {
     data object Current : UpdateState
     data object NoApk : UpdateState
     data class Available(val release: AndroidRelease) : UpdateState
-    data class VerifyComplete(val file: File) : UpdateState
+    data class Ready(val file: File) : UpdateState
+    data object Installing : UpdateState
     data class Failed(val message: String) : UpdateState
 }
 
@@ -109,10 +70,10 @@ internal fun setAutoUpdateCheckEnabled(context: Context, enabled: Boolean) {
  * auto-check disabled, or the check failed). Used by the start-up prompt; failures stay quiet.
  */
 internal suspend fun startupUpdateCheck(context: Context): AndroidRelease? {
-    if (BuildConfig.DEBUG || BuildConfig.PERFORMANCE_BENCHMARK) return null
+    if (!canUpdate(context) || BuildConfig.PERFORMANCE_BENCHMARK) return null
     if (!isAutoUpdateCheckEnabled(context)) return null
     return try {
-        withContext(Dispatchers.IO) { latestRelease() }?.takeIf { it.code > BuildConfig.VERSION_CODE }
+        AppUpdate.latest(context)?.takeIf { it.code > BuildConfig.VERSION_CODE }.also { AppUpdate.cleanUp(context, it) }
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Exception) {
@@ -120,36 +81,71 @@ internal suspend fun startupUpdateCheck(context: Context): AndroidRelease? {
     }
 }
 
+/** Development builds come from Android Studio or ADB, except in a test of the updates themselves. */
+private fun canUpdate(context: Context) = !BuildConfig.DEBUG || AppUpdate.testServer(context) != null
+
+private fun megabytes(bytes: Long) = "%.1f MB".format(bytes / 1e6)
+
 /** Asks once per start whether to install [release]; Update opens the Updates screen. */
 @Composable
 internal fun StartupUpdatePrompt(release: AndroidRelease, onUpdate: () -> Unit, onLater: () -> Unit) {
+    val context = LocalContext.current
+    val ready = remember(release) { AppUpdate.isReady(context, release) }
     AlertDialog(
         onDismissRequest = onLater,
-        title = { Text("Update available") },
-        text = { Text("夜读 ${release.tag} is available. You have ${BuildConfig.VERSION_NAME}.") },
+        title = { Text(if (ready) "Update ready" else "Update available") },
+        text = {
+            Text(
+                "夜读 ${release.tag} is available. You have ${BuildConfig.VERSION_NAME}. " +
+                    if (ready) "It is downloaded already. 夜读 closes to install it." else "The download is ${megabytes(release.downloadSize)}.",
+            )
+        },
         confirmButton = { Button(onUpdate) { Text("Update") } },
         dismissButton = { TextButton(onLater) { Text("Later") } },
     )
 }
 
-/** [initial]: a release the start-up prompt found; its download starts at once. */
+/**
+ * [initial]: a release the start-up prompt found; it is downloaded and installed at once.
+ * [beforeInstall] saves what must not be lost: Android ends the app while it installs.
+ */
 @Composable
-internal fun UpdatesScreen(initial: AndroidRelease? = null) {
+internal fun UpdatesScreen(initial: AndroidRelease? = null, beforeInstall: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val p = LocalYedu.current
     var status by remember { mutableStateOf<UpdateState>(initial?.let { UpdateState.Available(it) } ?: UpdateState.Idle) }
     val current = status
-    val download: (AndroidRelease) -> Unit = { release ->
-        status = UpdateState.Downloading(0, release.size)
+    val canUpdate = remember { canUpdate(context) }
+    val blocked = AppUpdate.installsBlocked(context)
+    val install: (File) -> Unit = { file ->
         scope.launch {
             try {
-                val file = withContext(Dispatchers.IO) {
-                    downloadUpdate(context, release) { bytes ->
-                        withContext(Dispatchers.Main) { status = UpdateState.Downloading(bytes, release.size) }
-                    }
+                if (AppUpdate.mayInstall(context)) {
+                    status = UpdateState.Installing
+                    ReadAloudEngine.stop()
+                    beforeInstall()
+                    AppUpdate.install(context, file)
+                } else {
+                    status = UpdateState.Ready(file)
                 }
-                status = UpdateState.VerifyComplete(file)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                status = UpdateState.Failed(failure.localizedMessage ?: "Android installer is unavailable.")
+            }
+        }
+    }
+    val download: (AndroidRelease) -> Unit = { release ->
+        status = UpdateState.Downloading(0, release.downloadSize)
+        scope.launch {
+            try {
+                val file = AppUpdate.get(context, release) { bytes, total ->
+                    withContext(Dispatchers.Main) { status = UpdateState.Downloading(bytes, total) }
+                }
+                status = UpdateState.Ready(file)
+                // The tap that started this was for the update. But not while a book is being read aloud.
+                if (!ReadAloudEngine.state.value.playing) install(file)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -157,14 +153,24 @@ internal fun UpdatesScreen(initial: AndroidRelease? = null) {
             }
         }
     }
+    val answer by AppUpdate.answer.collectAsState()
+    LaunchedEffect(answer) {
+        when (val given = answer) {
+            null -> return@LaunchedEffect
+            is AppUpdate.InstallAnswer.Failed -> status = UpdateState.Failed(given.message)
+            // Said no to Android's question: the file is still there.
+            AppUpdate.InstallAnswer.Cancelled -> if (status == UpdateState.Installing) status = UpdateState.Idle
+        }
+        AppUpdate.answer.value = null
+    }
     LaunchedEffect(initial) {
-        if (initial != null && !BuildConfig.DEBUG && status is UpdateState.Available) download(initial)
+        if (initial != null && canUpdate && !blocked && status is UpdateState.Available) download(initial)
     }
     val check = {
         status = UpdateState.Checking
         scope.launch {
             try {
-                val release = withContext(Dispatchers.IO) { latestRelease() }
+                val release = AppUpdate.latest(context)
                 status = when {
                     release == null -> UpdateState.NoApk
                     release.code <= BuildConfig.VERSION_CODE -> UpdateState.Current
@@ -193,8 +199,8 @@ internal fun UpdatesScreen(initial: AndroidRelease? = null) {
                     progress = { current.bytes.toFloat() / current.total.coerceAtLeast(1) },
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Text(if (current.bytes == current.total) "Verifying APK…"
-                    else "%,d / %,d bytes".format(current.bytes, current.total))
+                Text(if (current.bytes == current.total) "Putting the update together…"
+                    else "${megabytes(current.bytes)} of ${megabytes(current.total)}")
             }
             UpdateState.Current -> {
                 Text("You’re up to date.")
@@ -210,26 +216,35 @@ internal fun UpdatesScreen(initial: AndroidRelease? = null) {
             }
             is UpdateState.Available -> {
                 Text("Version ${current.release.tag} is available.")
-                if (BuildConfig.DEBUG) {
+                if (!canUpdate) {
                     Text("Development builds are updated through Android Studio or ADB.", color = p.muted)
-                } else Button(onClick = { download(current.release) }) { Text("Download update") }
+                } else if (blocked) {
+                    Text(
+                        "This device only lets app stores install apps, so 夜读 can’t update itself. Android’s Advanced Protection " +
+                            "does this, or the organisation that manages the device. Your books and settings are not affected.",
+                        color = p.muted,
+                    )
+                } else {
+                    val ready = remember(current.release) { AppUpdate.isReady(context, current.release) }
+                    Text(
+                        if (ready) "It is downloaded already." else "The download is ${megabytes(current.release.downloadSize)}.",
+                        color = p.muted,
+                    )
+                    Text("夜读 closes while Android installs the update.", color = p.muted)
+                    Button(onClick = { download(current.release) }) { Text("Update") }
+                }
             }
-            is UpdateState.VerifyComplete -> {
-                Text("Update verified and ready to install.")
-                Text("Android may ask you to allow installs from 夜读 before showing the installation confirmation.", color = p.muted)
-                Button(onClick = {
-                    try {
-                        openInstaller(context, current.file)
-                    } catch (failure: Exception) {
-                        status = UpdateState.Failed(failure.localizedMessage ?: "Android installer is unavailable.")
-                    }
-                }) { Text("Install update") }
+            is UpdateState.Ready -> {
+                Text("The update is ready to install.")
+                Text("Android may ask you to allow installs from 夜读 first. 夜读 closes while the update is installed.", color = p.muted)
+                Button(onClick = { install(current.file) }) { Text("Install update") }
             }
+            UpdateState.Installing -> UpdateProgress("Android is installing the update. 夜读 closes for it.")
         }
         var autoUpdate by rememberSaveable { mutableStateOf(isAutoUpdateCheckEnabled(context)) }
         AnalysisCheckRow(
             "Check for updates automatically",
-            "Ask on start-up when a newer signed release is published on GitHub",
+            "Ask on start-up when there is a newer release on GitHub. Small updates are downloaded before, but not over a metered connection",
             autoUpdate,
         ) { enabled ->
             autoUpdate = enabled
@@ -503,127 +518,4 @@ private fun formatInlineMarkdown(text: String) = buildAnnotatedString {
 private fun UpdateProgress(label: String) {
     CircularProgressIndicator()
     Text(label, color = LocalYedu.current.muted)
-}
-
-private suspend fun latestRelease(): AndroidRelease? {
-    val buffer = ByteArrayOutputStream()
-    val apiUrl = io.github.caocaochan.hanstat.readerbridge.updateLatestApiUrl()
-    request(URI(apiUrl), "application/vnd.github+json").useConnection { connection ->
-        connection.inputStream.use { input -> copyLimited(input, buffer, 1024 * 1024L) }
-    }
-    val rawJson = buffer.toString(Charsets.UTF_8.name())
-    // The device's preferred ABI first (a 64-bit phone lists arm64-v8a before armeabi-v7a).
-    for (name in Build.SUPPORTED_ABIS.flatMap { apkCandidatesForAbi[it].orEmpty() }.distinct()) {
-        val parsed = runCatching {
-            io.github.caocaochan.hanstat.readerbridge.updateParseGithubRelease(rawJson, name)
-        }.getOrNull() ?: continue
-        val size = parsed.size.toLong()
-        check(size in 1..MAX_APK) { "Unexpected Android APK size." }
-        val hex = parsed.sha256Digest ?: error("GitHub did not provide an APK checksum.")
-        val code = parsed.versionFormatted.replace(".", "").toLong()
-        return AndroidRelease(
-            tag = parsed.tag,
-            code = code,
-            url = URI(parsed.downloadUrl),
-            size = size,
-            sha256 = hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray(),
-            notes = parsed.notes,
-        )
-    }
-    return null
-}
-
-private suspend fun downloadUpdate(context: Context, release: AndroidRelease, progress: suspend (Long) -> Unit): File {
-    val directory = File(context.cacheDir, "apk-updates").apply { mkdirs() }
-    val temporary = File.createTempFile("download-", ".apk", directory)
-    val digest = MessageDigest.getInstance("SHA-256")
-    try {
-        request(release.url, "application/octet-stream").useConnection { connection ->
-            connection.inputStream.use { input ->
-                DigestOutputStream(temporary.outputStream().buffered(), digest).use { output ->
-                    check(copyLimited(input, output, release.size, progress) == release.size) { "The APK download was incomplete." }
-                }
-            }
-        }
-        check(MessageDigest.isEqual(release.sha256, digest.digest())) { "APK checksum verification failed." }
-        verifyPackage(context, temporary, release.code)
-        val file = File(directory, APK)
-        Files.move(temporary.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-        return file
-    } finally {
-        temporary.delete()
-    }
-}
-
-@Suppress("DEPRECATION") // Both flag overloads return the same signing information for this API level.
-private fun verifyPackage(context: Context, file: File, expectedCode: Long) {
-    val manager = context.packageManager
-    val flags = PackageManager.GET_SIGNING_CERTIFICATES
-    val candidate = manager.getPackageArchiveInfo(file.absolutePath, flags)
-        ?: error("Android could not read the update package.")
-    val installed = manager.getPackageInfo(context.packageName, flags)
-    check(candidate.packageName == installed.packageName) { "The download is for a different app." }
-    check(candidate.longVersionCode == expectedCode && expectedCode > installed.longVersionCode) { "The download is not the expected newer version." }
-    val currentSigners = installed.signingInfo?.apkContentsSigners.orEmpty().toSet()
-    val updateSigners = candidate.signingInfo?.apkContentsSigners.orEmpty().toSet()
-    check(currentSigners.isNotEmpty() && currentSigners == updateSigners) { "The APK was signed with a different key." }
-}
-
-private fun openInstaller(context: Context, file: File) {
-    if (!context.packageManager.canRequestPackageInstalls()) {
-        context.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.fromParts("package", context.packageName, null)))
-        return
-    }
-    val uri = FileProvider.getUriForFile(context, "${context.packageName}.updates", file)
-    context.startActivity(Intent(Intent.ACTION_VIEW).apply {
-        setDataAndType(uri, "application/vnd.android.package-archive")
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    })
-}
-
-private fun request(original: URI, accept: String): HttpURLConnection {
-    var url = original
-    repeat(5) {
-        check(url.scheme == "https" && url.host != null && io.github.caocaochan.hanstat.readerbridge.updateIsAllowedDownloadHost(url.host) && url.userInfo == null && url.port == -1) { "Unexpected GitHub network destination." }
-        val connection = url.toURL().openConnection() as HttpURLConnection
-        connection.instanceFollowRedirects = false
-        connection.connectTimeout = 12_000
-        connection.readTimeout = 18_000
-        connection.setRequestProperty("Accept", accept)
-        connection.setRequestProperty("User-Agent", "Yedu-Android")
-        try {
-            when (val code = connection.responseCode) {
-                200 -> return connection
-                301, 302, 303, 307, 308 -> url = url.resolve(connection.getHeaderField("Location") ?: error("GitHub redirected without a destination."))
-                else -> throw IOException("GitHub returned HTTP $code.")
-            }
-        } catch (failure: Exception) {
-            connection.disconnect()
-            throw failure
-        }
-        connection.disconnect()
-    }
-    error("GitHub redirected too many times.")
-}
-
-private inline fun <T> HttpURLConnection.useConnection(block: (HttpURLConnection) -> T): T =
-    try { block(this) } finally { disconnect() }
-
-private suspend fun copyLimited(input: java.io.InputStream, output: java.io.OutputStream, limit: Long, progress: suspend (Long) -> Unit = {}): Long {
-    val buffer = ByteArray(64 * 1024)
-    var total = 0L
-    var nextReport = 0L
-    while (true) {
-        currentCoroutineContext().ensureActive()
-        val count = input.read(buffer)
-        if (count < 0) return total
-        total += count
-        check(total <= limit) { "GitHub sent more data than expected." }
-        output.write(buffer, 0, count)
-        val now = android.os.SystemClock.elapsedRealtime()
-        if (now >= nextReport || total == limit) {
-            progress(total)
-            nextReport = now + 100
-        }
-    }
 }

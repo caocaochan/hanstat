@@ -70,7 +70,7 @@ use hanstat::settings::{ReadFilter, Theme as SavedTheme};
 use hanstat_reading_core::lang::{Lang, PerLang};
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 #[path = "app/books.rs"]
@@ -548,6 +548,11 @@ pub struct YeduApp {
     pub update_installing: bool,
     pub update_install_stage: Option<UpdateInstallStage>,
     pub update_restart_after: bool,
+    /// The patch of `pending_update` is being downloaded, unasked.
+    pub update_preparing: bool,
+    /// …and has been: only the swap is left.
+    pub update_ready: bool,
+    pub update_progress: Arc<UpdateProgress>,
     pub whats_new_since: Option<hanstat::update::Version>,
     pub capturing_shortcut: Option<String>,
     pub style_rater: Option<hanstat::style::Rater>,
@@ -2216,6 +2221,9 @@ impl YeduApp {
             update_installing: false,
             update_install_stage: None,
             update_restart_after: false,
+            update_preparing: false,
+            update_ready: false,
+            update_progress: Arc::default(),
             whats_new_since: None,
             capturing_shortcut: None,
             style_rater: None,

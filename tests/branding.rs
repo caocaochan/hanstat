@@ -11,6 +11,8 @@ const ALLOWED: &[(&str, &str)] = &[
     // The app folders.
     ("src/data_dir.rs", "hanstat"),
     ("src/books.rs", "hanstat"),
+    // The old names of the program files, in patches from older releases.
+    ("crates/update/src/make.rs", "hanstat"),
     // Vulkan's application name.
     ("src/gpu.rs", "hanstat"),
     // The field of an AnkiConnect test.

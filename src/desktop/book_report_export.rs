@@ -1,6 +1,7 @@
 //! Book analysis print and preview. Both use the same 1200-unit layout.
 //! The general edition uses a separate, vocabulary-independent analysis.
 
+use crate::quote_export::wenkai;
 use crate::stats_engine::FullBookAnalysis;
 use crate::store::{fmt_duration, fmt_int};
 use crate::theme::{ReaderTheme, reader_theme_by_id};
@@ -121,13 +122,6 @@ impl BookReportData {
             }
     }
 }
-fn wenkai() -> &'static FontRef<'static> {
-    static F: OnceLock<FontRef<'static>> = OnceLock::new();
-    F.get_or_init(|| {
-        FontRef::try_from_slice(crate::icons::LXGW_WENKAI).expect("bundled WenKai font")
-    })
-}
-
 fn inter_sb() -> &'static FontRef<'static> {
     static F: OnceLock<FontRef<'static>> = OnceLock::new();
     F.get_or_init(|| {
