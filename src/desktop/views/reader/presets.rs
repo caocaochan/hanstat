@@ -571,12 +571,7 @@ pub(super) fn render_presets_tab(
             .as_ref()
             .map(|t| {
                 if t.follow_app_theme {
-                    let fid = if app.dark_mode {
-                        "catppuccin-mocha"
-                    } else {
-                        "catppuccin-latte"
-                    };
-                    crate::theme::resolve_reader_theme(fid, &app.custom_themes)
+                    app.app_reader_theme()
                 } else {
                     crate::theme::resolve_reader_theme(&t.id, &app.custom_themes)
                 }

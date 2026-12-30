@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- **"Follow app theme" uses the app's theme.** On the computer the book's pages took the Catppuccin colours, light or dark, whatever theme the app had. With Yedu Day or Yedu Night, Catppuccin Frappé or Macchiato, they now match it.
+- **Read aloud panel: the *Audiobook…* button** no longer sticks out of the panel.
+
 ## [2026.12.30.02] - 2026-12-30
 
 ### Added

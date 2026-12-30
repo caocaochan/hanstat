@@ -1162,14 +1162,14 @@ impl YeduApp {
             return crate::theme::resolve_reader_theme(ov_id, &self.custom_themes);
         }
         if self.reader_prefs.follow_app_theme {
-            let follow_id = if self.dark_mode {
-                "catppuccin-mocha"
-            } else {
-                "catppuccin-latte"
-            };
-            return crate::theme::resolve_reader_theme(follow_id, &self.custom_themes);
+            return self.app_reader_theme();
         }
         crate::theme::resolve_reader_theme(&self.reader_theme_id, &self.custom_themes)
+    }
+
+    /// The reader theme with the colours of the app's own theme, for "Follow app theme".
+    pub fn app_reader_theme(&self) -> crate::theme::ReaderTheme {
+        *crate::theme::reader_theme_by_id(self.store.settings.theme.palette_id(self.system_dark))
     }
 
     /// Jump directly to a specific `Ctrl+F` search hit (exact chapter, paragraph, and page/slide).

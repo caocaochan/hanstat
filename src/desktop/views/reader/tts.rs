@@ -895,35 +895,35 @@ pub(super) fn render_tts_popover(
                         ),
                 )
                 .child(
+                    r_btn("rtts-select", "Select chapters…", false)
+                        .when(batch_snap.as_ref().is_some_and(|(_, s)| !s.2), |d| {
+                            d.opacity(0.45).cursor(CursorStyle::Arrow)
+                        })
+                        .when(batch_snap.as_ref().is_none_or(|(_, s)| s.2), |d| {
+                            d.on_click(cx.listener(|this, _, _, cx| {
+                                this.pick_tts_chapters(cx);
+                            }))
+                        }),
+                )
+                // In a row of their own: beside "Select chapters…" they ran out of the panel.
+                .child(
                     div()
                         .flex()
                         .gap(px(6.0))
                         .child(
-                            r_btn("rtts-select", "Select chapters…", false)
+                            r_btn_icon("rtts-exp-hb", Icon::Export, ".hbook…", false)
                                 .flex_1()
-                                .when(batch_snap.as_ref().is_some_and(|(_, s)| !s.2), |d| {
-                                    d.opacity(0.45).cursor(CursorStyle::Arrow)
-                                })
-                                .when(batch_snap.as_ref().is_none_or(|(_, s)| s.2), |d| {
-                                    d.on_click(cx.listener(|this, _, _, cx| {
-                                        this.pick_tts_chapters(cx);
-                                    }))
-                                }),
-                        )
-                        .child(
-                            r_btn_icon("rtts-exp-hb", Icon::Export, ".hbook…", false).on_click(
-                                cx.listener(|this, _, _, cx| {
+                                .on_click(cx.listener(|this, _, _, cx| {
                                     let inc = this.hbook_export_include_book;
                                     this.export_book_hbook(inc, cx);
-                                }),
-                            ),
+                                })),
                         )
                         .child(
-                            r_btn_icon("rtts-exp-mp3", Icon::Export, "Audiobook…", false).on_click(
-                                cx.listener(|this, _, _, cx| {
+                            r_btn_icon("rtts-exp-mp3", Icon::Export, "Audiobook…", false)
+                                .flex_1()
+                                .on_click(cx.listener(|this, _, _, cx| {
                                     this.export_book_audiobook_mp3(cx);
-                                }),
-                            ),
+                                })),
                         ),
                 )
                 .child(
