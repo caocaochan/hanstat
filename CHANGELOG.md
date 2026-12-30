@@ -1,9 +1,13 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.30.01] - 2026-12-30
 
 ### Fixed
 
+- **Android: 夜读 crashed when a book was opened** or a review was started in 2026.12.30.00, on phones and e-readers. Release builds are now checked for this kind of fault before they are published.
+- **Android: read aloud keeps playing in the background,** with the screen off or another app open, and has controls in the notification. Android used to stop it after about 10 seconds.
+- **Android: the card at the end of a chapter or book** is no longer covered by the bottom bar.
+- **Android: failures that were passed over in silence** are now shown where you would miss something, such as when Dropbox sync could not take something over or an edit could not be undone. The safety copy made before reading statistics are reset is now complete, and nothing is reset without it.
 - **Pre-generating audio with the local voice stopped at the same place in a chapter every time.** Some passages make the voice run on without an end. Such a passage is now read sentence by sentence, as normal playback does, and a sentence that still fails is skipped and counted instead of ending the whole job. Error messages in the Read aloud panel are no longer cut off.
 - **Pre-generating with the local voice uses *Parallel batch* as meant.** It now reads that many passages at once, where it used to read one after another. Passages follow the paragraphs of the book. While you listen to the local voice, one place stays free for it.
 - **Android: "Update" in reader presets could overwrite the wrong preset.** Each book now remembers which preset it uses, also after a restart, and "Update" changes that one. It isn't offered for a book that uses no preset or a deleted one. On e-readers the button names the preset it changes. Books changed before this update show no preset until you choose one again.
