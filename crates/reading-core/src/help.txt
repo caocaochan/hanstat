@@ -633,6 +633,7 @@ D:-|Enable DuChinese integration|Show the DuChinese catalogue and import actions
 @sync|App|Sync
 #Local network
 local-link|Sync on Wi-Fi|Pair a computer and phone for local transfer.|Start pairing on the computer and enter its code or scan the QR code on the phone.|phones on wi-fi sync with a computer Sync with a phone on Wi-Fi Back to Sync
+D:-|Allow 夜读 / Firewall settings|Let phones reach this computer when Windows Firewall blocks them.|Allow 夜读 needs Windows’ permission. Firewall settings opens Windows Security, where you can turn off blocking of all incoming connections.|windows firewall blocked phone did not answer
 D:refresh copy|New code / copy|Generate a fresh pairing code or copy the displayed words.|Use a new code if the old one expired.
 A:-|Scan QR code|Open the camera to read a pairing code.|Close camera returns to manual entry. Connect starts pairing.|return to scanner
 A:-|Remember this computer|Save this pairing to reconnect without entering a fresh code.
