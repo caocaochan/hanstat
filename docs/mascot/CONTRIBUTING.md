@@ -39,6 +39,6 @@ Keep these constraints in mind so your sheets pass automated checks:
 - **Minimum fill:** Every frame (all 108 cells in both sheets) must have **more than 800 non-transparent pixels**.
 - **Settings thumbnail crop:** The mascot picker crops **Row 0, Frame 0** of the day sheet to `x = 4..65`, `y = 5..75` (`62 × 71 px`), which must also contain > 800 non-transparent pixels. Center your character comfortably inside that box, with the head in the upper middle so speech bubbles line up beside it.
 
-**Seasonal hats:** A new design also needs a line in `HEADS` (`crates/reading-core/src/seasonal/mod.rs`): the middle of a hat's brim, its bottom edge and the hat's size, all in pixels of your sheet. If the head moves up in other frames than the existing sheets, add that to `head_lift` in the same file. The ignored test `hat_pictures` writes every hat for looking at.
+**Seasonal hats:** A new design also needs a line in `HEADS` (`crates/reading-core/src/seasonal/mod.rs`): the middle between the eyes (not of the hair), the bottom edge of a hat's brim and the hat's size, all in pixels of your sheet. If the head moves up in other frames than the existing sheets, add that to `head_lift` in the same file. The ignored test `hat_pictures` writes every hat for looking at.
 
 ## 4. Submitting your sprite sheets

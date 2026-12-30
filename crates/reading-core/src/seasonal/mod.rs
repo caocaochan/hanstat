@@ -262,13 +262,13 @@ fn head_lift(design: u8, row: u8, frame: usize) -> i16 {
     lifts[frame % FRAMES]
 }
 
-/// For each design the middle of a brim, its bottom edge, and the size of the headwear
+/// For each design the middle between the eyes, a brim's bottom edge, and the size of the headwear
 /// in percent of its drawn size: all in pixels of the design's own sheet, which has
 /// one or two for each unit of the 70×78 layout (`source_density`). Day and night
 /// sheets share the same face placement.
 #[rustfmt::skip]
 const HEADS: [(u8, u8, u16); DESIGNS as usize] = [
-    (80, 70, 270), // WWX Chibi
+    (87, 70, 270), // WWX Chibi
     (35, 25, 100), // Konghou
     (34, 24, 100), // Sword
     (35, 25, 100), // Fan
@@ -279,23 +279,23 @@ const HEADS: [(u8, u8, u16); DESIGNS as usize] = [
     (36, 25, 100), // WL Ascend
     (36, 25, 100), // WL Demon
     (36, 25, 100), // WL Purple
-    (34, 26, 100), // Samurai
-    (35, 28, 100), // Onmyoji
+    (35, 26, 100), // Samurai
+    (34, 28, 100), // Onmyoji
     (38, 29, 100), // Kabuto
     (36, 24, 100), // Miko
     (44, 26, 100), // Sakura
-    (36, 28, 100), // Kitsune
-    (38, 28, 100), // Hinako
+    (35, 28, 100), // Kitsune
+    (39, 28, 100), // Hinako
     (35, 29, 100), // Seonbi
     (35, 29, 100), // Musa
     (34, 29, 100), // Hwarang
     (42, 28, 100), // Hwagwan
     (36, 28, 100), // Dangui
-    (36, 27, 100), // Janggu
+    (37, 27, 100), // Janggu
     (40, 29, 100), // Detective
     (34, 28, 100), // Knight
     (36, 28, 100), // Bard
-    (39, 27, 100), // Regency
+    (40, 27, 100), // Regency
     (39, 27, 100), // Wonderland
     (36, 27, 100), // Oxford
     (36, 28, 100), // Caballero
@@ -311,23 +311,23 @@ const HEADS: [(u8, u8, u16); DESIGNS as usize] = [
     (37, 28, 100), // Bollenhut
     (38, 27, 100), // Märchen
     (35, 28, 100), // Mousquetaire
-    (40, 27, 100), // Peintre
+    (39, 27, 100), // Peintre
     (38, 27, 120), // Pâtissier
     (40, 27, 100), // Versailles
-    (36, 27, 100), // Parisienne
+    (35, 27, 100), // Parisienne
     (39, 27, 100), // Provençale
     (72, 35, 160), // Silat
-    (77, 35, 145), // Dalang
+    (78, 35, 145), // Dalang
     (72, 34, 160), // Angklung
-    (71, 35, 160), // Kebaya
+    (72, 35, 160), // Kebaya
     (72, 36, 165), // Batik
     (71, 37, 160), // Bali
-    (73, 38, 140), // Hua Cheng
+    (71, 38, 140), // Hua Cheng
     (70, 38, 135), // Xie Lian
     (78, 69, 280), // Hua Cheng Chibi
-    (73, 67, 290), // Xie Lian Chibi
-    (60, 66, 270), // LWJ Chibi
-    (78, 40, 140), // Wei Wuxian
+    (72, 67, 290), // Xie Lian Chibi
+    (59, 66, 270), // LWJ Chibi
+    (77, 40, 140), // Wei Wuxian
     (66, 39, 130), // Lan Wangji
 ];
 
