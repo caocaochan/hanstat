@@ -21,7 +21,6 @@ internal const val DropboxAppKey = "7uvxsvd5x9vuysi"
 internal const val DropboxAndroidRedirectUri = "yedu://dropbox/callback"
 internal const val DropboxOAuthAuthorizeUrl = "https://www.dropbox.com/oauth2/authorize"
 internal const val DropboxOAuthTokenUrl = "https://api.dropboxapi.com/oauth2/token"
-internal const val DropboxOAuthScopes = "files.metadata.read files.content.read files.content.write"
 internal const val DropboxStateVersion = 1
 internal const val DropboxDevicesFolder = "/devices"
 internal const val DropboxBooksFolder = "/books"

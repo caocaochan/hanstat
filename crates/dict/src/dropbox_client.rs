@@ -99,9 +99,18 @@ fn refused(status: u16, body: &[u8]) -> String {
         "It is no longer in Dropbox.".into()
     } else if what.contains("disallowed_name") || what.contains("malformed_path") {
         "Dropbox doesn’t accept this file name.".into()
+    } else if what.starts_with("missing_scope") {
+        "This Dropbox sign-in doesn’t allow it. Connect Dropbox again.".into()
     } else {
         format!("Dropbox refused it ({status} {what}).")
     }
+}
+
+/// The sign-in is good, but was not given the permission for this request.
+fn lacks_permission(a: &Answer) -> bool {
+    let v: Value = serde_json::from_slice(&a.body).unwrap_or_default();
+    let what = v["error_summary"].as_str().unwrap_or("");
+    a.status == 401 && (v["error"][".tag"] == "missing_scope" || what.starts_with("missing_scope"))
 }
 
 /// What Dropbox says about an upload session.
@@ -291,7 +300,8 @@ impl Client {
                 seconds,
                 max,
             })?;
-            if answer.status != 401 {
+            // A new access token has the same permissions as the old one.
+            if answer.status != 401 || lacks_permission(&answer) {
                 return Ok(answer);
             }
         }
@@ -400,7 +410,8 @@ impl Client {
         }
     }
 
-    /// Whose Dropbox it is: `Name (address)`.
+    /// Whose Dropbox it is: `Name (address)`. `None` also for a sign-in that
+    /// may not know.
     pub fn account(&self) -> Option<String> {
         let a = self.rpc("users/get_current_account", None).ok()?;
         let v: Value = serde_json::from_slice(&a.body).ok()?;
@@ -573,6 +584,33 @@ mod tests {
         assert_eq!(c.account().unwrap(), "Test (test@example.com)");
         assert_eq!(c.free(), Some(1 << 40));
         assert!(c.ended().is_none());
+    }
+
+    #[test]
+    fn a_missing_permission_is_not_the_end() {
+        let fake = Arc::new(FakeDropbox::default());
+        fake.set(|f| f.no_account_info = true);
+        let c = client(&fake);
+        assert_eq!((c.account(), c.free()), (None, None));
+        assert!(c.ended().is_none());
+        let log = fake.set(|f| std::mem::take(&mut f.log));
+        assert_eq!(
+            log,
+            [
+                "oauth2/token",
+                "users/get_current_account",
+                "users/get_space_usage"
+            ],
+            "asking again doesn't help"
+        );
+        c.put("/a", b"1").unwrap();
+        assert_eq!(c.list("").unwrap().len(), 1);
+
+        // Access was removed in the middle.
+        fake.set(|f| (f.token, f.signed_out) = (f.token + 1, true));
+        assert_eq!(c.account(), None);
+        assert_eq!(c.ended(), Some(End::SignIn));
+        assert_eq!(c.put("/b", b"1").unwrap_err(), End::SignIn.text());
     }
 
     #[test]

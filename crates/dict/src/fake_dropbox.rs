@@ -29,6 +29,8 @@ pub struct State {
     /// The access token that counts.
     pub token: u32,
     pub signed_out: bool,
+    /// The sign-in has no permission `account_info.read`.
+    pub no_account_info: bool,
     pub offline: bool,
     /// Go offline after so many more requests.
     pub offline_after: Option<u32>,
@@ -157,6 +159,11 @@ impl State {
             .push(format!("{what}{at} {path}").trim_end().to_owned());
         if header("Authorization") != Some(format!("Bearer t{}", self.token)) {
             return answer(401, &json!({"error_summary": "expired_access_token/"}));
+        }
+        if self.no_account_info && what.starts_with("users/") {
+            let scope = json!({".tag": "missing_scope", "required_scope": "account_info.read"});
+            let body = json!({"error_summary": "missing_scope/..", "error": scope});
+            return answer(401, &body);
         }
         if self.busy > 0 {
             self.busy -= 1;

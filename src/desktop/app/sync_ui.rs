@@ -142,10 +142,13 @@ impl YeduApp {
                         }
                         let n = books.len();
                         app.dropbox_cloud_books = books;
-                        app.dropbox_status = Some(format!(
-                            "{} in Dropbox",
-                            crate::sync_status::count(n, "book", "books")
-                        ));
+                        app.dropbox_status = Some(match n {
+                            0 => "There are no books in Dropbox.".to_owned(),
+                            n => format!(
+                                "{} in Dropbox",
+                                crate::sync_status::count(n, "book", "books")
+                            ),
+                        });
                     }
                     Err(e) => {
                         app.dropbox_status = Some(e.clone());

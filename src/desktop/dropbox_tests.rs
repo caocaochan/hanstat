@@ -483,6 +483,30 @@ fn lan_and_dropbox_peer() {
 }
 
 #[test]
+fn the_list_of_books_needs_no_account_name() {
+    let fake = Arc::new(FakeDropbox::default());
+    fake.set(|f| f.no_account_info = true);
+    let client = Client::new(fake.clone(), "refresh");
+    let here = HashMap::from([("a".repeat(64), "雾渡".to_owned())]);
+    assert_eq!(client.account(), None);
+    assert!(cloud_books(&client, &here).unwrap().is_empty());
+    for id in ["a", "b"] {
+        let path = format!("/books/{}.epub", id.repeat(64));
+        client.put(&path, b"book").unwrap();
+    }
+    let books = cloud_books(&client, &here).unwrap();
+    let rows: Vec<_> = books
+        .iter()
+        .map(|b| (b.title.as_str(), b.local_present))
+        .collect();
+    assert_eq!(rows, [("bbbbbbbbbbbb.epub", false), ("雾渡", true)]);
+
+    fake.set(|f| (f.token, f.signed_out) = (1, true));
+    let error = cloud_books(&client, &here).unwrap_err();
+    assert_eq!(error, hanstat::dict::dropbox_client::End::SignIn.text());
+}
+
+#[test]
 fn what_the_user_changes_during_a_sync_stays() {
     let mut out = super::DropboxSyncOutcome {
         applied_skip_hapax: Some(true),

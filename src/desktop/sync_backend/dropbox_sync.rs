@@ -2366,13 +2366,21 @@ pub fn list_dropbox_cloud_books_blocking(
     local_titles: &HashMap<String, String>,
 ) -> Result<(Option<String>, Vec<CloudBookEntry>), String> {
     let (client, token) = signed_in(Arc::default())?;
+    let books = cloud_books(&client, local_titles)?;
+    // Only for show, so the list doesn't depend on it.
     let account_label = client.account();
     if let Some(label) = &account_label
         && refresh_token().as_deref() == Some(token.as_str())
     {
         let _ = update_dropbox_config(|cfg| cfg.account_label.clone_from(label));
     }
+    Ok((account_label, books))
+}
 
+pub(super) fn cloud_books(
+    client: &Client,
+    local_titles: &HashMap<String, String>,
+) -> Result<Vec<CloudBookEntry>, String> {
     let mut titles: HashMap<String, String> = local_titles.clone();
     if let Ok(dev_entries) = client.list(DEVICES_FOLDER) {
         for f in dev_entries {
@@ -2421,7 +2429,7 @@ pub fn list_dropbox_cloud_books_blocking(
             .cmp(&b.local_present)
             .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
     });
-    Ok((account_label, out))
+    Ok(out)
 }
 
 /// Download a book the user picked and add it to the Library's folder.

@@ -1281,6 +1281,23 @@ mod tests {
     }
 
     #[test]
+    fn dictionaries_go_up_when_the_free_space_may_not_be_known() {
+        use crate::dropbox_client::Client;
+        let t = tempfile::tempdir().unwrap();
+        let app = t.path();
+        for id in ["a", "b", "c"] {
+            dict(&app.join("dictionaries"), id, id, "1", "");
+        }
+        let fake = std::sync::Arc::new(crate::testing::FakeDropbox::default());
+        fake.set(|f| f.no_account_info = true);
+        let cloud = Client::new(fake.clone(), "refresh");
+        let mut marks = LocalSyncTombstones::default();
+        let r = folders(app).sync_cloud(&cloud, &everything(), &mut marks, 0);
+        assert_eq!((r.uploaded, r.ask), (3, None), "{:?}", r.warnings);
+        assert!(cloud.ended().is_none(), "the sync goes on");
+    }
+
+    #[test]
     fn only_wanted_offers_are_taken_over_lan() {
         let t = tempfile::tempdir().unwrap();
         let (pc, phone) = (t.path().join("pc"), t.path().join("phone"));

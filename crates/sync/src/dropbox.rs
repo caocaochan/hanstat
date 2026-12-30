@@ -33,7 +33,10 @@ pub const DESKTOP_REDIRECT_URI: &str = "http://127.0.0.1:41836/callback";
 pub const ANDROID_REDIRECT_URI: &str = "yedu://dropbox/callback";
 pub const OAUTH_AUTHORIZE_URL: &str = "https://www.dropbox.com/oauth2/authorize";
 pub const OAUTH_TOKEN_URL: &str = "https://api.dropboxapi.com/oauth2/token";
-pub const OAUTH_SCOPES: &str = "files.metadata.read files.content.read files.content.write";
+/// `account_info.read` is for the name of the account and the free space only.
+/// Sign-ins from before 2026-12-30 don't have it, and can't get it later.
+pub const OAUTH_SCOPES: &str =
+    "account_info.read files.metadata.read files.content.read files.content.write";
 pub const STATE_VERSION: u32 = 1;
 pub const DEVICES_FOLDER: &str = "/devices";
 pub const BOOKS_FOLDER: &str = "/books";
@@ -749,6 +752,7 @@ mod tests {
         let url = authorize_url(DESKTOP_REDIRECT_URI, "abc123", "st-1");
         assert!(url.contains(&format!("client_id={APP_KEY}")));
         assert!(url.contains("token_access_type=offline"));
+        assert!(url.contains("account_info.read"));
         assert!(url.contains("code_challenge_method=S256"));
         assert!(url.contains("code_challenge=abc123"));
         assert!(url.contains("state=st-1"));
