@@ -32,6 +32,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -42,6 +43,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -105,6 +107,7 @@ import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -278,6 +281,8 @@ private class ReaderHudState {
     var scrollPercent by mutableIntStateOf(0)
     var charsRead by mutableIntStateOf(0)
     var readingSeconds by mutableIntStateOf(0)
+    /** How many pixels the shown bottom bar covers of the page. */
+    var barOverPage by mutableIntStateOf(0)
     var charDebt: Int = 0
     var liveOffset: Int = 0
     var pageTurns: Int = 0
@@ -2495,34 +2500,23 @@ internal fun ReaderScreen(
                     }
                 )
                 }
-                if (onPrepareNextChapter != null && visible.chapter < book.chapters.lastIndex && peek == null && isPageReady) {
-                    PrepareNextChapterPill(
-                        hud = hud,
-                        lookupState = lookupState,
-                        visualNovel = layout.visualNovel,
-                        vnAtEnd = vnSlides.isNotEmpty() && vnSlideIndex >= vnSlides.lastIndex,
-                        isContinuous = isContinuous,
-                        palette = p,
-                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp),
-                        onClick = { onPrepareNextChapter(visible.chapter + 1) },
-                    )
-                }
-                // Visual Novel mode and scrolling have it below the text.
-                if (onMarkBookRead != null && visible.chapter == book.chapters.lastIndex && peek == null && isPageReady &&
-                    !layout.visualNovel && !isContinuous
-                ) {
-                    EndOfBookOffer(
-                        hud = hud,
-                        lookupState = lookupState,
-                        controller = viewportController,
-                        state = endOffer,
-                        isBookRead = isBookRead,
-                        palette = p,
-                        modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 14.dp).padding(bottom = 14.dp),
-                        onMarkBookRead = onMarkBookRead,
-                        onClose = { endOffer = false },
-                    )
-                }
+                ReaderChapterEnd(
+                    hud = hud,
+                    lookupState = lookupState,
+                    controller = viewportController,
+                    chapter = visible.chapter,
+                    lastChapter = book.chapters.lastIndex,
+                    ready = peek == null && isPageReady,
+                    visualNovel = layout.visualNovel,
+                    vnAtEnd = vnSlides.isNotEmpty() && vnSlideIndex >= vnSlides.lastIndex,
+                    isContinuous = isContinuous,
+                    endOffer = endOffer,
+                    isBookRead = isBookRead,
+                    palette = p,
+                    onPrepareNextChapter = onPrepareNextChapter,
+                    onMarkBookRead = onMarkBookRead,
+                    onCloseOffer = { endOffer = false },
+                )
                 }
                 OverlayReaderControls(shown = !fullscreen, animate = animateBars, towardTop = false) {
                     HorizontalDivider(color = p.border.soft(0.6f))
@@ -2608,6 +2602,7 @@ internal fun ReaderScreen(
             val pageTop = fsTop.height
             val pageBottom = fsBottom.height
             val pageHeight = (constraints.maxHeight - pageTop - pageBottom).coerceAtLeast(0)
+            hud.barOverPage = (bottom.height - pageBottom).coerceAtLeast(0)
             val pageView = viewport.measure(Constraints.fixed(constraints.maxWidth, pageHeight))
             layout(constraints.maxWidth, constraints.maxHeight) {
                 pageView.placeRelative(0, pageTop)
@@ -3798,6 +3793,61 @@ private fun GoalGlow(start: Long, onDone: () -> Unit) {
     }
 }
 
+/**
+ * What a chapter's last page offers: preparing the next chapter, or marking the book as read.
+ *
+ * Keep these conditions out of `ReaderScreen`'s layout lambda. It captures over 230 variables, and with them
+ * inline R8 9.5.29 loaded `isContinuous` on one branch only, so Android rejected the whole class (VerifyError)
+ * in release builds.
+ */
+@Composable
+private fun BoxScope.ReaderChapterEnd(
+    hud: ReaderHudState,
+    lookupState: ReaderLookupState,
+    controller: ReaderViewportController,
+    chapter: Int,
+    lastChapter: Int,
+    ready: Boolean,
+    visualNovel: Boolean,
+    vnAtEnd: Boolean,
+    isContinuous: Boolean,
+    endOffer: Boolean?,
+    isBookRead: Boolean,
+    palette: YeduPalette,
+    onPrepareNextChapter: ((Int) -> Unit)?,
+    onMarkBookRead: (() -> Unit)?,
+    onCloseOffer: () -> Unit,
+) {
+    if (!ready) return
+    val aboveBar = Modifier.align(Alignment.BottomCenter).offset { IntOffset(0, -hud.barOverPage) }
+    if (onPrepareNextChapter != null && chapter < lastChapter) {
+        PrepareNextChapterPill(
+            hud = hud,
+            lookupState = lookupState,
+            visualNovel = visualNovel,
+            vnAtEnd = vnAtEnd,
+            isContinuous = isContinuous,
+            palette = palette,
+            modifier = aboveBar.padding(bottom = 14.dp),
+            onClick = { onPrepareNextChapter(chapter + 1) },
+        )
+    }
+    // Visual Novel mode and scrolling have it below the text.
+    if (onMarkBookRead != null && chapter == lastChapter && !visualNovel && !isContinuous) {
+        EndOfBookOffer(
+            hud = hud,
+            lookupState = lookupState,
+            controller = controller,
+            state = endOffer,
+            isBookRead = isBookRead,
+            palette = palette,
+            modifier = aboveBar.padding(horizontal = 14.dp).padding(bottom = 14.dp),
+            onMarkBookRead = onMarkBookRead,
+            onClose = onCloseOffer,
+        )
+    }
+}
+
 /** Isolated composable so reading `hud.page`, `hud.scrollPercent`, and `lookupState.visible` never recomposes `ReaderScreen`. */
 @Composable
 private fun PrepareNextChapterPill(
@@ -3853,7 +3903,8 @@ private fun EndOfBookOffer(
     val page = hud.page
     if (page == null || page.next != null || lookupState.visible) return
     val needed = with(LocalDensity.current) { 64.dp.toPx() + 48.sp.toPx() }
-    val hasRoom = remember(page) { controller.roomBelowPage() >= needed }
+    val room = remember(page) { controller.roomBelowPage() }
+    val hasRoom = room >= needed + hud.barOverPage
     if (state ?: (hasRoom && !isBookRead)) EndOfBookBanner(isBookRead, palette, onMarkBookRead, modifier, onClose)
 }
 
