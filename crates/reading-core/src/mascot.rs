@@ -8,7 +8,7 @@ use crate::lang::Lang;
 pub const FRAME_W: u32 = 70;
 pub const FRAME_H: u32 = 78;
 pub const FRAMES: usize = 12;
-pub const DESIGNS: u8 = 58;
+pub const DESIGNS: u8 = 61;
 
 pub const SCALE_MIN: u8 = 1;
 pub const SCALE_MAX: u8 = 5;
@@ -102,8 +102,26 @@ pub const YUNJIAN_LINES: [&str; EXCLUSIVE_COUNT] = [
     "我尽力了，你们看看可还行？",
 ];
 
+// Short excerpts from 魔道祖师 and 陈情令. Sources in assets/mascot/flute-guqin.
+pub const WUXIAN_LINES: [&str; EXCLUSIVE_COUNT] = [
+    "蓝湛，看我，快看我！",
+    "天子笑，分你一坛，当做没看见我行不行？",
+    "是非在己，毁誉由人，得失不论。",
+    "管他熙熙攘攘阳关道，偏要那一条独木桥走到黑！",
+    "你特别好，我喜欢你。",
+];
+pub const WANGJI_LINES: [&str; EXCLUSIVE_COUNT] = [
+    "云深不知处禁酒。",
+    "未知全貌，不予置评。",
+    "魏婴，跟我回姑苏。",
+    "我想带一人回云深不知处，带回去，藏起来。",
+    "我有悔，不夜天，没有和你在一起。",
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExclusiveVoice {
+    Wuxian,
+    Wangji,
     WangLin,
     Zhaoye,
     Yunjian,
@@ -112,6 +130,8 @@ pub enum ExclusiveVoice {
 impl ExclusiveVoice {
     pub fn lines(self) -> &'static [&'static str; EXCLUSIVE_COUNT] {
         match self {
+            Self::Wuxian => &WUXIAN_LINES,
+            Self::Wangji => &WANGJI_LINES,
             Self::WangLin => &WANGLIN_LINES,
             Self::Zhaoye => &ZHAOYE_LINES,
             Self::Yunjian => &YUNJIAN_LINES,
@@ -120,6 +140,8 @@ impl ExclusiveVoice {
 
     pub fn stem(self) -> &'static str {
         match self {
+            Self::Wuxian => "wuxian",
+            Self::Wangji => "wangji",
             Self::WangLin => "wanglin",
             Self::Zhaoye => "zhaoye",
             Self::Yunjian => "yunjian",
@@ -129,6 +151,8 @@ impl ExclusiveVoice {
 
 pub const fn exclusive_voice(design: u8) -> Option<ExclusiveVoice> {
     match design {
+        1 | 60 => Some(ExclusiveVoice::Wuxian),
+        59 | 61 => Some(ExclusiveVoice::Wangji),
         55 | 57 => Some(ExclusiveVoice::Zhaoye),
         56 | 58 => Some(ExclusiveVoice::Yunjian),
         _ if is_wanglin(design) => Some(ExclusiveVoice::WangLin),
@@ -139,7 +163,7 @@ pub const fn exclusive_voice(design: u8) -> Option<ExclusiveVoice> {
 /// Source pixels per axis in one unit of the common 70×78 layout.
 pub const fn source_density(design: u8) -> u8 {
     match design {
-        49..=58 => 2,
+        1 | 49..=61 => 2,
         _ => 1,
     }
 }
@@ -411,7 +435,7 @@ pub const fn is_female(design: u8) -> bool {
 /// Canonical short display name for each 1-based mascot design.
 pub const DESIGN_NAMES: [&str; DESIGNS as usize] = [
     // Chinese (1..=11)
-    "Flute",
+    "WWX Chibi",
     "Konghou",
     "Sword",
     "Fan",
@@ -477,6 +501,9 @@ pub const DESIGN_NAMES: [&str; DESIGNS as usize] = [
     "Yunjian",
     "Zhaoye Chibi",
     "Yunjian Chibi",
+    "LWJ Chibi",
+    "Wei Wuxian",
+    "Lan Wangji",
 ];
 
 /// Language group for a 1-based mascot design.
@@ -500,9 +527,13 @@ pub const fn design_lang(design: u8) -> Lang {
     }
 }
 
-/// Picker order follows stable IDs. A language can have multiple runs.
+/// Keep the chibi pair together without renumbering saved and synced designs.
 pub fn designs_for_lang(lang: Lang) -> impl Iterator<Item = u8> {
-    (1..=DESIGNS).filter(move |&d| design_lang(d) == lang)
+    [1, 59]
+        .into_iter()
+        .chain(2..=58)
+        .chain(60..=DESIGNS)
+        .filter(move |&d| design_lang(d) == lang)
 }
 
 /// Short display name for a 1-based mascot design.
@@ -583,7 +614,10 @@ pub fn line_text(design: u8, idx: usize) -> &'static str {
 /// Whether `design` plays a musical instrument during the idle `ROW_FLUTE` animation
 /// (floating music notes) vs brandishing a weapon/staff (pixel-art weapon glints).
 pub const fn is_musical_design(design: u8) -> bool {
-    matches!(design, 1 | 2 | 6 | 15 | 23 | 24 | 32 | 36 | 38 | 51)
+    matches!(
+        design,
+        1 | 2 | 6 | 15 | 23 | 24 | 32 | 36 | 38 | 51 | 59..=61
+    )
 }
 
 pub fn goal_met_text(design: u8) -> &'static str {
@@ -1091,8 +1125,12 @@ mod tests {
     }
 
     #[test]
-    fn lantern_and_crane_keep_the_chinese_voice_and_their_own_quotes() {
+    fn exclusive_pairs_keep_the_chinese_voice_and_their_own_quotes() {
         for (d, lines) in [
+            (1, WUXIAN_LINES),
+            (59, WANGJI_LINES),
+            (60, WUXIAN_LINES),
+            (61, WANGJI_LINES),
             (55, ZHAOYE_LINES),
             (56, YUNJIAN_LINES),
             (57, ZHAOYE_LINES),
@@ -1107,7 +1145,7 @@ mod tests {
                 let idx = bags.next_for(d, true);
                 seen[idx] = true;
                 let expected = if idx < DAY_LINES + NIGHT_LINES {
-                    line_text(1, idx)
+                    line_text(3, idx)
                 } else {
                     lines[idx - DAY_LINES - NIGHT_LINES]
                 };
@@ -1115,9 +1153,17 @@ mod tests {
             }
             assert!(seen.into_iter().all(|s| s));
         }
-        assert_eq!(line_text(1, 26), ZH_DAY_LINES[0]);
+        assert_eq!(line_text(3, 26), ZH_DAY_LINES[0]);
         assert_eq!(line_text(8, 26), WANGLIN_LINES[0]);
-        assert_eq!(designs_for_lang(Lang::Zh).count(), 15);
+        assert_eq!(
+            designs_for_lang(Lang::Zh).collect::<Vec<_>>(),
+            [
+                1, 59, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 55, 56, 57, 58, 60, 61
+            ]
+        );
+        for d in [1, 59, 60, 61] {
+            assert!(is_musical_design(d));
+        }
     }
 
     #[test]

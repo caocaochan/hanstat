@@ -1593,7 +1593,7 @@ private fun WizardPersonalizeBody(
                     Spacer(Modifier.height(8.dp))
                 }
                 val matchingDesigns = remember(activeTab) {
-                    (1..MASCOT_DESIGNS).filter { mascotDesignLangTag(it) == activeTab }
+                    mascotLangTabs().firstOrNull { it.tag == activeTab }?.designs.orEmpty()
                 }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     matchingDesigns.forEach { d ->

@@ -251,7 +251,7 @@ impl Season {
 // Centre of the brim and its bottom edge in 70×78 layout units, in
 // design-number order. Day and night sheets share the same face placement.
 const BRIMS: [(u8, u8); DESIGNS as usize] = [
-    (31, 28),
+    (40, 35),
     (35, 25),
     (34, 24),
     (35, 25),
@@ -310,6 +310,10 @@ const BRIMS: [(u8, u8); DESIGNS as usize] = [
     (35, 15),
     (39, 34),
     (36, 33),
+    // Guqin chibi follows the original 58 IDs. The flute chibi is the new default.
+    (31, 33),
+    (38, 19),
+    (33, 18),
 ];
 
 #[cfg(test)]

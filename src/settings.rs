@@ -452,6 +452,9 @@ pub enum MascotDesign {
     Design56,
     Design57,
     Design58,
+    Design59,
+    Design60,
+    Design61,
 }
 
 impl MascotDesign {
@@ -514,6 +517,9 @@ impl MascotDesign {
         Self::Design56,
         Self::Design57,
         Self::Design58,
+        Self::Design59,
+        Self::Design60,
+        Self::Design61,
     ];
 
     pub fn label(self) -> &'static str {
@@ -576,6 +582,9 @@ impl MascotDesign {
             Self::Design56 => "Design 56",
             Self::Design57 => "Design 57",
             Self::Design58 => "Design 58",
+            Self::Design59 => "Design 59",
+            Self::Design60 => "Design 60",
+            Self::Design61 => "Design 61",
         }
     }
 

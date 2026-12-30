@@ -107,7 +107,7 @@ private const val FLUTE_FOR = 7.0
 private const val BASE_LINES = 26
 
 /** The desktop's designs (`MascotDesign`), with sheets `mascot_dN_day/night`. */
-internal const val MASCOT_DESIGNS = 58
+internal const val MASCOT_DESIGNS = 61
 private fun isJapanese(design: Int) = io.github.caocaochan.hanstat.readerbridge.mascotIsJapanese(design.toUByte())
 private fun isKorean(design: Int) = io.github.caocaochan.hanstat.readerbridge.mascotIsKorean(design.toUByte())
 private fun isEnglish(design: Int) = io.github.caocaochan.hanstat.readerbridge.mascotIsEnglish(design.toUByte())

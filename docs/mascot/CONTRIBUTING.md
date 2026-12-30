@@ -5,12 +5,11 @@ Want to add a new mascot to 夜读? Each mascot is a pair of pixel-art PNG sprit
 ## 1. File format & size
 
 - **Two files per mascot:** `<name>-day.png` and `<name>-night.png`
-- **Dimensions:** exactly **840 × 702 px** (`12` columns × `9` rows)
-- **Frame size:** **70 × 78 px** per cell
-- **Format:** RGBA PNG with a **transparent background** (`alpha = 0`). Transparent pixels let clicks pass through to the app underneath.
+- Use 12 columns and 9 rows. A 70 × 78 frame gives an 840 × 702 sheet. A 140 × 156 frame gives a 1680 × 1404 sheet and needs a source density of 2 in `reading-core`.
+- Use indexed or RGBA PNG with a transparent background and fully opaque art. Both renderers round up to a whole number of device pixels per source pixel.
 - **Pixel art style:** Sprites are drawn with nearest-neighbour scaling (`2×` on standard displays), so keep pixels crisp with no anti-aliasing or blur. Adding a 1 px light outer rim around the dark outline (existing sheets use `#e6e9f5` for day and `#aab4ec` for night) keeps the character legible on both light and dark themes.
 
-See [sheet.png](../../assets/mascot/sheet.png) / [night.png](../../assets/mascot/night.png) or [konghou-day.png](../../assets/mascot/konghou-day.png) for reference.
+See the default chibi flutist’s [day](../../assets/mascot/flute-guqin/wuxian-chibi-day.png) and [night](../../assets/mascot/flute-guqin/wuxian-chibi-night.png) sheets for a 2× example, or [Konghou](../../assets/mascot/konghou-day.png) for 1×.
 
 ## 2. Sprite sheet layout
 
@@ -31,6 +30,8 @@ Each row has **12 frames** (columns `0–11`) forming one seamless sway loop (ha
 **Day vs. Night:** During night hours (18:00–06:00 by default), the app switches to `<name>-night.png` and draws animated fireflies behind the mascot. Existing night sheets use cooler moonlit shading with a book and glowing firefly bag (囊萤夜读), though any night-themed variation works.
 
 ## 3. Rules enforced by tests
+
+The measurements below are in 70 × 78 layout units. Multiply crop coordinates and dimensions by the source density and the minimum fill by its square. Keep at least one transparent source pixel around each frame.
 
 Keep these constraints in mind so your sheets pass automated checks:
 

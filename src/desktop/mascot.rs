@@ -1069,6 +1069,8 @@ fn exclusive_clips(
         };
     }
     match voice {
+        ExclusiveVoice::Wuxian => clips!("../../assets/mascot/flute-guqin/wuxian-"),
+        ExclusiveVoice::Wangji => clips!("../../assets/mascot/flute-guqin/wangji-"),
         ExclusiveVoice::WangLin => clips!("../../assets/mascot/wanglin/line-"),
         ExclusiveVoice::Zhaoye => clips!("../../assets/mascot/lantern-crane/zhaoye-"),
         ExclusiveVoice::Yunjian => clips!("../../assets/mascot/lantern-crane/yunjian-"),
@@ -1631,8 +1633,30 @@ pub fn play_goal_met_chime() {
 
 fn sheet_bytes(design: MascotDesign, night: bool) -> &'static [u8] {
     match (design, night) {
-        (MascotDesign::Design1, false) => include_bytes!("../../assets/mascot/sheet.png"),
-        (MascotDesign::Design1, true) => include_bytes!("../../assets/mascot/night.png"),
+        (MascotDesign::Design1, false) => {
+            include_bytes!("../../assets/mascot/flute-guqin/wuxian-chibi-day.png")
+        }
+        (MascotDesign::Design1, true) => {
+            include_bytes!("../../assets/mascot/flute-guqin/wuxian-chibi-night.png")
+        }
+        (MascotDesign::Design59, false) => {
+            include_bytes!("../../assets/mascot/flute-guqin/wangji-chibi-day.png")
+        }
+        (MascotDesign::Design59, true) => {
+            include_bytes!("../../assets/mascot/flute-guqin/wangji-chibi-night.png")
+        }
+        (MascotDesign::Design60, false) => {
+            include_bytes!("../../assets/mascot/flute-guqin/wuxian-day.png")
+        }
+        (MascotDesign::Design60, true) => {
+            include_bytes!("../../assets/mascot/flute-guqin/wuxian-night.png")
+        }
+        (MascotDesign::Design61, false) => {
+            include_bytes!("../../assets/mascot/flute-guqin/wangji-day.png")
+        }
+        (MascotDesign::Design61, true) => {
+            include_bytes!("../../assets/mascot/flute-guqin/wangji-night.png")
+        }
         (MascotDesign::Design2, false) => include_bytes!("../../assets/mascot/konghou-day.png"),
         (MascotDesign::Design2, true) => include_bytes!("../../assets/mascot/konghou-night.png"),
         (MascotDesign::Design3, false) => include_bytes!("../../assets/mascot/jian-day.png"),
@@ -3559,21 +3583,10 @@ fn render_mascot_overlay_inner(
                 let ox: f32 = bounds.origin.x.into();
                 let oy: f32 = f32::from(bounds.origin.y) - hop_dy;
                 if show_flute_fx {
-                    match design {
-                        MascotDesign::Design1
-                        | MascotDesign::Design2
-                        | MascotDesign::Design6
-                        | MascotDesign::Design15
-                        | MascotDesign::Design23
-                        | MascotDesign::Design24
-                        | MascotDesign::Design32
-                        | MascotDesign::Design36
-                        | MascotDesign::Design38 => {
-                            paint_notes(window, ox, oy, sprite_px, quiet_secs, accent);
-                        }
-                        _ => {
-                            paint_glints(window, ox, oy, sprite_px, quiet_secs, glint_colors);
-                        }
+                    if core_mascot::is_musical_design(design.number()) {
+                        paint_notes(window, ox, oy, sprite_px, quiet_secs, accent);
+                    } else {
+                        paint_glints(window, ox, oy, sprite_px, quiet_secs, glint_colors);
                     }
                 }
                 if show_cheer_fx {
@@ -3713,7 +3726,7 @@ mod tests {
             for i in 0..base {
                 assert_eq!(
                     bundled_line(design, i),
-                    bundled_line(MascotDesign::Design1, i)
+                    bundled_line(MascotDesign::Design3, i)
                 );
             }
             for i in 0..core_mascot::EXCLUSIVE_COUNT {
@@ -3721,7 +3734,7 @@ mod tests {
                 assert_eq!(text, core_mascot::line_text(design.number(), base + i));
                 let s = clip_secs(clip);
                 assert!((0.3..=5.2).contains(&s), "{text}: {s}s");
-                if design.number() >= 55 {
+                if voice != core_mascot::ExclusiveVoice::WangLin {
                     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                         .join("android/app/src/main/res/raw")
                         .join(format!("mascot_{}_{:02}.ogg", voice.stem(), i + 1));
@@ -3883,10 +3896,14 @@ mod tests {
     #[test]
     fn mascot_pixel_scale_rounds_up_and_preserves_every_texel() {
         for (design, density) in [
+            (MascotDesign::Design1, 2),
             (MascotDesign::Design12, 1),
             (MascotDesign::Design49, 2),
             (MascotDesign::Design55, 2),
             (MascotDesign::Design58, 2),
+            (MascotDesign::Design59, 2),
+            (MascotDesign::Design60, 2),
+            (MascotDesign::Design61, 2),
         ] {
             let sheet = decode_sheet(design, false).unwrap();
             for dpr in [1.0, 1.25, 1.5, 1.75, 2.0, 2.625] {
@@ -3916,7 +3933,10 @@ mod tests {
 
     #[test]
     fn mascot_sheets_meet_contributing_rules() {
-        for design in MascotDesign::ALL.into_iter().skip(11) {
+        for design in MascotDesign::ALL {
+            if (2..=11).contains(&design.number()) {
+                continue;
+            }
             for night in [false, true] {
                 let img = image::load_from_memory(sheet_bytes(design, night))
                     .expect("decode sheet")

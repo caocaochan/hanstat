@@ -41,10 +41,10 @@ class MascotPixelTest {
     @Test
     fun resourcesRetainSourceResolution() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        for (design in listOf(1, 48) + (49..58)) {
+        for (design in listOf(1, 48) + (49..MASCOT_DESIGNS)) {
             for (night in listOf(false, true)) {
                 val sheet = requireNotNull(loadMascotSheet(context, design, night)) { "Missing sheet $design night=$night" }
-                val source = if (design >= 49) 2 else 1
+                val source = if (design == 1 || design >= 49) 2 else 1
                 assertEquals(70 * 12 * source, sheet.width)
                 assertEquals(78 * 9 * source, sheet.height)
                 sheet.recycle()
@@ -56,10 +56,14 @@ class MascotPixelTest {
     fun chineseVariantsShareOnlyTheirOwnExclusiveClips() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val chinese = mascotLangTabs().single { it.tag == mascotDesignLangTag(1) }
-        assertEquals((1..11) + (55..58), chinese.designs)
-        for ((design, name) in listOf(55 to "zhaoye", 56 to "yunjian", 57 to "zhaoye", 58 to "yunjian")) {
+        assertEquals(listOf(1, 59) + (2..11) + (55..58) + (60..61), chinese.designs)
+        val variants = listOf(
+            1 to "wuxian", 59 to "wangji", 60 to "wuxian", 61 to "wangji",
+            55 to "zhaoye", 56 to "yunjian", 57 to "zhaoye", 58 to "yunjian",
+        )
+        for ((design, name) in variants) {
             for (i in 0 until 26) {
-                val common = lineResource(context, 1, i)
+                val common = lineResource(context, 3, i)
                 assertNotEquals(0, common)
                 assertEquals(common, lineResource(context, design, i))
             }
@@ -70,14 +74,14 @@ class MascotPixelTest {
             }
             assertEquals(0, lineResource(context, design, 31))
         }
-        assertEquals(0, lineResource(context, 1, 26))
+        assertEquals(0, lineResource(context, 3, 26))
         assertEquals("mascot_wanglin_01", context.resources.getResourceEntryName(lineResource(context, 8, 26)))
     }
 
     @Test
     fun exclusiveClipsDecodeForLipSync() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        for (design in 55..56) {
+        for (design in listOf(1, 59, 55, 56)) {
             for (i in 26..30) {
                 val clip = lineResource(context, design, i)
                 val rms = requireNotNull(decodeMascotRmsBuckets(context, clip)) {
@@ -99,7 +103,7 @@ class MascotPixelTest {
             Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         ) as MainActivity
         val designs = if (preview == "chinese") {
-            listOf(1, 49, 55, 56, 57, 58)
+            listOf(1, 59, 60, 61, 55, 56, 57, 58)
         } else {
             listOf(1, 48, 49, 50, 51, 52, 53, 54)
         }
