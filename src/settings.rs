@@ -448,10 +448,14 @@ pub enum MascotDesign {
     Design52,
     Design53,
     Design54,
+    Design55,
+    Design56,
+    Design57,
+    Design58,
 }
 
 impl MascotDesign {
-    pub const ALL: [Self; 54] = [
+    pub const ALL: [Self; hanstat_reading_core::mascot::DESIGNS as usize] = [
         Self::Design1,
         Self::Design2,
         Self::Design3,
@@ -506,6 +510,10 @@ impl MascotDesign {
         Self::Design52,
         Self::Design53,
         Self::Design54,
+        Self::Design55,
+        Self::Design56,
+        Self::Design57,
+        Self::Design58,
     ];
 
     pub fn label(self) -> &'static str {
@@ -564,15 +572,19 @@ impl MascotDesign {
             Self::Design52 => "Design 52",
             Self::Design53 => "Design 53",
             Self::Design54 => "Design 54",
+            Self::Design55 => "Design 55",
+            Self::Design56 => "Design 56",
+            Self::Design57 => "Design 57",
+            Self::Design58 => "Design 58",
         }
     }
 
-    /// 1-based design number (`1..=54`), matching `hanstat_reading_core::mascot`.
+    /// 1-based design number, matching `hanstat_reading_core::mascot`.
     pub const fn number(self) -> u8 {
         self as u8 + 1
     }
 
-    /// Look up a design from its 1-based number (`1..=54`).
+    /// Look up a design from its 1-based number.
     pub const fn from_number(n: u8) -> Option<Self> {
         if n >= 1 && (n as usize) <= Self::ALL.len() {
             Some(Self::ALL[(n - 1) as usize])
@@ -591,12 +603,9 @@ impl MascotDesign {
         hanstat_reading_core::mascot::design_name(self.number())
     }
 
-    /// Slice of all designs belonging to `lang`.
-    pub fn for_lang(lang: hanstat_reading_core::lang::Lang) -> &'static [Self] {
-        let Some((first, last)) = hanstat_reading_core::mascot::designs_for_lang(lang) else {
-            return &[];
-        };
-        &Self::ALL[(first - 1) as usize..last as usize]
+    /// Iterate over all designs belonging to `lang` in picker order.
+    pub fn for_lang(lang: hanstat_reading_core::lang::Lang) -> impl Iterator<Item = &'static Self> {
+        hanstat_reading_core::mascot::designs_for_lang(lang).map(|id| &Self::ALL[id as usize - 1])
     }
 }
 

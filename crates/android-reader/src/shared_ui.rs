@@ -191,24 +191,21 @@ pub struct MascotLangGroup {
     pub tag: String,
     pub name: String,
     pub native_name: String,
-    pub first_design: u8,
-    pub last_design: u8,
+    pub designs: Vec<u8>,
 }
 
 #[uniffi::export]
 pub fn mascot_lang_groups() -> Vec<MascotLangGroup> {
     hanstat_reading_core::lang::Lang::ALL
         .into_iter()
-        .filter_map(|lang| {
-            let (first_design, last_design) = mascot::designs_for_lang(lang)?;
+        .map(|lang| {
             let spec = lang.spec();
-            Some(MascotLangGroup {
+            MascotLangGroup {
                 tag: spec.tag.to_owned(),
                 name: spec.name.to_owned(),
                 native_name: spec.native.to_owned(),
-                first_design,
-                last_design,
-            })
+                designs: mascot::designs_for_lang(lang).collect(),
+            }
         })
         .collect()
 }
@@ -248,8 +245,30 @@ pub fn mascot_review_finish_text(
 }
 
 #[uniffi::export]
-pub fn mascot_is_wanglin(design: u8) -> bool {
-    mascot::is_wanglin(design)
+pub fn mascot_source_density(design: u8) -> u8 {
+    mascot::source_density(design)
+}
+
+#[uniffi::export]
+pub fn mascot_exclusive_clip(design: u8, index: u32) -> Option<String> {
+    let i = (index as usize).checked_sub(mascot::DAY_LINES + mascot::NIGHT_LINES)?;
+    let voice = mascot::exclusive_voice(design)?;
+    (i < mascot::EXCLUSIVE_COUNT).then(|| format!("mascot_{}_{:02}", voice.stem(), i + 1))
+}
+
+#[derive(uniffi::Object)]
+pub struct MascotLineBags(Mutex<mascot::LineBags>);
+
+#[uniffi::export]
+impl MascotLineBags {
+    #[uniffi::constructor]
+    pub fn new(seed: u64) -> Arc<Self> {
+        Arc::new(Self(Mutex::new(mascot::LineBags::new(seed))))
+    }
+
+    pub fn next_for(&self, design: u8, night: bool) -> u32 {
+        self.0.lock().unwrap().next_for(design, night) as u32
+    }
 }
 
 #[uniffi::export]

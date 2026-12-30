@@ -61,7 +61,7 @@ import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-/** Logical frame size. Indonesian sheets have two source pixels per axis per unit. */
+/** Logical frame size. High-resolution sheets have two source pixels per axis per unit. */
 private const val W = 70
 private const val H = 78
 internal const val MASCOT_SCALE_MIN = 1
@@ -76,7 +76,8 @@ internal fun mascotDpPerPixel(scaleStep: Int): Float = when (scaleStep.coerceIn(
     else -> 3.0f
 }
 
-private fun sourceDensity(design: Int) = if (isIndonesian(design)) 2 else 1
+private fun sourceDensity(design: Int) =
+    io.github.caocaochan.hanstat.readerbridge.mascotSourceDensity(design.toUByte()).toInt()
 
 internal fun mascotPixelScale(requested: Float, source: Int): Int =
     ceil(requested / source).toInt().coerceAtLeast(1) * source
@@ -103,13 +104,10 @@ private const val ROW_FLUTE = 8
 internal const val FAST_FPS = 10.0
 private const val FLUTE_AFTER = 120.0
 private const val FLUTE_FOR = 7.0
-private const val DAY_LINES = 21
 private const val BASE_LINES = 26
-private const val TOTAL_ZH_LINES = 31
 
-/** The desktop's designs 1–54 (`MascotDesign`): sheets `mascot_dN_day/night`. */
-internal const val MASCOT_DESIGNS = 54
-private fun isWanglin(design: Int) = io.github.caocaochan.hanstat.readerbridge.mascotIsWanglin(design.toUByte())
+/** The desktop's designs (`MascotDesign`), with sheets `mascot_dN_day/night`. */
+internal const val MASCOT_DESIGNS = 58
 private fun isJapanese(design: Int) = io.github.caocaochan.hanstat.readerbridge.mascotIsJapanese(design.toUByte())
 private fun isKorean(design: Int) = io.github.caocaochan.hanstat.readerbridge.mascotIsKorean(design.toUByte())
 private fun isEnglish(design: Int) = io.github.caocaochan.hanstat.readerbridge.mascotIsEnglish(design.toUByte())
@@ -124,7 +122,7 @@ internal data class MascotLangTab(
     val tag: String,
     val name: String,
     val nativeName: String,
-    val designs: IntRange,
+    val designs: List<Int>,
 )
 
 internal fun mascotLangTabs(): List<MascotLangTab> =
@@ -133,7 +131,7 @@ internal fun mascotLangTabs(): List<MascotLangTab> =
             tag = g.tag,
             name = g.name,
             nativeName = g.nativeName,
-            designs = g.firstDesign.toInt()..g.lastDesign.toInt(),
+            designs = g.designs.map { it.toInt() },
         )
     }
 
@@ -414,34 +412,12 @@ private fun shuffleDue(context: Context, prefs: MascotPrefs): Int? {
     return next
 }
 
-/** Desktop `next_line_for`: each line once per bag in a new order, never twice running; at
- * night heads or tails a night line; for Wang Lin about one in three his own quotes. */
-private class LineBags {
-    private val bags = Array(3) { ArrayList<Int>() }
-    private var last = -1
-    fun next(design: Int, night: Boolean): Int {
-        val own = when {
-            isWanglin(design) && (0..2).random() == 0 -> 2
-            night && Math.random() < 0.5 -> 1
-            else -> 0
-        }
-        val bag = bags[own]
-        if (bag.isEmpty()) {
-            bag += when (own) {
-                1 -> DAY_LINES until BASE_LINES
-                2 -> BASE_LINES until TOTAL_ZH_LINES
-                else -> 0 until DAY_LINES
-            }
-            bag.shuffle()
-            if (bag.size > 1 && bag.last() == last) java.util.Collections.swap(bag, 0, bag.size - 1)
-        }
-        return bag.removeAt(bag.size - 1).also { last = it }
-    }
-}
-
 /** The raw resource of line `i` in `design`'s voice. */
-private fun lineResource(context: Context, design: Int, i: Int): Int {
+internal fun lineResource(context: Context, design: Int, i: Int): Int {
     val name = when {
+        i >= BASE_LINES -> io.github.caocaochan.hanstat.readerbridge.mascotExclusiveClip(
+            design.toUByte(), i.toUInt(),
+        ) ?: return 0
         isJapanese(design) && isFemale(design) -> "mascot_jp_female_%02d".format(i + 1)
         isJapanese(design) -> "mascot_jp_male_%02d".format(i + 1)
         isKorean(design) && isFemale(design) -> "mascot_kr_female_%02d".format(i + 1)
@@ -456,7 +432,6 @@ private fun lineResource(context: Context, design: Int, i: Int): Int {
         isFrench(design) -> "mascot_fr_male_%02d".format(i + 1)
         isIndonesian(design) && isFemale(design) -> "mascot_id_female_%02d".format(i + 1)
         isIndonesian(design) -> "mascot_id_male_%02d".format(i + 1)
-        i >= BASE_LINES -> "mascot_wanglin_%02d".format(i - BASE_LINES + 1)
         isFemale(design) -> "mascot_female_%02d".format(i + 1)
         else -> "mascot_line_%02d".format(i + 1)
     }
@@ -524,11 +499,11 @@ internal fun trimMascotMemory() {
 }
 
 /** Already-decoded day-look thumbnails for `designs`, for instant tab switching. */
-internal fun mascotCachedThumbnailsFor(designs: IntRange): Map<Int, ImageBitmap> =
+internal fun mascotCachedThumbnailsFor(designs: Iterable<Int>): Map<Int, ImageBitmap> =
     designs.mapNotNull { d -> mascotThumbCache.get(d)?.let { d to it } }.toMap()
 
 /** Cached day-look thumbnails for `designs` (one language tab at a time). */
-internal fun mascotThumbnailsFor(context: Context, designs: IntRange): Map<Int, ImageBitmap> =
+internal fun mascotThumbnailsFor(context: Context, designs: Iterable<Int>): Map<Int, ImageBitmap> =
     designs.mapNotNull { d ->
         val bmp = mascotThumbCache.get(d) ?: run {
             val sheet = loadMascotSheet(context, d, false) ?: return@mapNotNull null
@@ -569,7 +544,10 @@ internal fun MascotOnHome(modifier: Modifier = Modifier) {
     var night by remember { mutableStateOf(isNight(prefs.nightStart, prefs.nightEnd)) }
     val sheet = rememberMascotSheet(design, night)
     val hat = rememberHat(design)
-    val bags = remember { LineBags() }
+    val bags = remember {
+        io.github.caocaochan.hanstat.readerbridge.MascotLineBags(kotlin.random.Random.nextLong().toULong())
+    }
+    DisposableEffect(bags) { onDispose { bags.destroy() } }
     var now by remember { mutableLongStateOf(System.nanoTime()) }
     var quietSince by remember { mutableLongStateOf(System.nanoTime()) }
     // A new design or the night coming: he hops (desktop `turned`).
@@ -618,7 +596,7 @@ internal fun MascotOnHome(modifier: Modifier = Modifier) {
     }
     fun say() {
         if (speech != null) return
-        val line = bags.next(design, night)
+        val line = bags.nextFor(design.toUByte(), night).toInt()
         val id = lineResource(context, design, line)
         if (id == 0) return
         lingerBubble = null

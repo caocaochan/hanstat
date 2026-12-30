@@ -305,6 +305,11 @@ const BRIMS: [(u8, u8); DESIGNS as usize] = [
     (36, 14),
     (36, 15),
     (36, 15),
+    // Lantern and crane, tall and chibi. Coordinates in 70×78 layout units.
+    (35, 15),
+    (35, 15),
+    (39, 34),
+    (36, 33),
 ];
 
 #[cfg(test)]

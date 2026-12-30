@@ -41,7 +41,7 @@ class MascotPixelTest {
     @Test
     fun resourcesRetainSourceResolution() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        for (design in listOf(1, 48) + (49..54)) {
+        for (design in listOf(1, 48) + (49..58)) {
             for (night in listOf(false, true)) {
                 val sheet = requireNotNull(loadMascotSheet(context, design, night)) { "Missing sheet $design night=$night" }
                 val source = if (design >= 49) 2 else 1
@@ -52,16 +52,57 @@ class MascotPixelTest {
         }
     }
 
+    @Test
+    fun chineseVariantsShareOnlyTheirOwnExclusiveClips() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val chinese = mascotLangTabs().single { it.tag == mascotDesignLangTag(1) }
+        assertEquals((1..11) + (55..58), chinese.designs)
+        for ((design, name) in listOf(55 to "zhaoye", 56 to "yunjian", 57 to "zhaoye", 58 to "yunjian")) {
+            for (i in 0 until 26) {
+                val common = lineResource(context, 1, i)
+                assertNotEquals(0, common)
+                assertEquals(common, lineResource(context, design, i))
+            }
+            for (i in 26..30) {
+                val clip = lineResource(context, design, i)
+                assertNotEquals(0, clip)
+                assertEquals("mascot_${name}_0${i - 25}", context.resources.getResourceEntryName(clip))
+            }
+            assertEquals(0, lineResource(context, design, 31))
+        }
+        assertEquals(0, lineResource(context, 1, 26))
+        assertEquals("mascot_wanglin_01", context.resources.getResourceEntryName(lineResource(context, 8, 26)))
+    }
+
+    @Test
+    fun exclusiveClipsDecodeForLipSync() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        for (design in 55..56) {
+            for (i in 26..30) {
+                val clip = lineResource(context, design, i)
+                val rms = requireNotNull(decodeMascotRmsBuckets(context, clip)) {
+                    "Cannot decode design $design line $i"
+                }
+                assertTrue("No mouth movement for $design line $i", rms.any { it > 0.032f })
+            }
+        }
+    }
+
     /** Optional live comparison on the scratch app. Copy only its window. */
     @Test
     fun preview() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
-        assumeTrue(context.packageName.endsWith(".scratch") && InstrumentationRegistry.getArguments().getString("mascotPreview") == "true")
+        val preview = InstrumentationRegistry.getArguments().getString("mascotPreview")
+        assumeTrue(context.packageName.endsWith(".scratch") && (preview == "true" || preview == "chinese"))
         val activity = instrumentation.startActivitySync(
             Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         ) as MainActivity
-        val designs = listOf(1, 48, 49, 50, 51, 52, 53, 54)
+        val designs = if (preview == "chinese") {
+            listOf(1, 49, 55, 56, 57, 58)
+        } else {
+            listOf(1, 48, 49, 50, 51, 52, 53, 54)
+        }
         val positions = mutableMapOf<Int, androidx.compose.ui.unit.IntOffset>()
         try {
             instrumentation.runOnMainSync {

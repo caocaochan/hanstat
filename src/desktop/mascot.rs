@@ -26,7 +26,7 @@ const FRAME_H: u32 = core_mascot::FRAME_H;
 const FRAMES: usize = core_mascot::FRAMES;
 
 fn source_density(design: MascotDesign) -> u32 {
-    if is_indonesian(design) { 2 } else { 1 }
+    u32::from(core_mascot::source_density(design.number()))
 }
 
 /// Device pixels per 70×78 layout unit. A 2× sheet needs an even scale
@@ -1052,28 +1052,28 @@ static ID_FEMALE_DAY: &[(&str, &[u8])] =
     id_day_lines!("../../assets/mascot/indonesian/female/line-");
 static ID_FEMALE_NIGHT: &[(&str, &[u8])] =
     id_night_lines!("../../assets/mascot/indonesian/female/line-");
-static WANGLIN_LINES: &[(&str, &[u8])] = &[
-    (
-        "顺为凡，逆则仙，只在心中一念间。",
-        include_bytes!("../../assets/mascot/wanglin/line-01.opus"),
-    ),
-    (
-        "我辈修士，何惜一战！",
-        include_bytes!("../../assets/mascot/wanglin/line-02.opus"),
-    ),
-    (
-        "不要动，我带你去杀人。",
-        include_bytes!("../../assets/mascot/wanglin/line-03.opus"),
-    ),
-    (
-        "三息内，还留在此地者，斩！",
-        include_bytes!("../../assets/mascot/wanglin/line-04.opus"),
-    ),
-    (
-        "求的是一颗逆心，修的是一根逆骨！",
-        include_bytes!("../../assets/mascot/wanglin/line-05.opus"),
-    ),
-];
+
+fn exclusive_clips(
+    voice: core_mascot::ExclusiveVoice,
+) -> &'static [&'static [u8]; core_mascot::EXCLUSIVE_COUNT] {
+    use core_mascot::ExclusiveVoice;
+    macro_rules! clips {
+        ($prefix:literal) => {
+            &[
+                include_bytes!(concat!($prefix, "01.opus")),
+                include_bytes!(concat!($prefix, "02.opus")),
+                include_bytes!(concat!($prefix, "03.opus")),
+                include_bytes!(concat!($prefix, "04.opus")),
+                include_bytes!(concat!($prefix, "05.opus")),
+            ]
+        };
+    }
+    match voice {
+        ExclusiveVoice::WangLin => clips!("../../assets/mascot/wanglin/line-"),
+        ExclusiveVoice::Zhaoye => clips!("../../assets/mascot/lantern-crane/zhaoye-"),
+        ExclusiveVoice::Yunjian => clips!("../../assets/mascot/lantern-crane/yunjian-"),
+    }
+}
 
 /// Drop-in compatible custom mascot line stored in `mascot-lines.json` + `mascot-lines/<id>.opus`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1927,6 +1927,30 @@ fn sheet_bytes(design: MascotDesign, night: bool) -> &'static [u8] {
         (MascotDesign::Design54, true) => {
             include_bytes!("../../assets/mascot/indonesian/bali-night.png")
         }
+        (MascotDesign::Design55, false) => {
+            include_bytes!("../../assets/mascot/lantern-crane/zhaoye-day.png")
+        }
+        (MascotDesign::Design55, true) => {
+            include_bytes!("../../assets/mascot/lantern-crane/zhaoye-night.png")
+        }
+        (MascotDesign::Design56, false) => {
+            include_bytes!("../../assets/mascot/lantern-crane/yunjian-day.png")
+        }
+        (MascotDesign::Design56, true) => {
+            include_bytes!("../../assets/mascot/lantern-crane/yunjian-night.png")
+        }
+        (MascotDesign::Design57, false) => {
+            include_bytes!("../../assets/mascot/lantern-crane/zhaoye-chibi-day.png")
+        }
+        (MascotDesign::Design57, true) => {
+            include_bytes!("../../assets/mascot/lantern-crane/zhaoye-chibi-night.png")
+        }
+        (MascotDesign::Design58, false) => {
+            include_bytes!("../../assets/mascot/lantern-crane/yunjian-chibi-day.png")
+        }
+        (MascotDesign::Design58, true) => {
+            include_bytes!("../../assets/mascot/lantern-crane/yunjian-chibi-night.png")
+        }
     }
 }
 
@@ -2083,11 +2107,6 @@ fn is_french(design: MascotDesign) -> bool {
 fn is_indonesian(design: MascotDesign) -> bool {
     core_mascot::is_indonesian(design as u8 + 1)
 }
-
-fn is_wanglin(design: MascotDesign) -> bool {
-    core_mascot::is_wanglin(design as u8 + 1)
-}
-
 fn bundled_line(design: MascotDesign, i: usize) -> (&'static str, &'static [u8]) {
     let (day, night) = match (
         is_japanese(design),
@@ -2116,17 +2135,13 @@ fn bundled_line(design: MascotDesign, i: usize) -> (&'static str, &'static [u8])
         (_, _, _, _, _, _, _, true) => (FEMALE_DAY, FEMALE_NIGHT),
         (_, _, _, _, _, _, _, false) => (MALE_DAY, MALE_NIGHT),
     };
-    let exclusive: &[(&str, &[u8])] = if is_wanglin(design) {
-        WANGLIN_LINES
-    } else {
-        &[]
-    };
-    day.iter()
-        .chain(night)
-        .chain(exclusive)
-        .nth(i)
-        .copied()
-        .unwrap_or(day[0])
+    if let Some(idx) = i.checked_sub(day.len() + night.len())
+        && let Some(voice) = core_mascot::exclusive_voice(design.number())
+        && let Some(&clip) = exclusive_clips(voice).get(idx)
+    {
+        return (voice.lines()[idx], clip);
+    }
+    day.iter().chain(night).nth(i).copied().unwrap_or(day[0])
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2184,8 +2199,7 @@ pub struct MascotState {
     night_active: Option<bool>,
     turned: Option<Instant>,
     dragging: bool,
-    bags: [Vec<usize>; 3],
-    last_line: Option<usize>,
+    bags: core_mascot::LineBags,
     custom_bag: Vec<String>,
     custom_bag_for: Option<MascotDesign>,
     last_custom: Option<String>,
@@ -2220,8 +2234,10 @@ impl MascotState {
             night_active: None,
             turned: None,
             dragging: false,
-            bags: [Vec::new(), Vec::new(), Vec::new()],
-            last_line: None,
+            bags: core_mascot::LineBags::new(std::hash::BuildHasher::hash_one(
+                &std::collections::hash_map::RandomState::new(),
+                0_u8,
+            )),
             custom_bag: Vec::new(),
             custom_bag_for: None,
             last_custom: None,
@@ -2308,39 +2324,6 @@ impl MascotState {
         self.seed ^= self.seed << 17;
         self.seed
     }
-
-    /// Non-repeating randomized bag per line category (day / night / Wang Lin).
-    fn next_line_for(&mut self, design: MascotDesign, night: bool) -> usize {
-        let own = if is_wanglin(design) && (self.random() >> 33).is_multiple_of(3) {
-            2
-        } else if night && (self.random() >> 33).is_multiple_of(2) {
-            1
-        } else {
-            0
-        };
-        if self.bags[own].is_empty() {
-            let day = MALE_DAY.len();
-            let night_end = day + MALE_NIGHT.len();
-            let mut bag: Vec<usize> = match own {
-                1 => (day..night_end).collect(),
-                2 => (night_end..night_end + WANGLIN_LINES.len()).collect(),
-                _ => (0..day).collect(),
-            };
-            for i in (1..bag.len()).rev() {
-                let j = (self.random() % (i as u64 + 1)) as usize;
-                bag.swap(i, j);
-            }
-            if bag.len() > 1 && bag.last() == self.last_line.as_ref() {
-                let n = bag.len();
-                bag.swap(0, n - 1);
-            }
-            self.bags[own] = bag;
-        }
-        let i = self.bags[own].pop().unwrap_or(0);
-        self.last_line = Some(i);
-        i
-    }
-
     fn next_custom_for<'a>(
         &mut self,
         design: MascotDesign,
@@ -2671,7 +2654,7 @@ impl MascotState {
                 )
             }
         } else {
-            let idx = self.next_line_for(design, night);
+            let idx = self.bags.next_for(design.number(), night);
             let (t, bytes) = bundled_line(design, idx);
             let secs = clip_secs(bytes).clamp(0.4, 6.0);
             (
@@ -3722,9 +3705,29 @@ mod tests {
             let s = clip_secs(clip);
             assert!((0.3..=3.2).contains(&s), "{text}: {s}s");
         }
-        for &(text, clip) in WANGLIN_LINES {
-            let s = clip_secs(clip);
-            assert!((0.3..=5.2).contains(&s), "{text}: {s}s");
+        let base = MALE_DAY.len() + MALE_NIGHT.len();
+        for design in MascotDesign::ALL {
+            let Some(voice) = core_mascot::exclusive_voice(design.number()) else {
+                continue;
+            };
+            for i in 0..base {
+                assert_eq!(
+                    bundled_line(design, i),
+                    bundled_line(MascotDesign::Design1, i)
+                );
+            }
+            for i in 0..core_mascot::EXCLUSIVE_COUNT {
+                let (text, clip) = bundled_line(design, base + i);
+                assert_eq!(text, core_mascot::line_text(design.number(), base + i));
+                let s = clip_secs(clip);
+                assert!((0.3..=5.2).contains(&s), "{text}: {s}s");
+                if design.number() >= 55 {
+                    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("android/app/src/main/res/raw")
+                        .join(format!("mascot_{}_{:02}.ogg", voice.stem(), i + 1));
+                    assert!(std::fs::read(path).unwrap() == clip);
+                }
+            }
         }
         assert_eq!(JP_MALE_DAY.len(), MALE_DAY.len());
         assert_eq!(JP_MALE_NIGHT.len(), MALE_NIGHT.len());
@@ -3879,7 +3882,12 @@ mod tests {
 
     #[test]
     fn mascot_pixel_scale_rounds_up_and_preserves_every_texel() {
-        for (design, density) in [(MascotDesign::Design12, 1), (MascotDesign::Design49, 2)] {
+        for (design, density) in [
+            (MascotDesign::Design12, 1),
+            (MascotDesign::Design49, 2),
+            (MascotDesign::Design55, 2),
+            (MascotDesign::Design58, 2),
+        ] {
             let sheet = decode_sheet(design, false).unwrap();
             for dpr in [1.0, 1.25, 1.5, 1.75, 2.0, 2.625] {
                 for step in 1..=6 {
@@ -3908,51 +3916,7 @@ mod tests {
 
     #[test]
     fn mascot_sheets_meet_contributing_rules() {
-        for design in [
-            MascotDesign::Design12,
-            MascotDesign::Design13,
-            MascotDesign::Design14,
-            MascotDesign::Design15,
-            MascotDesign::Design16,
-            MascotDesign::Design17,
-            MascotDesign::Design18,
-            MascotDesign::Design19,
-            MascotDesign::Design20,
-            MascotDesign::Design21,
-            MascotDesign::Design22,
-            MascotDesign::Design23,
-            MascotDesign::Design24,
-            MascotDesign::Design25,
-            MascotDesign::Design26,
-            MascotDesign::Design27,
-            MascotDesign::Design28,
-            MascotDesign::Design29,
-            MascotDesign::Design30,
-            MascotDesign::Design31,
-            MascotDesign::Design32,
-            MascotDesign::Design33,
-            MascotDesign::Design34,
-            MascotDesign::Design35,
-            MascotDesign::Design36,
-            MascotDesign::Design37,
-            MascotDesign::Design38,
-            MascotDesign::Design39,
-            MascotDesign::Design40,
-            MascotDesign::Design41,
-            MascotDesign::Design42,
-            MascotDesign::Design43,
-            MascotDesign::Design44,
-            MascotDesign::Design45,
-            MascotDesign::Design46,
-            MascotDesign::Design47,
-            MascotDesign::Design48,
-            MascotDesign::Design49,
-            MascotDesign::Design50,
-            MascotDesign::Design51,
-            MascotDesign::Design52,
-            MascotDesign::Design53,
-            MascotDesign::Design54,
-        ] {
+        for design in MascotDesign::ALL.into_iter().skip(11) {
             for night in [false, true] {
                 let img = image::load_from_memory(sheet_bytes(design, night))
                     .expect("decode sheet")
@@ -3960,7 +3924,7 @@ mod tests {
                 let density = source_density(design);
                 let (w, h) = (FRAME_W * density, FRAME_H * density);
                 assert_eq!(img.dimensions(), (w * FRAMES as u32, h * 9));
-                if is_indonesian(design) {
+                if density == 2 {
                     let mode = if night { "night" } else { "day" };
                     let file = format!("mascot_d{}_{mode}.png", design.number());
                     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

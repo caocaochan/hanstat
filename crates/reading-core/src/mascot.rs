@@ -8,7 +8,7 @@ use crate::lang::Lang;
 pub const FRAME_W: u32 = 70;
 pub const FRAME_H: u32 = 78;
 pub const FRAMES: usize = 12;
-pub const DESIGNS: u8 = 54;
+pub const DESIGNS: u8 = 58;
 
 pub const SCALE_MIN: u8 = 1;
 pub const SCALE_MAX: u8 = 5;
@@ -17,7 +17,7 @@ pub const SCALE_DEFAULT: u8 = 2;
 pub const DAY_MINUTES: u16 = 24 * 60;
 pub const DAY_LINES: usize = 21;
 pub const NIGHT_LINES: usize = 5;
-pub const WANGLIN_COUNT: usize = 5;
+pub const EXCLUSIVE_COUNT: usize = 5;
 
 pub const ROW_IDLE: u8 = 0;
 pub const ROW_BLINK: u8 = 1;
@@ -77,13 +77,72 @@ pub const ZH_NIGHT_LINES: [&str; NIGHT_LINES] = [
     "别读太晚，早点休息哦。",
 ];
 
-pub const WANGLIN_LINES: [&str; WANGLIN_COUNT] = [
+pub const WANGLIN_LINES: [&str; EXCLUSIVE_COUNT] = [
     "顺为凡，逆则仙，只在心中一念间。",
     "我辈修士，何惜一战！",
     "不要动，我带你去杀人。",
     "三息内，还留在此地者，斩！",
     "求的是一颗逆心，修的是一根逆骨！",
 ];
+
+// Short Mandarin dialogue from 天官赐福, with punctuation for speech.
+// Both outfits of each character use the same recordings.
+pub const ZHAOYE_LINES: [&str; EXCLUSIVE_COUNT] = [
+    "殿下，信我。",
+    "我永远是你最忠诚的信徒。",
+    "为你战死，是我至高无上的荣耀。",
+    "天下无不散之宴席，但我永远不会离开你。",
+    "我有一个心爱之人，还在这世上。",
+];
+pub const YUNJIAN_LINES: [&str; EXCLUSIVE_COUNT] = [
+    "身在无间，心在桃源。",
+    "我要拯救苍生！",
+    "三郎，不如你先放我下来吧。",
+    "若真如此，那么，就是天错，我对。",
+    "我尽力了，你们看看可还行？",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExclusiveVoice {
+    WangLin,
+    Zhaoye,
+    Yunjian,
+}
+
+impl ExclusiveVoice {
+    pub fn lines(self) -> &'static [&'static str; EXCLUSIVE_COUNT] {
+        match self {
+            Self::WangLin => &WANGLIN_LINES,
+            Self::Zhaoye => &ZHAOYE_LINES,
+            Self::Yunjian => &YUNJIAN_LINES,
+        }
+    }
+
+    pub fn stem(self) -> &'static str {
+        match self {
+            Self::WangLin => "wanglin",
+            Self::Zhaoye => "zhaoye",
+            Self::Yunjian => "yunjian",
+        }
+    }
+}
+
+pub const fn exclusive_voice(design: u8) -> Option<ExclusiveVoice> {
+    match design {
+        55 | 57 => Some(ExclusiveVoice::Zhaoye),
+        56 | 58 => Some(ExclusiveVoice::Yunjian),
+        _ if is_wanglin(design) => Some(ExclusiveVoice::WangLin),
+        _ => None,
+    }
+}
+
+/// Source pixels per axis in one unit of the common 70×78 layout.
+pub const fn source_density(design: u8) -> u8 {
+    match design {
+        49..=58 => 2,
+        _ => 1,
+    }
+}
 
 pub const JP_DAY_LINES: [&str; DAY_LINES] = [
     "頑張って！",
@@ -309,7 +368,7 @@ pub const ID_NIGHT_LINES: [&str; NIGHT_LINES] = [
     "Semoga bacaan malam ini membawa mimpi indah.",
 ];
 
-/// Design ids are 1-based (`1..=54`).
+/// Design ids are 1-based.
 pub const fn is_wanglin(design: u8) -> bool {
     design >= 8 && design <= 11
 }
@@ -349,7 +408,7 @@ pub const fn is_female(design: u8) -> bool {
     )
 }
 
-/// Canonical short display name for each 1-based mascot design (`1..=54`).
+/// Canonical short display name for each 1-based mascot design.
 pub const DESIGN_NAMES: [&str; DESIGNS as usize] = [
     // Chinese (1..=11)
     "Flute",
@@ -413,9 +472,14 @@ pub const DESIGN_NAMES: [&str; DESIGNS as usize] = [
     "Kebaya",
     "Batik",
     "Bali",
+    // Chinese additions keep the earlier saved and synced IDs intact.
+    "Zhaoye",
+    "Yunjian",
+    "Zhaoye Chibi",
+    "Yunjian Chibi",
 ];
 
-/// Language group for a 1-based mascot design (`1..=54`).
+/// Language group for a 1-based mascot design.
 pub const fn design_lang(design: u8) -> Lang {
     if is_japanese(design) {
         Lang::Ja
@@ -436,22 +500,12 @@ pub const fn design_lang(design: u8) -> Lang {
     }
 }
 
-/// 1-based inclusive `(first, last)` design ID range belonging to `lang`,
-/// or `None` for languages whose mascot designs have not been added yet.
-pub const fn designs_for_lang(lang: Lang) -> Option<(u8, u8)> {
-    match lang {
-        Lang::Zh => Some((1, 11)),
-        Lang::Ja => Some((12, 18)),
-        Lang::Ko => Some((19, 24)),
-        Lang::En => Some((25, 30)),
-        Lang::Es => Some((31, 36)),
-        Lang::De => Some((37, 42)),
-        Lang::Fr => Some((43, 48)),
-        Lang::Id => Some((49, 54)),
-    }
+/// Picker order follows stable IDs. A language can have multiple runs.
+pub fn designs_for_lang(lang: Lang) -> impl Iterator<Item = u8> {
+    (1..=DESIGNS).filter(move |&d| design_lang(d) == lang)
 }
 
-/// Short display name for a 1-based mascot design (`1..=54`).
+/// Short display name for a 1-based mascot design.
 pub fn design_name(design: u8) -> &'static str {
     let idx = design.saturating_sub(1) as usize;
     DESIGN_NAMES.get(idx).copied().unwrap_or(DESIGN_NAMES[0])
@@ -518,10 +572,11 @@ pub fn line_text(design: u8, idx: usize) -> &'static str {
         ZH_DAY_LINES[idx]
     } else if idx < DAY_LINES + NIGHT_LINES {
         ZH_NIGHT_LINES[idx - DAY_LINES]
-    } else if idx < DAY_LINES + NIGHT_LINES + WANGLIN_COUNT {
-        WANGLIN_LINES[idx - DAY_LINES - NIGHT_LINES]
     } else {
-        ZH_DAY_LINES[0]
+        exclusive_voice(design)
+            .and_then(|voice| voice.lines().get(idx - DAY_LINES - NIGHT_LINES))
+            .copied()
+            .unwrap_or(ZH_DAY_LINES[0])
     }
 }
 
@@ -855,8 +910,8 @@ pub fn idle_at(t: f64) -> (u8, usize, f64) {
     (ROW_IDLE, 0, CYCLE - t)
 }
 
-/// Non-repeating 3-bag line selector: each line once per bag in shuffled order,
-/// never twice running; at night 50% night line; for Wang Lin ~1/3 exclusive quotes.
+/// Shuffle each category independently. Characters with exclusive lines
+/// use them on one tap in three, with the usual day/night mix otherwise.
 #[derive(Clone, Debug)]
 pub struct LineBags {
     bags: [Vec<usize>; 3],
@@ -893,10 +948,11 @@ impl LineBags {
     }
 
     pub fn next_for(&mut self, design: u8, night: bool) -> usize {
-        let (bag, range) = if is_wanglin(design) && self.next_rand().is_multiple_of(3) {
+        let exclusive = exclusive_voice(design).is_some() && self.next_rand().is_multiple_of(3);
+        let (bag, range) = if exclusive {
             (
                 2,
-                DAY_LINES + NIGHT_LINES..DAY_LINES + NIGHT_LINES + WANGLIN_COUNT,
+                DAY_LINES + NIGHT_LINES..DAY_LINES + NIGHT_LINES + EXCLUSIVE_COUNT,
             )
         } else if night && self.next_rand().is_multiple_of(2) {
             (1, DAY_LINES..DAY_LINES + NIGHT_LINES)
@@ -1035,14 +1091,40 @@ mod tests {
     }
 
     #[test]
+    fn lantern_and_crane_keep_the_chinese_voice_and_their_own_quotes() {
+        for (d, lines) in [
+            (55, ZHAOYE_LINES),
+            (56, YUNJIAN_LINES),
+            (57, ZHAOYE_LINES),
+            (58, YUNJIAN_LINES),
+        ] {
+            assert_eq!(design_lang(d), Lang::Zh);
+            assert!(!is_female(d));
+            assert_eq!(source_density(d), 2);
+            let mut bags = LineBags::new(834);
+            let mut seen = [false; DAY_LINES + NIGHT_LINES + EXCLUSIVE_COUNT];
+            for _ in 0..500 {
+                let idx = bags.next_for(d, true);
+                seen[idx] = true;
+                let expected = if idx < DAY_LINES + NIGHT_LINES {
+                    line_text(1, idx)
+                } else {
+                    lines[idx - DAY_LINES - NIGHT_LINES]
+                };
+                assert_eq!(line_text(d, idx), expected);
+            }
+            assert!(seen.into_iter().all(|s| s));
+        }
+        assert_eq!(line_text(1, 26), ZH_DAY_LINES[0]);
+        assert_eq!(line_text(8, 26), WANGLIN_LINES[0]);
+        assert_eq!(designs_for_lang(Lang::Zh).count(), 15);
+    }
+
+    #[test]
     fn language_groups_partition_all_designs() {
         let mut seen = [false; DESIGNS as usize];
         for lang in Lang::ALL {
-            let Some((first, last)) = designs_for_lang(lang) else {
-                continue;
-            };
-            assert!(first >= 1 && first <= last && last <= DESIGNS);
-            for d in first..=last {
+            for d in designs_for_lang(lang) {
                 assert_eq!(design_lang(d), lang, "design {d} lang mismatch");
                 assert!(!design_name(d).is_empty(), "design {d} missing name");
                 let slot = &mut seen[(d - 1) as usize];
