@@ -1,9 +1,23 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.31.00] - 2026-12-31
+
+### Added
+
+- **Replace file…: another file for a book, with its whole history,** on the computer and Android. For a better version of a book you already have, for example one whose chapters had strange characters: choose it in the book's menu or on its page, and pick any EPUB or TXT, whatever its title. 夜读 compares the two texts first and shows how much of the old text is in the new file, where your place will be and how many of your notes were found. Reading time, dates, statistics, notes, read mark, title, cover, series, custom fields, reader settings and read-aloud audio stay with the book. If the file is in your Library as a book of its own, the two become one. A book marked as read keeps the known words it gave you, unless you turn on *Update the known words from the new file*. Your other devices follow at the next sync. Comics can't be replaced yet.
+
+### Changed
+
+- **The setup wizard asks about comics too,** on the computer and Android: a new step turns on the *Comics* tab, as *Cards & Sync* does for *Review*. Both stay off unless you choose them. The question about flashcards that came up once after an update is gone; the switch is in *Settings → Review*.
+- **Your place and notes follow the text, not the chapter number,** when a book gets another file: with *Replace* for a file that is already in the Library, with a new edition from Du Chinese, and when another device replaced it. A new title page or a chapter put back no longer moves them to the wrong spot.
+- **Android: a new Du Chinese edition replaces the old one** and takes its history, as on the computer. Until now both stayed in the Library.
 
 ### Fixed
 
+- **Android: replacing a book lost some of what belonged to it.** Notes in chapters behind the end of the new file were deleted, read-aloud audio too, and *Progress* no longer knew the lookups and texts of the old file. 夜读 repairs the link to *Progress* for books you replaced earlier; deleted notes can't be brought back.
+- **Highlights on the computer sit on the right words.** In chapters with headings a saved passage could be marked some words too early or too late, and one made on the computer appeared in another spot on Android, or the other way round. Highlights you made earlier are now shown where their text is.
+- **Your place syncs to the right words from *Scroll* and *Vertical*.** On the computer these two layouts stored another number than the pages, so your phone opened the book too far along in the chapter, often at its end. The same happened with English and other Latin-script books in every layout. Changing the layout now keeps your exact place, and bookmarks land on the right words in every layout. Places you saved earlier are put right when you next open the book on the computer.
+- **Going back to the first file of a replaced book** no longer confuses sync, once all your devices have this version.
 - **JJWXC: VIP chapters no longer miss pieces of sentences,** on the computer and Android. JJWXC keeps some of a VIP chapter's text in the page's styles instead of its text, so a few clauses in each chapter were gone. 夜读 now puts them back in their place. It could also miss the author's note of a VIP chapter when the page was slow. **For books you already have,** look the novel up in the JJWXC window and choose *Repair … chapters*: the VIP chapters are downloaded again, and your place and highlights stay on the same words. Free chapters were never affected.
 - **JJWXC: the author's blank lines are kept,** on the computer and Android. Many authors write in groups of short lines with a blank line between them; 夜读 dropped it, and the groups ran together. Author's notes keep theirs too. In chapters with a blank line after every paragraph they are only spacing and stay out. If you prefer the text without them, turn off *Blank lines* (*Keep the author's blank lines* on Android) in the JJWXC window; each book keeps its own choice. A book you already have stays as it is until you turn them on: its chapters are then downloaded again, and your place, notes and statistics stay. On the computer the pages show the gaps; *Scroll* and *Vertical* do not yet.
 - **Words cut by the end of a page.** On the computer, a word that began on one page and ended on the next was taken for two, as 지금 for 지 and 금: the popup did not find it, and *Highlight words* marked the pieces. Lookups, word marks and search now see the whole word, in every language and also in visual novel mode.
