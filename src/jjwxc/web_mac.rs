@@ -9,7 +9,7 @@
 //!   would leave the window behind 夜读's.
 //! - ⌘C, ⌘V and the like reach a page only through an Edit menu.
 
-use super::web::{HOSTS, cookie_reaches, emit};
+use super::web::{Site, cookie_reaches, emit};
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -91,11 +91,10 @@ fn all_cookies(store: &WKHTTPCookieStore, then: impl Fn(Vec<Retained<NSHTTPCooki
 }
 
 /// Answer the `cookies` command.
-pub(super) fn cookies(wv: &WebView) {
-    all_cookies(&store(wv), |jar| {
+pub(super) fn cookies(wv: &WebView, site: Site) {
+    all_cookies(&store(wv), move |jar| {
         let mut out = BTreeMap::new();
-        // The mobile host wins on clashes.
-        for host in HOSTS.iter().rev() {
+        for host in site.hosts().iter().rev() {
             for c in &jar {
                 if cookie_reaches(&c.domain().to_string(), host) {
                     out.insert(c.name().to_string(), c.value().to_string());
@@ -118,11 +117,11 @@ fn after(times: usize, reply: serde_json::Value) -> RcBlock<dyn Fn()> {
 }
 
 /// Answer the `set_cookies` command.
-pub(super) fn set_cookies(wv: &WebView, cookies: BTreeMap<String, String>) {
-    // The expiry only bounds the local copy; JJWXC decides whether the
+pub(super) fn set_cookies(wv: &WebView, site: Site, cookies: BTreeMap<String, String>) {
+    // The expiry only bounds the local copy; the site decides whether the
     // session holds.
     let expires = NSDate::dateWithTimeIntervalSinceNow(180.0 * 86_400.0);
-    let domain = NSString::from_str(".jjwxc.net");
+    let domain = NSString::from_str(site.cookie_domain());
     let path = NSString::from_str("/");
     let (mut made, mut failed) = (Vec::new(), Vec::new());
     for (name, value) in cookies {
@@ -164,7 +163,7 @@ pub(super) fn set_cookies(wv: &WebView, cookies: BTreeMap<String, String>) {
 }
 
 /// Answer the `clear_cookies` command.
-pub(super) fn clear_cookies(wv: &WebView) {
+pub(super) fn clear_cookies(wv: &WebView, site: Site) {
     let jar = store(wv);
     let from = jar.clone();
     all_cookies(&jar, move |cookies| {
@@ -172,7 +171,7 @@ pub(super) fn clear_cookies(wv: &WebView) {
             .iter()
             .filter(|c| {
                 let domain = c.domain().to_string();
-                HOSTS.iter().any(|h| cookie_reaches(&domain, h))
+                site.hosts().iter().any(|h| cookie_reaches(&domain, h))
             })
             .collect();
         let reply = json!({ "ev": "done" });

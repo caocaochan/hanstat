@@ -67,6 +67,7 @@ internal fun CataloguesScreen(
     visibleBooks: List<LibraryBook>,
     onOpenBook: (LibraryBook) -> Unit,
     onOpenJjwxc: (() -> Unit)? = null,
+    onOpenGongzicp: (() -> Unit)? = null,
 ) {
     val p = LocalYedu.current
     val scope = rememberCoroutineScope()
@@ -444,6 +445,15 @@ internal fun CataloguesScreen(
                             selected = false,
                             onClick = onOpenJjwxc,
                             label = { Text("晋江 JJWXC") },
+                            trailingIcon = { Symbol(Glyph.GoToSource, p.muted, 15) },
+                            enabled = activeJob == null,
+                        )
+                    }
+                    if (onOpenGongzicp != null) {
+                        FilterChip(
+                            selected = false,
+                            onClick = onOpenGongzicp,
+                            label = { Text("长佩 Gongzicp") },
                             trailingIcon = { Symbol(Glyph.GoToSource, p.muted, 15) },
                             enabled = activeJob == null,
                         )

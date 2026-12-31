@@ -7,6 +7,9 @@ publish = false
 description = "Read-aloud audio, book catalogues and downloads for the desktop app and Android"
 
 [dependencies]
+aes = "0.8.4"
+base64 = "0.22.1"
+cbc = { version = "0.1.2", features = ["alloc"] }
 ego-tree = "0.11"
 encoding_rs = "0.8.44"
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }

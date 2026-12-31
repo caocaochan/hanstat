@@ -111,6 +111,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import io.github.caocaochan.hanstat.gongzicp.GongzicpFlow
 import io.github.caocaochan.hanstat.jjwxc.JjwxcFlow
 import io.github.caocaochan.hanstat.readerbridge.MergedBookSessionRecord
 import io.github.caocaochan.hanstat.readerbridge.SourcePosition
@@ -873,6 +874,7 @@ private fun YeduApp(
         }
     }
     var jjwxcOpen by rememberSaveable { mutableStateOf(false) }
+    var gongzicpOpen by rememberSaveable { mutableStateOf(false) }
     val pickBook: () -> Unit = {
         if (offlineLibrary.ready && offlineLibrary.working == null) {
             filePickerError = null
@@ -1051,6 +1053,7 @@ private fun YeduApp(
             offlineLibrary.pendingImportConflict != null ||
             offlineLibrary.comicToCopy != null ||
             jjwxcOpen ||
+            gongzicpOpen ||
             lastingTalesModal != null,
     )
     val breakRemindersOn = offlineLibrary.trackerSettings.remindOn
@@ -1619,6 +1622,7 @@ private fun YeduApp(
                             visibleBooks = visibleLibrary.books,
                             onOpenBook = openBook,
                             onOpenJjwxc = if (offlineLibrary.ready) ({ jjwxcOpen = true }) else null,
+                            onOpenGongzicp = if (offlineLibrary.ready) ({ gongzicpOpen = true }) else null,
                         )
                     },
                     bookStyleRatings = remember(offlineLibrary.statsVersion) { offlineLibrary.loadBookStyleRatingInfos() },
@@ -2123,6 +2127,7 @@ private fun YeduApp(
                                         visibleBooks = visibleLibrary.books,
                                         onOpenBook = openBook,
                                         onOpenJjwxc = { jjwxcOpen = true },
+                                        onOpenGongzicp = { gongzicpOpen = true },
                                     )
                                     LibraryTool.Audio -> BookAudioScreen(
                                         offlineLibrary = offlineLibrary,
@@ -2338,6 +2343,18 @@ private fun YeduApp(
         JjwxcFlow(
             offlineLibrary = offlineLibrary,
             onDismiss = { jjwxcOpen = false },
+            onOpenBook = { id ->
+                tab = Destination.Library
+                bookParent = null
+                bookId = id
+                detail = DetailScreen.Book
+            },
+        )
+    }
+    if (gongzicpOpen) {
+        GongzicpFlow(
+            offlineLibrary = offlineLibrary,
+            onDismiss = { gongzicpOpen = false },
             onOpenBook = { id ->
                 tab = Destination.Library
                 bookParent = null

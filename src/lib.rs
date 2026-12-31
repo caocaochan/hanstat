@@ -100,6 +100,14 @@ pub mod jjwxc_core {
     pub(crate) mod web_mac;
 }
 
+/// Pure-Rust Gongzicp (长佩文学) client and chapter store.
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+#[path = "gongzicp"]
+pub mod gongzicp_core {
+    pub mod client;
+    pub mod store;
+}
+
 #[cfg(target_os = "linux")]
 pub mod web_page;
 

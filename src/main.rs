@@ -37,6 +37,8 @@ mod emblems;
 mod firewall;
 #[path = "desktop/fonts.rs"]
 mod fonts;
+#[path = "desktop/gongzicp_backend.rs"]
+mod gongzicp_backend;
 #[path = "desktop/replace.rs"]
 mod replace;
 #[cfg(test)]
@@ -126,14 +128,20 @@ use gpui::{
 };
 
 fn main() -> std::process::ExitCode {
-    // Support `--jjwxc-web` helper subprocess launched by `hanstat::jjwxc_core::web`
+    // Support `--jjwxc-web` and `--gongzicp-web` helper subprocesses launched by `hanstat::jjwxc_core::web`
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-    if std::env::args().nth(1).as_deref() == Some(hanstat::jjwxc_core::web::ARG) {
+    if let Some(site) = match std::env::args().nth(1).as_deref() {
+        Some(hanstat::jjwxc_core::web::ARG) => Some(hanstat::jjwxc_core::web::Site::Jjwxc),
+        Some(hanstat::jjwxc_core::web::GONGZICP_ARG) => {
+            Some(hanstat::jjwxc_core::web::Site::Gongzicp)
+        }
+        _ => None,
+    } {
         let profile = std::env::args_os()
             .nth(2)
             .map(std::path::PathBuf::from)
             .unwrap_or_default();
-        return hanstat::jjwxc_core::web::run_helper(profile);
+        return hanstat::jjwxc_core::web::run_helper_for(site, profile);
     }
 
     // The browser of websites in the window, started by `hanstat::web_page`.

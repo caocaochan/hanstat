@@ -26,13 +26,119 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
 pub const ARG: &str = "--jjwxc-web";
+pub const GONGZICP_ARG: &str = "--gongzicp-web";
 pub(super) const HOSTS: [&str; 3] = [
     "https://m.jjwxc.net/",
     "https://my.jjwxc.net/",
     "https://www.jjwxc.net/",
 ];
+pub(super) const GONGZICP_HOSTS: [&str; 3] = [
+    "https://www.gongzicp.com/",
+    "https://m.gongzicp.com/",
+    "https://webapi.gongzicp.com/",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Site {
+    Jjwxc,
+    Gongzicp,
+}
+
+impl Site {
+    pub fn arg(self) -> &'static str {
+        match self {
+            Site::Jjwxc => ARG,
+            Site::Gongzicp => GONGZICP_ARG,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Site::Jjwxc => "JJWXC",
+            Site::Gongzicp => "Gongzicp",
+        }
+    }
+
+    pub(super) fn title(self) -> &'static str {
+        match self {
+            Site::Jjwxc => "JJWXC · 夜读",
+            Site::Gongzicp => "长佩文学 · 夜读",
+        }
+    }
+
+    pub(super) fn default_size(self) -> (f64, f64) {
+        match self {
+            Site::Jjwxc => (440.0, 820.0),
+            Site::Gongzicp => (960.0, 760.0),
+        }
+    }
+
+    pub(super) fn hosts(self) -> &'static [&'static str] {
+        match self {
+            Site::Jjwxc => &HOSTS,
+            Site::Gongzicp => &GONGZICP_HOSTS,
+        }
+    }
+
+    pub(super) fn cookie_domain(self) -> &'static str {
+        match self {
+            Site::Jjwxc => ".jjwxc.net",
+            Site::Gongzicp => ".gongzicp.com",
+        }
+    }
+
+    pub(super) fn allowed_host(self, url: &str) -> Option<(bool, &str)> {
+        match self {
+            Site::Jjwxc => jjwxc_host(url),
+            Site::Gongzicp => gongzicp_host(url),
+        }
+    }
+}
+
+/// Gongzicp XHR observer injected at document start on all desktop platforms.
+#[allow(dead_code)]
+pub(super) const GONGZICP_XHR_HOOK_JS: &str = r#"(() => {
+  try {
+    if (location.host && location.host.endsWith('gongzicp.com') && !window.__yeduCpXhrHooked) {
+      window.__yeduCpXhrHooked = true;
+      const origOpen = XMLHttpRequest.prototype.open;
+      const origSend = XMLHttpRequest.prototype.send;
+      XMLHttpRequest.prototype.open = function(method, url) {
+        this.__yeduUrl = String(url || '');
+        return origOpen.apply(this, arguments);
+      };
+      XMLHttpRequest.prototype.send = function() {
+        const u = this.__yeduUrl || '';
+        if (u.includes('/novel/readCheck') || u.includes('/novel/chapterGetInfo')) {
+          this.addEventListener('load', function() {
+            try {
+              const txt = this.responseText || '';
+              if (u.includes('/novel/readCheck')) {
+                const j = JSON.parse(txt);
+                if (j && j.code === 200) {
+                  sessionStorage.setItem('__yedu_cp_check_ok', String(Date.now()));
+                }
+              } else if (u.includes('/novel/chapterGetInfo')) {
+                const j = JSON.parse(txt);
+                const content = j && j.data && j.data.chapterInfo && j.data.chapterInfo.content;
+                if (j && j.code === 200 && typeof content === 'string' && content.length > 40) {
+                  sessionStorage.setItem('__yedu_cp_last_url', u);
+                  sessionStorage.setItem('__yedu_cp_last_ch', txt);
+                }
+              }
+            } catch (e) {}
+          });
+        }
+        return origSend.apply(this, arguments);
+      };
+    }
+  } catch (e) {}
+})();"#;
 
 /// Alerts and confirms reach the app instead of blocking a hidden window.
+/// On Gongzicp pages, also record `/novel/readCheck` success and non-empty
+/// `/novel/chapterGetInfo` payloads in `sessionStorage` so captcha completion
+/// is detected from real server responses rather than DOM heuristics.
 #[cfg(not(target_os = "linux"))]
 const HOOKS: &str = r#"(() => {
   const send = (m) => { try { window.ipc.postMessage(JSON.stringify({ alert: String(m) })); } catch (e) {} };
@@ -99,6 +205,26 @@ pub(super) fn jjwxc_host(url: &str) -> Option<(bool, &str)> {
     ok.then_some((https, host))
 }
 
+pub(super) fn gongzicp_host(url: &str) -> Option<(bool, &str)> {
+    let (https, rest) = if let Some(r) = url.strip_prefix("https://") {
+        (true, r)
+    } else {
+        (false, url.strip_prefix("http://")?)
+    };
+    let host = rest.split(['/', '?', '#']).next()?;
+    let host = host.split(':').next()?;
+    let ok = host == "gongzicp.com"
+        || host.ends_with(".gongzicp.com")
+        || host == "weixin.qq.com"
+        || host.ends_with(".weixin.qq.com")
+        || host == "wx.qq.com"
+        || host.ends_with(".wx.qq.com")
+        || host == "graph.qq.com"
+        || host.ends_with(".ptlogin2.qq.com")
+        || host == "api.weibo.com";
+    ok.then_some((https, host))
+}
+
 /// Whether a cookie for `domain` is sent to `host` (one of [`HOSTS`]): a
 /// leading dot covers the subdomains, no dot means that host alone.
 #[cfg(any(target_os = "macos", test))]
@@ -114,6 +240,7 @@ pub(super) fn cookie_reaches(domain: &str, host: &str) -> bool {
 
 #[cfg(not(target_os = "linux"))]
 struct Helper {
+    site: Site,
     data_dir: PathBuf,
     proxy: winit::event_loop::EventLoopProxy<UserEvent>,
     window: Option<winit::window::Window>,
@@ -126,9 +253,11 @@ struct Helper {
 #[cfg(not(target_os = "linux"))]
 impl Helper {
     fn start(&mut self, event_loop: &winit::event_loop::ActiveEventLoop) -> Result<(), String> {
+        let (w, h) = self.site.default_size();
+        let site = self.site;
         let attrs = winit::window::Window::default_attributes()
-            .with_title("JJWXC · 夜读")
-            .with_inner_size(winit::dpi::LogicalSize::new(440.0, 820.0))
+            .with_title(site.title())
+            .with_inner_size(winit::dpi::LogicalSize::new(w, h))
             .with_visible(false);
         let window = event_loop.create_window(attrs).map_err(|e| e.to_string())?;
         let context = self
@@ -141,6 +270,11 @@ impl Helper {
             // The hidden window must not take the focus from 夜读.
             .with_focused(false)
             .with_initialization_script(HOOKS)
+            .with_initialization_script(if site == Site::Gongzicp {
+                GONGZICP_XHR_HOOK_JS
+            } else {
+                ""
+            })
             .with_background_throttling(wry::BackgroundThrottlingPolicy::Disabled)
             .with_ipc_handler(|req| {
                 if let Ok(v) = serde_json::from_str::<Value>(req.body())
@@ -153,7 +287,7 @@ impl Helper {
                 if url == "about:blank" {
                     return true;
                 }
-                match jjwxc_host(&url) {
+                match site.allowed_host(&url) {
                     Some((true, _)) => true,
                     Some((false, _)) => {
                         let https = url.replacen("http://", "https://", 1);
@@ -177,7 +311,9 @@ impl Helper {
                 }
                 #[cfg(target_os = "macos")]
                 wry::PageLoadEvent::Started
-                    if !_url.is_empty() && _url != "about:blank" && jjwxc_host(&_url).is_none() =>
+                    if !_url.is_empty()
+                        && _url != "about:blank"
+                        && site.allowed_host(&_url).is_none() =>
                 {
                     let _ = loaded.send_event(UserEvent::Strayed);
                 }
@@ -223,8 +359,8 @@ impl Helper {
         let Some(wv) = &self.webview else {
             return out;
         };
-        // The mobile host wins on clashes.
-        for host in HOSTS.iter().rev() {
+        // The first host wins on clashes.
+        for host in self.site.hosts().iter().rev() {
             for c in wv.cookies_for_url(host).unwrap_or_default() {
                 out.insert(c.name().to_owned(), c.value().to_owned());
             }
@@ -259,21 +395,22 @@ impl Helper {
             }
             Cmd::Hide => window.set_visible(false),
             #[cfg(target_os = "macos")]
-            Cmd::Cookies => super::web_mac::cookies(wv),
+            Cmd::Cookies => super::web_mac::cookies(wv, self.site),
             #[cfg(target_os = "macos")]
-            Cmd::SetCookies { cookies } => super::web_mac::set_cookies(wv, cookies),
+            Cmd::SetCookies { cookies } => super::web_mac::set_cookies(wv, self.site, cookies),
             #[cfg(target_os = "macos")]
-            Cmd::ClearCookies => super::web_mac::clear_cookies(wv),
+            Cmd::ClearCookies => super::web_mac::clear_cookies(wv, self.site),
             #[cfg(windows)]
             Cmd::Cookies => emit(&json!({ "ev": "cookies", "cookies": self.cookies() })),
             #[cfg(windows)]
             Cmd::SetCookies { cookies } => {
                 let mut failed = Vec::new();
+                let domain = wry_domain(self.site.cookie_domain());
                 for (name, value) in cookies {
-                    // Max-Age only bounds the local copy; JJWXC decides
+                    // Max-Age only bounds the local copy; the site decides
                     // whether the session holds.
                     let c = wry::cookie::Cookie::build((name, value))
-                        .domain(wry_domain("jjwxc.net"))
+                        .domain(domain.clone())
                         .path("/")
                         .max_age(wry::cookie::time::Duration::days(180))
                         .build();
@@ -289,7 +426,7 @@ impl Helper {
             }
             #[cfg(windows)]
             Cmd::ClearCookies => {
-                for host in HOSTS {
+                for host in self.site.hosts() {
                     for c in wv.cookies_for_url(host).unwrap_or_default() {
                         // The jar's domain is lost on the way back (see
                         // `wry_domain`), so delete both the domain cookie
@@ -357,9 +494,15 @@ impl winit::application::ApplicationHandler<UserEvent> for Helper {
     }
 }
 
-/// The helper process's `main`.
+/// The helper process's `main` (JJWXC default).
 #[cfg(not(target_os = "linux"))]
 pub fn run_helper(data_dir: PathBuf) -> std::process::ExitCode {
+    run_helper_for(Site::Jjwxc, data_dir)
+}
+
+/// The helper process's `main` for a specific [`Site`].
+#[cfg(not(target_os = "linux"))]
+pub fn run_helper_for(site: Site, data_dir: PathBuf) -> std::process::ExitCode {
     let _ = std::fs::create_dir_all(&data_dir);
     #[cfg_attr(windows, allow(unused_mut))]
     let mut builder = winit::event_loop::EventLoop::<UserEvent>::with_user_event();
@@ -394,6 +537,7 @@ pub fn run_helper(data_dir: PathBuf) -> std::process::ExitCode {
         let _ = input.send_event(UserEvent::Quit);
     });
     let mut helper = Helper {
+        site,
         data_dir,
         proxy,
         window: None,
@@ -408,7 +552,7 @@ pub fn run_helper(data_dir: PathBuf) -> std::process::ExitCode {
 }
 
 #[cfg(target_os = "linux")]
-pub use super::web_gtk::run_helper;
+pub use super::web_gtk::{run_helper, run_helper_for};
 
 // ------------------------------------------------------------------- app side
 
@@ -435,9 +579,14 @@ pub struct Web {
 
 impl Web {
     pub fn start(profile: &Path) -> Result<Web, String> {
+        Web::start_for(Site::Jjwxc, profile)
+    }
+
+    pub fn start_for(site: Site, profile: &Path) -> Result<Web, String> {
+        let label = site.label();
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let mut cmd = Command::new(exe);
-        cmd.arg(ARG)
+        cmd.arg(site.arg())
             .arg(profile)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -449,7 +598,7 @@ impl Web {
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
         let mut child = hanstat::child_guard::spawn(&mut cmd, |w| eprintln!("{w}"))
-            .map_err(|e| format!("Can't start the JJWXC page helper: {e}"))?;
+            .map_err(|e| format!("Can't start the {label} page helper: {e}"))?;
         let stdin = child.stdin.take().ok_or("no helper stdin")?;
         let stdout = child.stdout.take().ok_or("no helper stdout")?;
         let (tx, rx) = channel();
@@ -481,10 +630,10 @@ impl Web {
                 Ok(web)
             }
             Some(v) => Err(format!(
-                "The JJWXC page helper failed: {}",
+                "The {label} page helper failed: {}",
                 v["error"].as_str().unwrap_or("unknown error")
             )),
-            None => Err(format!("The JJWXC page helper didn't start ({NEEDS})")),
+            None => Err(format!("The {label} page helper didn't start ({NEEDS})")),
         }
     }
 
@@ -638,6 +787,21 @@ mod tests {
         assert_eq!(jjwxc_host("https://evil.com/?jjwxc.net"), None);
         assert_eq!(jjwxc_host("https://jjwxc.net.evil.com/"), None);
         assert_eq!(jjwxc_host("javascript:alert(1)"), None);
+
+        assert_eq!(
+            gongzicp_host("https://www.gongzicp.com/login/signIn"),
+            Some((true, "www.gongzicp.com"))
+        );
+        assert_eq!(
+            gongzicp_host("https://open.weixin.qq.com/connect/qrconnect?appid=1"),
+            Some((true, "open.weixin.qq.com"))
+        );
+        assert_eq!(
+            gongzicp_host("https://webapi.gongzicp.com/index/redirect"),
+            Some((true, "webapi.gongzicp.com"))
+        );
+        assert_eq!(gongzicp_host("https://gongzicp.com.evil.com/"), None);
+        assert_eq!(gongzicp_host("https://evil.com/?open.weixin.qq.com"), None);
     }
 
     #[test]

@@ -4,7 +4,7 @@
 use crate::ReaderError;
 use crate::vocab::VocabMatcher;
 use hanstat_media::catalogues::{
-    duchinese, duchinese_epub, duru, jjwxc, slow_chinese, slow_chinese_epub,
+    duchinese, duchinese_epub, duru, gongzicp, jjwxc, slow_chinese, slow_chinese_epub,
 };
 use hanstat_reading_core::extract::{EncodingChoice, LanguageChoice};
 use hanstat_reading_core::lang::Lang;
@@ -780,6 +780,267 @@ pub fn jjwxc_build_epub(
 }
 
 // ---------------------------------------------------------------------------
+// Gongzicp (长佩文学) JSON parser, AES-128-CBC decryptor & EPUB 3 builder
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct GongzicpChapterRecord {
+    pub cid: u64,
+    pub order: u32,
+    pub ordinal: u32,
+    pub name: String,
+    pub volume: String,
+    pub words: u32,
+    pub vip: bool,
+    pub owned: bool,
+    pub available: bool,
+    pub app_only: bool,
+    pub price: u32,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct GongzicpNovelMetaRecord {
+    pub id: String,
+    pub title: String,
+    pub author: String,
+    pub cover_url: Option<String>,
+    pub tagline: String,
+    pub intro: Vec<String>,
+    pub tags: Vec<String>,
+    pub status: String,
+    pub page_view_status: bool,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct GongzicpNovelRecord {
+    pub id: String,
+    pub title: String,
+    pub author: String,
+    pub cover_url: Option<String>,
+    pub tagline: String,
+    pub intro: Vec<String>,
+    pub tags: Vec<String>,
+    pub status: String,
+    pub page_view_status: bool,
+    pub chapters: Vec<GongzicpChapterRecord>,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct GongzicpEpubChapterInput {
+    pub info: GongzicpChapterRecord,
+    pub paragraphs: Vec<String>,
+    pub note: Vec<String>,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct GongzicpChapterParsed {
+    /// One of `"ok"`, `"unbought"`, `"need_sign_in"`, `"captcha"`, `"failed"`.
+    pub kind: String,
+    pub lines: Vec<String>,
+    pub note: Vec<String>,
+    pub check: u32,
+    pub error: String,
+}
+
+impl From<gongzicp::ChapterInfo> for GongzicpChapterRecord {
+    fn from(c: gongzicp::ChapterInfo) -> Self {
+        Self {
+            cid: c.cid,
+            order: c.order,
+            ordinal: c.ordinal,
+            name: c.name,
+            volume: c.volume,
+            words: c.words,
+            vip: c.vip,
+            owned: c.owned,
+            available: c.available,
+            app_only: c.app_only,
+            price: c.price,
+        }
+    }
+}
+
+impl From<GongzicpChapterRecord> for gongzicp::ChapterInfo {
+    fn from(c: GongzicpChapterRecord) -> Self {
+        Self {
+            cid: c.cid,
+            order: c.order,
+            ordinal: c.ordinal,
+            name: c.name,
+            volume: c.volume,
+            words: c.words,
+            vip: c.vip,
+            owned: c.owned,
+            available: c.available,
+            app_only: c.app_only,
+            price: c.price,
+        }
+    }
+}
+
+#[uniffi::export]
+pub fn gongzicp_parse_novel_id(input: String) -> Option<String> {
+    gongzicp::parse_novel_id(&input)
+}
+
+#[uniffi::export]
+pub fn gongzicp_parse_user_info(json: String) -> Result<Option<String>, ReaderError> {
+    gongzicp::parse_user_info(&json).map_err(|detail| ReaderError::Open { detail })
+}
+
+#[uniffi::export]
+pub fn gongzicp_parse_novel_info(
+    id: String,
+    json: String,
+) -> Result<GongzicpNovelMetaRecord, ReaderError> {
+    let m =
+        gongzicp::parse_novel_info(&id, &json).map_err(|detail| ReaderError::Open { detail })?;
+    Ok(GongzicpNovelMetaRecord {
+        id: m.id,
+        title: m.title,
+        author: m.author,
+        cover_url: m.cover_url,
+        tagline: m.tagline,
+        intro: m.intro,
+        tags: m.tags,
+        status: m.status,
+        page_view_status: m.page_view_status,
+    })
+}
+
+#[uniffi::export]
+pub fn gongzicp_parse_chapter_list(
+    json: String,
+    page_view_status: bool,
+) -> Result<Vec<GongzicpChapterRecord>, ReaderError> {
+    let list = gongzicp::parse_chapter_list(&json, page_view_status)
+        .map_err(|detail| ReaderError::Open { detail })?;
+    Ok(list.into_iter().map(Into::into).collect())
+}
+
+#[uniffi::export]
+pub fn gongzicp_parse_chapter_info(json: String) -> GongzicpChapterParsed {
+    match gongzicp::parse_chapter_info(&json) {
+        gongzicp::ChapterResponse::Ok(t) => GongzicpChapterParsed {
+            kind: "ok".into(),
+            lines: t.lines,
+            note: t.note,
+            check: 1,
+            error: String::new(),
+        },
+        gongzicp::ChapterResponse::Unbought => GongzicpChapterParsed {
+            kind: "unbought".into(),
+            lines: Vec::new(),
+            note: Vec::new(),
+            check: 1,
+            error: String::new(),
+        },
+        gongzicp::ChapterResponse::NeedSignIn => GongzicpChapterParsed {
+            kind: "need_sign_in".into(),
+            lines: Vec::new(),
+            note: Vec::new(),
+            check: 1,
+            error: String::new(),
+        },
+        gongzicp::ChapterResponse::CaptchaRequired { check } => GongzicpChapterParsed {
+            kind: "captcha".into(),
+            lines: Vec::new(),
+            note: Vec::new(),
+            check,
+            error: String::new(),
+        },
+        gongzicp::ChapterResponse::Failed(error) => GongzicpChapterParsed {
+            kind: "failed".into(),
+            lines: Vec::new(),
+            note: Vec::new(),
+            check: 1,
+            error,
+        },
+    }
+}
+
+#[uniffi::export]
+pub fn gongzicp_heading(info: GongzicpChapterRecord) -> JjwxcHeadingRecord {
+    let h = gongzicp::heading_of(&info.into());
+    let toc_label = h.toc_label();
+    JjwxcHeadingRecord {
+        label: h.label,
+        title: h.title,
+        subtitle: h.subtitle,
+        toc_label,
+    }
+}
+
+#[uniffi::export]
+pub fn gongzicp_file_name(title: String, id: String) -> String {
+    gongzicp::file_name(&title, &id)
+}
+
+#[uniffi::export]
+pub fn gongzicp_auth_probe_script() -> String {
+    gongzicp::AUTH_PROBE_JS.to_owned()
+}
+
+#[uniffi::export]
+pub fn gongzicp_captcha_probe_script() -> String {
+    gongzicp::CAPTCHA_PROBE_JS.to_owned()
+}
+
+#[uniffi::export]
+pub fn gongzicp_start_api_fetch_script(req_id: u64, path_and_query: String) -> String {
+    gongzicp::start_api_fetch_js(req_id, &path_and_query)
+}
+
+#[uniffi::export]
+pub fn gongzicp_poll_api_fetch_script() -> String {
+    gongzicp::POLL_API_FETCH_JS.to_owned()
+}
+
+#[uniffi::export]
+pub fn gongzicp_build_epub(
+    novel: GongzicpNovelRecord,
+    cover: Option<Vec<u8>>,
+    chapters: Vec<GongzicpEpubChapterInput>,
+    modified_secs: i64,
+    dest_path: String,
+) -> Result<Vec<String>, ReaderError> {
+    let core_novel = gongzicp::Novel {
+        id: novel.id,
+        title: novel.title,
+        author: novel.author,
+        cover_url: novel.cover_url,
+        tagline: novel.tagline,
+        intro: novel.intro,
+        tags: novel.tags,
+        status: novel.status,
+        page_view_status: novel.page_view_status,
+        chapters: novel.chapters.into_iter().map(Into::into).collect(),
+    };
+    let owned: Vec<(gongzicp::ChapterInfo, Vec<String>, Vec<String>)> = chapters
+        .into_iter()
+        .map(|ch| (gongzicp::ChapterInfo::from(ch.info), ch.paragraphs, ch.note))
+        .collect();
+    let borrowed: Vec<gongzicp::Chapter<'_>> = owned
+        .iter()
+        .map(|(info, paragraphs, note)| gongzicp::Chapter {
+            info,
+            paragraphs,
+            note,
+        })
+        .collect();
+    let built = gongzicp::write_epub(&core_novel, cover.as_deref(), &borrowed, modified_secs)
+        .map_err(|detail| ReaderError::Open { detail })?;
+    let dest = Path::new(&dest_path);
+    if let Some(parent) = dest.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    std::fs::write(dest, built.bytes).map_err(|e| ReaderError::Open {
+        detail: format!("Could not write Gongzicp EPUB: {e}"),
+    })?;
+    Ok(built.spine)
+}
+
+// ---------------------------------------------------------------------------
 // LastingTales chapter-pattern detector, metadata reader & link math
 // ---------------------------------------------------------------------------
 
@@ -1059,5 +1320,60 @@ mod tests {
         assert!(est.coverage_pct > 50.0 && est.coverage_pct < 100.0);
         assert!(est.total_chars >= 12);
         assert!(est.unknown_unique_words >= 2);
+    }
+
+    #[test]
+    fn gongzicp_uniffi_parse_and_epub_round_trip() {
+        assert_eq!(
+            gongzicp_parse_novel_id("https://www.gongzicp.com/novel-273600.html".into()).as_deref(),
+            Some("273600")
+        );
+        let ch = GongzicpChapterRecord {
+            cid: 1896248,
+            order: 1,
+            ordinal: 1,
+            name: "丑闻".into(),
+            volume: "正文".into(),
+            words: 120,
+            vip: false,
+            owned: true,
+            available: true,
+            app_only: false,
+            price: 0,
+        };
+        let novel = GongzicpNovelRecord {
+            id: "273600".into(),
+            title: "有名".into(),
+            author: "木更木更".into(),
+            cover_url: None,
+            tagline: "无实。".into(),
+            intro: vec!["文案第一行".into()],
+            tags: vec!["纯爱".into()],
+            status: "完结".into(),
+            page_view_status: true,
+            chapters: vec![ch.clone()],
+        };
+        let dest = std::env::temp_dir().join(format!("cp-test-{}.epub", std::process::id()));
+        let spine = gongzicp_build_epub(
+            novel,
+            None,
+            vec![GongzicpEpubChapterInput {
+                info: ch,
+                paragraphs: vec!["第一段。".into(), String::new(), "第二段。".into()],
+                note: vec!["作者后记。".into()],
+            }],
+            1_700_000_000,
+            dest.to_string_lossy().into_owned(),
+        )
+        .unwrap();
+        assert_eq!(spine, ["titlepage", "intro", "ch_1896248"]);
+        let book = ReaderBook::open(
+            dest.to_string_lossy().into_owned(),
+            TextEncoding::Auto,
+            TextLanguage::Auto,
+        )
+        .unwrap();
+        assert_eq!(book.info().title, "有名");
+        let _ = std::fs::remove_file(&dest);
     }
 }

@@ -26,6 +26,11 @@ use crate::dict_popup::{
     fetch_anki_model_fields, gui_browse_word_blocking, import_yomitan_zip_blocking,
     test_anki_connect_blocking,
 };
+use crate::gongzicp_backend::{
+    GongzicpDownloadOutcome, GongzicpNovelPreview, check_gongzicp_session,
+    download_gongzicp_chapters, fetch_gongzicp_novel, open_gongzicp_signin_webview,
+    parse_gongzicp_novel_id, sign_out_gongzicp,
+};
 use crate::icons::{FONT_UI, Icon, icon};
 use crate::mascot::{
     CustomMascotLine, MascotOverlayView, achievement_cheer, add_custom_line_blocking,
@@ -660,6 +665,22 @@ pub struct YeduApp {
     pub jj_download_progress: Option<(usize, usize, String)>,
     pub jj_download_stop: Arc<std::sync::atomic::AtomicBool>,
     pub jj_status_message: Option<(String, bool)>,
+    pub cp_input: Entity<TextInput>,
+    pub cp_novel: Option<GongzicpNovelPreview>,
+    pub cp_selected_chapters: HashSet<u64>,
+    pub cp_include_notes: bool,
+    pub cp_blank_lines: bool,
+    pub cp_blank_lines_new: bool,
+    pub cp_loading: bool,
+    pub cp_signed_in: bool,
+    pub cp_nickname: String,
+    pub cp_session_checked: bool,
+    pub cp_checking_session: bool,
+    pub cp_signing_in: bool,
+    pub cp_downloading: bool,
+    pub cp_download_progress: Option<(usize, usize, String)>,
+    pub cp_download_stop: Arc<std::sync::atomic::AtomicBool>,
+    pub cp_status_message: Option<(String, bool)>,
     pub quote_text: String,
     pub quote_book_title: String,
     pub quote_chapter_label: String,
@@ -1261,6 +1282,14 @@ impl YeduApp {
             TextInput::new("Paste JJWXC novel URL or ID…", Some(Icon::Find), cx).on_change(
                 move |_, _, cx| {
                     let _ = parent_for_jj.update(cx, |_, cx| cx.notify());
+                },
+            )
+        });
+        let parent_for_cp = cx.entity().downgrade();
+        let cp_input = cx.new(|cx| {
+            TextInput::new("Paste Gongzicp novel URL or CP ID…", Some(Icon::Find), cx).on_change(
+                move |_, _, cx| {
+                    let _ = parent_for_cp.update(cx, |_, cx| cx.notify());
                 },
             )
         });
@@ -2348,6 +2377,22 @@ impl YeduApp {
             jj_download_progress: None,
             jj_download_stop: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             jj_status_message: None,
+            cp_input,
+            cp_novel: None,
+            cp_selected_chapters: HashSet::new(),
+            cp_include_notes: catalogue.cp_include_notes.unwrap_or(true),
+            cp_blank_lines: catalogue.cp_blank_lines.unwrap_or(true),
+            cp_blank_lines_new: catalogue.cp_blank_lines.unwrap_or(true),
+            cp_loading: false,
+            cp_signed_in: false,
+            cp_nickname: String::new(),
+            cp_session_checked: false,
+            cp_checking_session: false,
+            cp_signing_in: false,
+            cp_downloading: false,
+            cp_download_progress: None,
+            cp_download_stop: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            cp_status_message: None,
             quote_text: String::new(),
             quote_book_title: String::new(),
             quote_chapter_label: String::new(),
@@ -2809,6 +2854,8 @@ mod import_tests {
             hide_imported: true,
             include_notes: Some(false),
             blank_lines: Some(false),
+            cp_include_notes: Some(true),
+            cp_blank_lines: Some(false),
             duru_hide_imported: true,
         };
         let saved: super::CataloguePrefs =

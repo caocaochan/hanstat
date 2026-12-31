@@ -11,7 +11,7 @@
 //!   the check is on the main frame's response. Frames (captchas) load freely.
 //! - The cookie jar is an SQLite file in the profile folder.
 
-use super::web::{Cmd, HOSTS, emit, jjwxc_host};
+use super::web::{Cmd, Site, emit};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::BufRead;
@@ -23,6 +23,7 @@ use webkit6::{gtk, soup};
 const APP_ID: &str = "io.github.caocaochan.hanstat";
 
 struct Helper {
+    site: Site,
     window: gtk::Window,
     view: webkit6::WebView,
     cookies: webkit6::CookieManager,
@@ -31,16 +32,16 @@ struct Helper {
 /// What to do with a top-level page at `uri`.
 enum Verdict {
     Allow,
-    /// An http:// JJWXC page: load it again over https.
+    /// An http:// allowed page: load it again over https.
     Upgrade(String),
     Block,
 }
 
-fn verdict(uri: &str) -> Verdict {
+fn verdict(site: Site, uri: &str) -> Verdict {
     if uri == "about:blank" {
         return Verdict::Allow;
     }
-    match jjwxc_host(uri) {
+    match site.allowed_host(uri) {
         Some((true, _)) => Verdict::Allow,
         Some((false, _)) => Verdict::Upgrade(uri.replacen("http://", "https://", 1)),
         None => Verdict::Block,
@@ -48,7 +49,7 @@ fn verdict(uri: &str) -> Verdict {
 }
 
 impl Helper {
-    fn new(data_dir: &Path) -> Result<Helper, String> {
+    fn new(site: Site, data_dir: &Path) -> Result<Helper, String> {
         let data = data_dir.to_string_lossy();
         let cache = data_dir.join("cache");
         let session =
@@ -60,15 +61,27 @@ impl Helper {
             &data_dir.join("cookies.sqlite").to_string_lossy(),
             webkit6::CookiePersistentStorage::Sqlite,
         );
+        let ucm = webkit6::UserContentManager::new();
+        if site == Site::Gongzicp {
+            let script = webkit6::UserScript::new(
+                super::web::GONGZICP_XHR_HOOK_JS,
+                webkit6::UserContentInjectedFrames::AllFrames,
+                webkit6::UserScriptInjectionTime::Start,
+                &[],
+                &[],
+            );
+            ucm.add_script(&script);
+        }
         let view = webkit6::WebView::builder()
             .network_session(&session)
+            .user_content_manager(&ucm)
             .build();
-        view.connect_decide_policy(|view, decision, kind| match kind {
+        view.connect_decide_policy(move |view, decision, kind| match kind {
             webkit6::PolicyDecisionType::NewWindowAction => {
                 decision.ignore();
                 true
             }
-            // A top-level http:// JJWXC link is upgraded before it's
+            // A top-level http:// allowed link is upgraded before it's
             // requested. Other hosts can't be told apart from frames here,
             // so they're stopped at their response instead.
             webkit6::PolicyDecisionType::NavigationAction => {
@@ -77,7 +90,7 @@ impl Helper {
                     .and_then(|d| d.navigation_action())
                     .and_then(|a| a.request())
                     .and_then(|r| r.uri());
-                match uri.as_deref().map(verdict) {
+                match uri.as_deref().map(|u| verdict(site, u)) {
                     Some(Verdict::Upgrade(https)) => {
                         decision.ignore();
                         let view = view.clone();
@@ -98,7 +111,7 @@ impl Helper {
                     .response()
                     .and_then(|r| r.uri())
                     .or_else(|| d.request().and_then(|r| r.uri()));
-                match uri.as_deref().map(verdict) {
+                match uri.as_deref().map(|u| verdict(site, u)) {
                     Some(Verdict::Allow) => false,
                     Some(Verdict::Upgrade(https)) => {
                         decision.ignore();
@@ -126,10 +139,11 @@ impl Helper {
             }
             _ => false,
         });
+        let (w, h) = site.default_size();
         let window = gtk::Window::builder()
-            .title("JJWXC · 夜读")
-            .default_width(440)
-            .default_height(820)
+            .title(site.title())
+            .default_width(w as i32)
+            .default_height(h as i32)
             .child(&view)
             .build();
         window.connect_close_request(|w| {
@@ -139,6 +153,7 @@ impl Helper {
         });
         view.load_uri("about:blank");
         Ok(Helper {
+            site,
             window,
             view,
             cookies,
@@ -154,8 +169,7 @@ impl Helper {
 
     async fn cookies(&self) -> BTreeMap<String, String> {
         let mut out = BTreeMap::new();
-        // The mobile host wins on clashes.
-        for host in HOSTS.iter().rev() {
+        for host in self.site.hosts().iter().rev() {
             for mut c in self.cookies.cookies_future(host).await.unwrap_or_default() {
                 if let (Some(name), Some(value)) = (c.name(), c.value()) {
                     out.insert(name.to_string(), value.to_string());
@@ -197,16 +211,15 @@ impl Helper {
                 emit(&json!({ "ev": "cookies", "cookies": cookies }));
             }
             Cmd::SetCookies { cookies } => {
+                let domain = self.site.cookie_domain();
                 for (name, value) in cookies {
-                    // Max-Age only bounds the local copy; JJWXC decides
-                    // whether the session holds.
-                    let c = soup::Cookie::new(&name, &value, ".jjwxc.net", "/", 180 * 86_400);
+                    let c = soup::Cookie::new(&name, &value, domain, "/", 180 * 86_400);
                     let _ = self.cookies.add_cookie_future(&c).await;
                 }
                 emit(&json!({ "ev": "done" }));
             }
             Cmd::ClearCookies => {
-                for host in HOSTS {
+                for host in self.site.hosts() {
                     for c in self.cookies.cookies_future(host).await.unwrap_or_default() {
                         let _ = self.cookies.delete_cookie_future(&c).await;
                     }
@@ -262,15 +275,20 @@ pub(crate) fn prepare() {
     gtk::glib::set_prgname(Some(APP_ID));
 }
 
-/// The helper process's `main`.
+/// The helper process's `main` (JJWXC default).
 pub fn run_helper(data_dir: PathBuf) -> std::process::ExitCode {
+    run_helper_for(Site::Jjwxc, data_dir)
+}
+
+/// The helper process's `main` for a specific [`Site`].
+pub fn run_helper_for(site: Site, data_dir: PathBuf) -> std::process::ExitCode {
     prepare();
     let _ = std::fs::create_dir_all(&data_dir);
     if let Err(e) = gtk::init() {
         emit(&json!({ "ev": "failed", "error": e.to_string() }));
         return std::process::ExitCode::FAILURE;
     }
-    let helper = match Helper::new(&data_dir) {
+    let helper = match Helper::new(site, &data_dir) {
         Ok(h) => h,
         Err(e) => {
             emit(&json!({ "ev": "failed", "error": e }));
@@ -314,16 +332,32 @@ mod tests {
 
     #[test]
     fn verdicts() {
-        assert!(matches!(verdict("about:blank"), Verdict::Allow));
         assert!(matches!(
-            verdict("https://m.jjwxc.net/book2/1"),
+            verdict(Site::Jjwxc, "about:blank"),
             Verdict::Allow
         ));
-        match verdict("http://my.jjwxc.net/login") {
+        assert!(matches!(
+            verdict(Site::Jjwxc, "https://m.jjwxc.net/book2/1"),
+            Verdict::Allow
+        ));
+        match verdict(Site::Jjwxc, "http://my.jjwxc.net/login") {
             Verdict::Upgrade(u) => assert_eq!(u, "https://my.jjwxc.net/login"),
             _ => panic!("not upgraded"),
         }
-        assert!(matches!(verdict("https://example.com/"), Verdict::Block));
-        assert!(matches!(verdict("file:///etc/passwd"), Verdict::Block));
+        assert!(matches!(
+            verdict(Site::Jjwxc, "https://example.com/"),
+            Verdict::Block
+        ));
+        assert!(matches!(
+            verdict(Site::Jjwxc, "file:///etc/passwd"),
+            Verdict::Block
+        ));
+        assert!(matches!(
+            verdict(
+                Site::Gongzicp,
+                "https://open.weixin.qq.com/connect/qrconnect"
+            ),
+            Verdict::Allow
+        ));
     }
 }

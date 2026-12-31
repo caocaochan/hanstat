@@ -21,6 +21,8 @@ impl YeduApp {
             }
         } else if tab == CatalogueTab::Jjwxc && !self.jj_session_checked {
             self.check_jjwxc_session_status(cx);
+        } else if tab == CatalogueTab::Gongzicp && !self.cp_session_checked {
+            self.check_gongzicp_session_status(cx);
         } else if tab == CatalogueTab::SlowChinese && self.slow_episodes.is_empty() {
             self.load_slow_chinese_catalogue(cx);
         }

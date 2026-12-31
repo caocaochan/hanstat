@@ -11,6 +11,8 @@ impl YeduApp {
             hide_imported: self.du_hide_imported,
             include_notes: Some(self.jj_include_notes),
             blank_lines: Some(self.jj_blank_lines_new),
+            cp_include_notes: Some(self.cp_include_notes),
+            cp_blank_lines: Some(self.cp_blank_lines_new),
             duru_hide_imported: self.duru_hide_imported,
         };
         if let Ok(bytes) = serde_json::to_vec(&prefs) {
@@ -1519,6 +1521,337 @@ impl YeduApp {
                     app.jj_selected_chapters.retain(|n| !vip_nums.contains(n));
                 }
                 app.push_toast("Signed out of JJWXC", cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn check_gongzicp_session_status(&mut self, cx: &mut Context<Self>) {
+        if self.cp_checking_session || self.cp_signing_in || self.cp_downloading {
+            return;
+        }
+        self.cp_checking_session = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { check_gongzicp_session() })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.cp_checking_session = false;
+                app.cp_session_checked = true;
+                if let Ok(nick) = res {
+                    app.cp_signed_in = nick.is_some();
+                    app.cp_nickname = nick.unwrap_or_default();
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn lookup_gongzicp_novel_id(&mut self, novel_id: String, cx: &mut Context<Self>) {
+        self.cp_input.update(cx, |inp, cx| {
+            inp.set_value(novel_id);
+            cx.notify();
+        });
+        self.lookup_gongzicp_input(cx);
+    }
+
+    pub fn lookup_gongzicp_input(&mut self, cx: &mut Context<Self>) {
+        let raw = self.cp_input.read(cx).value.clone();
+        let Some(id) = parse_gongzicp_novel_id(&raw) else {
+            self.push_toast(
+                "Enter a Gongzicp novel URL or CP ID (e.g. gongzicp.com/novel-273600.html)",
+                cx,
+            );
+            return;
+        };
+        if !self.cp_session_checked {
+            self.check_gongzicp_session_status(cx);
+        }
+        self.cp_loading = true;
+        self.cp_status_message = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { fetch_gongzicp_novel(&id) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.cp_loading = false;
+                match res {
+                    Ok(mut novel) => {
+                        app.cp_selected_chapters.clear();
+                        if app.gongzicp_library_state(&novel.id).is_none() {
+                            novel.saved = None;
+                        }
+                        app.cp_blank_lines = app.cp_blank_lines_new;
+                        if let Some(saved) = &novel.saved {
+                            app.cp_include_notes = saved.notes;
+                            app.cp_blank_lines = saved.blank_lines;
+                        }
+                        app.push_toast(format!("Found “{}”", novel.title), cx);
+                        app.cp_novel = Some(novel);
+                    }
+                    Err(e) => app.push_toast(e, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// What was downloaded of a Gongzicp novel, if its book is in the Library.
+    fn gongzicp_library_state(&self, id: &str) -> Option<hanstat::gongzicp_core::store::BookState> {
+        hanstat::gongzicp_core::store::Store::new()
+            .state(id)
+            .filter(|st| {
+                self.store.books.iter().any(|b| {
+                    b.id == st.book_id
+                        || hanstat::duchinese_core::store::same_file(&b.path, &st.path)
+                })
+            })
+    }
+
+    pub fn download_gongzicp_selected(&mut self, cx: &mut Context<Self>) {
+        if self.cp_downloading || self.cp_signing_in {
+            return;
+        }
+        let Some(preview) = self.cp_novel.clone() else {
+            return;
+        };
+        let selected: Vec<u64> = self.cp_selected_chapters.iter().copied().collect();
+        let notes = self.cp_include_notes;
+        let blank_lines = self.cp_blank_lines;
+        let previous = self.gongzicp_library_state(&preview.id);
+        let notes_changed = previous.as_ref().is_some_and(|p| p.notes != notes);
+        let blank_lines_changed = previous
+            .as_ref()
+            .is_some_and(|p| p.blank_lines != blank_lines);
+        if selected.is_empty() && !notes_changed && !blank_lines_changed {
+            self.push_toast("Select at least one chapter to download", cx);
+            return;
+        }
+        let needs_vip = selected.iter().any(|cid| {
+            preview
+                .novel
+                .chapters
+                .iter()
+                .any(|c| c.cid == *cid && c.vip)
+        });
+        if needs_vip && !self.cp_signed_in {
+            self.push_toast("Sign in to Gongzicp first to download VIP chapters", cx);
+            return;
+        }
+
+        let stop = self.cp_download_stop.clone();
+        stop.store(false, std::sync::atomic::Ordering::Relaxed);
+        self.cp_downloading = true;
+        self.cp_status_message = None;
+        let total = selected.len();
+        self.cp_download_progress = Some((0, total, "Preparing download…".to_owned()));
+        cx.notify();
+
+        enum CpDlMsg {
+            Progress(usize, usize, String),
+            Done(GongzicpDownloadOutcome),
+        }
+
+        let (tx, rx) = std::sync::mpsc::channel::<CpDlMsg>();
+        let novel_for_bg = preview.novel.clone();
+        let novel_id = preview.id.clone();
+        let title = preview.title.clone();
+        std::thread::Builder::new()
+            .name("gongzicp-dl".into())
+            .spawn(move || {
+                let outcome = download_gongzicp_chapters(
+                    &novel_for_bg,
+                    &selected,
+                    previous.as_ref(),
+                    notes,
+                    blank_lines,
+                    &stop,
+                    |done, total, label| {
+                        let _ = tx.send(CpDlMsg::Progress(done, total, label));
+                    },
+                );
+                let _ = tx.send(CpDlMsg::Done(outcome));
+            })
+            .expect("spawn gongzicp download thread");
+
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(80))
+                    .await;
+                let mut progress: Option<(usize, usize, String)> = None;
+                let mut done: Option<GongzicpDownloadOutcome> = None;
+                let mut disconnected = false;
+                loop {
+                    match rx.try_recv() {
+                        Ok(CpDlMsg::Progress(d, t, l)) => progress = Some((d, t, l)),
+                        Ok(CpDlMsg::Done(o)) => {
+                            done = Some(o);
+                            break;
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                            disconnected = true;
+                            break;
+                        }
+                    }
+                }
+                if let Some(p) = progress {
+                    let _ = this.update(cx, |app, cx| {
+                        app.cp_download_progress = Some(p);
+                        cx.notify();
+                    });
+                }
+                if let Some(outcome) = done {
+                    let _ = this.update(cx, |app, cx| {
+                        app.cp_downloading = false;
+                        app.cp_download_progress = None;
+                        if outcome.signed_out {
+                            app.cp_signed_in = false;
+                            app.cp_nickname.clear();
+                        }
+                        let store = hanstat::gongzicp_core::store::Store::new();
+                        if let Some(st) = store.state(&novel_id) {
+                            for cid in &st.chapters {
+                                app.cp_selected_chapters.remove(cid);
+                            }
+                            if let Some(cur) = app.cp_novel.as_mut()
+                                && cur.id == novel_id
+                            {
+                                cur.saved_chapters = st.chapters.clone();
+                                cur.saved = Some(st);
+                            }
+                        }
+                        app.cp_status_message = Some((outcome.message.clone(), outcome.problem));
+                        app.push_toast(outcome.message.clone(), cx);
+                        if let Some(path) = outcome.path {
+                            if let (Some(new_id), Some(before)) =
+                                (outcome.book_id.as_deref(), &outcome.before)
+                            {
+                                let open = app.store.open_book.as_ref();
+                                if open.is_some_and(|b| b.id == before.id) {
+                                    app.flush_reading_session();
+                                    app.store.open_book = None;
+                                }
+                                let spine = crate::replace::Moved::Chapters(&before.spine);
+                                app.move_book(&before.id, new_id, spine);
+                                crate::store::move_with_text(new_id, &before.moves);
+                                app.bookmarks = crate::reader_state::BookmarksStore::load();
+                            }
+                            let nav = !outcome.problem;
+                            match app.open_path_in_reader(&path, Some(&title), nav, cx) {
+                                Ok(()) => {
+                                    if nav {
+                                        app.active_modal = None;
+                                    }
+                                    app.maybe_prompt_new_languages(&[Lang::Zh], cx);
+                                }
+                                Err(e) => app.push_toast(e, cx),
+                            }
+                        }
+                        cx.notify();
+                    });
+                    break;
+                }
+                if disconnected {
+                    let _ = this.update(cx, |app, cx| {
+                        app.cp_downloading = false;
+                        app.cp_download_progress = None;
+                        cx.notify();
+                    });
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub fn cancel_gongzicp_download(&mut self, cx: &mut Context<Self>) {
+        self.cp_download_stop
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        cx.notify();
+    }
+
+    pub fn launch_gongzicp_signin(&mut self, cx: &mut Context<Self>) {
+        if self.cp_signing_in || self.cp_downloading {
+            return;
+        }
+        self.cp_signing_in = true;
+        self.cp_status_message = None;
+        self.push_toast("Opening Gongzicp sign-in window (WeChat QR / email)…", cx);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { open_gongzicp_signin_webview() })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.cp_signing_in = false;
+                app.cp_session_checked = true;
+                match res {
+                    Ok(Some(nick)) => {
+                        app.cp_signed_in = true;
+                        app.cp_nickname = nick.clone();
+                        let who = if nick.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" as {nick}")
+                        };
+                        app.push_toast(
+                            format!("Signed in to Gongzicp{who} — owned VIP chapters unlocked"),
+                            cx,
+                        );
+                        // Refresh the open novel so `is_sub` owned badges update right away.
+                        if let Some(cur) = app.cp_novel.as_ref().map(|n| n.id.clone()) {
+                            app.lookup_gongzicp_novel_id(cur, cx);
+                        }
+                    }
+                    Ok(None) => {
+                        app.push_toast("Gongzicp sign-in was not completed", cx);
+                    }
+                    Err(e) => app.push_toast(format!("Gongzicp sign-in: {e}"), cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn sign_out_gongzicp_account(&mut self, cx: &mut Context<Self>) {
+        if self.cp_signing_in || self.cp_downloading {
+            return;
+        }
+        self.cp_signing_in = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let _ = cx
+                .background_executor()
+                .spawn(async move { sign_out_gongzicp() })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.cp_signing_in = false;
+                app.cp_signed_in = false;
+                app.cp_nickname.clear();
+                app.cp_session_checked = true;
+                if let Some(novel) = &app.cp_novel {
+                    let vip_cids: HashSet<u64> = novel
+                        .novel
+                        .chapters
+                        .iter()
+                        .filter(|c| c.vip)
+                        .map(|c| c.cid)
+                        .collect();
+                    app.cp_selected_chapters
+                        .retain(|cid| !vip_cids.contains(cid));
+                }
+                app.push_toast("Signed out of Gongzicp", cx);
                 cx.notify();
             });
         })

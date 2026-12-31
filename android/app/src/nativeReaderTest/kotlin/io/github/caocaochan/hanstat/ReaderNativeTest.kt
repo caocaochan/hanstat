@@ -6120,6 +6120,77 @@ class ReaderNativeTest {
         }
     }
 
+    @Test
+    fun gongzicpParseDecryptStoreAndEpubRoundTrip() {
+        val baseContext = InstrumentationRegistry.getInstrumentation().targetContext
+        assertEquals("273600", io.github.caocaochan.hanstat.gongzicp.parseGongzicpNovelId("https://www.gongzicp.com/novel-273600.html"))
+        assertEquals("273600", io.github.caocaochan.hanstat.gongzicp.parseGongzicpNovelId("CP273600"))
+        assertNull(io.github.caocaochan.hanstat.gongzicp.parseGongzicpNovelId("https://example.com/"))
+
+        val cap = io.github.caocaochan.hanstat.readerbridge.gongzicpParseChapterInfo(
+            """{"code":200,"data":{"check":2,"chapterInfo":{"isSub":1,"chapterPrice":0,"lock":0,"status":1,"content":"K0+6A7kw8NJQDwGfBBGjKg=="}}}""",
+        )
+        assertEquals("captcha", cap.kind)
+        assertEquals(2u, cap.check)
+
+        val unbought = io.github.caocaochan.hanstat.readerbridge.gongzicpParseChapterInfo(
+            """{"code":200,"data":{"check":1,"chapterInfo":{"isSub":0,"chapterPrice":11,"lock":0,"status":1,"content":""}}}""",
+        )
+        assertEquals("unbought", unbought.kind)
+
+        val ch = io.github.caocaochan.hanstat.gongzicp.GongzicpChapterInfo(
+            cid = 1896248L,
+            order = 1,
+            ordinal = 1,
+            name = "丑闻",
+            volume = "正文",
+            words = 3674,
+            vip = false,
+            owned = true,
+            available = true,
+            appOnly = false,
+            price = 0,
+        )
+        assertEquals("第一章　丑闻", io.github.caocaochan.hanstat.gongzicp.GongzicpEpub.headingLabel(ch))
+
+        val novel = io.github.caocaochan.hanstat.gongzicp.GongzicpNovel(
+            id = "273600",
+            title = "有名",
+            author = "木更木更",
+            coverUrl = null,
+            tagline = "无实。",
+            intro = listOf("文案第一行"),
+            tags = listOf("纯爱", "甜宠"),
+            status = "完结",
+            pageViewStatus = true,
+            chapters = listOf(ch),
+        )
+        val dir = Files.createTempDirectory(baseContext.cacheDir.toPath(), "gongzicp-epub").toFile()
+        try {
+            val out1 = File(dir, "a.epub")
+            val out2 = File(dir, "b.epub")
+            val epubCh = io.github.caocaochan.hanstat.gongzicp.GongzicpEpubChapter(
+                info = ch,
+                paragraphs = listOf("第一段。", "", "第二段。"),
+                note = listOf("作者后记。"),
+            )
+            val r1 = io.github.caocaochan.hanstat.gongzicp.GongzicpEpub.write(out1, novel, null, listOf(epubCh), 1_700_000_000_000L)
+            val r2 = io.github.caocaochan.hanstat.gongzicp.GongzicpEpub.write(out2, novel, null, listOf(epubCh), 1_700_000_000_000L)
+            assertEquals(listOf("titlepage", "intro", "ch_1896248"), r1.spine)
+            assertEquals(r1.spine, r2.spine)
+            assertTrue("EPUB bytes must be deterministic across runs", out1.readBytes().contentEquals(out2.readBytes()))
+
+            ReaderBook.open(out1.absolutePath, TextEncoding.AUTO, TextLanguage.AUTO).use { book ->
+                assertEquals("有名", book.info().title)
+                val chapterText = book.chapter(2u).text
+                assertTrue("Expected story paragraph in EPUB", "第一段。" in chapterText)
+                assertTrue("Expected author note in EPUB", "作者后记。" in chapterText)
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     private fun testIsNoStart(cp: Int): Boolean =
         cp in setOf(
             '，'.code, '。'.code, '、'.code, '；'.code, '：'.code, '？'.code, '！'.code,
