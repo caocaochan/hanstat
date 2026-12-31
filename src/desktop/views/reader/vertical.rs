@@ -362,32 +362,46 @@ pub(super) fn compose_columns(
     let squeeze = typo.squeeze_punct;
     let cells: Vec<ts::Cell> = body
         .iter()
-        .map(|c| ts::Cell {
-            // Upright cells (tate-chu-yoko, a lone letter) break and space
-            // as ideographs.
-            ch: if c.tcy.is_some() || (!c.sideways && c.ch.is_ascii_alphanumeric()) {
-                '一'
-            } else {
-                c.ch
-            },
-            w: if c.sideways {
-                typo.latin(c.ch) * U
-            } else if c.tcy.is_none() && matches!(c.ch, '—' | '―' | '─') {
-                // Seamless vertical dash joining: `row_step ≈ 1.16 * fs`, so 0.86 cells ≈ 1.00em
-                // lets consecutive `——` / `――` touch without a hairline gap.
-                0.86 * U
-            } else {
-                U
-            },
-            em: U,
-            punct: (squeeze && c.tcy.is_none() && !c.sideways)
-                .then(|| {
-                    typo.punct(c.ch).map(|r| ts::PunctRoom {
-                        left: r.left * U,
-                        right: r.right * U,
+        .enumerate()
+        .map(|(idx, c)| {
+            let fullwidth_decimal_dot = !c.sideways
+                && c.ch == '．'
+                && idx > 0
+                && idx + 1 < body.len()
+                && ('０'..='９').contains(&body[idx - 1].ch)
+                && ('０'..='９').contains(&body[idx + 1].ch);
+            ts::Cell {
+                // Upright cells (tate-chu-yoko, a lone letter) break and space
+                // as ideographs.
+                ch: if c.tcy.is_some() || (!c.sideways && c.ch.is_ascii_alphanumeric()) {
+                    '一'
+                } else {
+                    c.ch
+                },
+                w: if c.sideways {
+                    typo.latin(c.ch) * U
+                } else if c.tcy.is_none() && c.ch == ' ' {
+                    // Quarter-em ASCII space in vertical mode (CLREQ §2.1.3 / §6.3.3).
+                    0.25 * U
+                } else if fullwidth_decimal_dot {
+                    0.65 * U
+                } else if c.tcy.is_none() && matches!(c.ch, '—' | '―' | '─') {
+                    // Seamless vertical dash joining: `row_step ≈ 1.16 * fs`, so 0.86 cells ≈ 1.00em
+                    // lets consecutive `——` / `――` touch without a hairline gap.
+                    0.86 * U
+                } else {
+                    U
+                },
+                em: U,
+                punct: (squeeze && c.tcy.is_none() && !c.sideways && !fullwidth_decimal_dot)
+                    .then(|| {
+                        typo.punct(c.ch).map(|r| ts::PunctRoom {
+                            left: r.left * U,
+                            right: r.right * U,
+                        })
                     })
-                })
-                .flatten(),
+                    .flatten(),
+            }
         })
         .collect();
     let out = ts::compose(
@@ -671,6 +685,12 @@ pub(super) fn cached_vertical_columns(
                     padded.append(col);
                     *col = padded;
                 }
+                // CLREQ §7.1.3: never orphan a heading at the end of a vertical page;
+                // ensure room for the heading, spacer column, and at least one body column.
+                let used_on_page = all_columns.len() % per_page;
+                if used_on_page > 0 && used_on_page + h_cols.len() + 2 > per_page {
+                    to_page_start(&mut all_columns);
+                }
                 all_columns.extend(h_cols);
                 all_columns.push(Vec::new());
             }
@@ -681,6 +701,19 @@ pub(super) fn cached_vertical_columns(
                     continue;
                 };
                 let lay = chapter.layout_of(*para_idx);
+                // Block-start divider border (e.g. `.note { border-top: 1px solid }`):
+                // emit a vertical rule column when not already at page start or after a rule.
+                if lay.border_top > 0.0
+                    && !all_columns.len().is_multiple_of(per_page)
+                    && all_columns
+                        .last()
+                        .and_then(|c| c.first())
+                        .is_none_or(|c| c.para_idx != VERT_RULE)
+                {
+                    let mut cell = VCellBase::new(VERT_RULE, Some(bi), '│', None);
+                    cell.pos = 0.0;
+                    all_columns.push(vec![cell]);
+                }
                 let indent_f = if *spoiler {
                     0.0
                 } else {
@@ -2048,6 +2081,28 @@ impl Element for VerticalPageElement {
             let mut f = font(self.font_family.clone());
             f.fallbacks = Some(crate::icons::cjk_fallbacks_for(self.script_lang));
             f.features = gpui::FontFeatures(Arc::new(vec![("vert".into(), 1)]));
+            let is_sans = {
+                let lower = self.font_family.to_ascii_lowercase();
+                lower.contains("sans")
+                    || lower.contains("gothic")
+                    || lower.contains("pingfang")
+                    || self.font_family.contains('黑')
+                    || self.font_family.contains('ゴ')
+            };
+            let mut pinyin_f = font(if is_sans { "Segoe UI" } else { "Georgia" });
+            pinyin_f.fallbacks = Some(gpui::FontFallbacks::from_fonts(if is_sans {
+                vec![
+                    "Noto Sans".to_owned(),
+                    "Helvetica Neue".to_owned(),
+                    "DejaVu Sans".to_owned(),
+                ]
+            } else {
+                vec![
+                    "Times New Roman".to_owned(),
+                    "Noto Serif".to_owned(),
+                    "DejaVu Serif".to_owned(),
+                ]
+            }));
             let ink = with_alpha(self.ink, 0.9);
             let gen_ink = with_alpha(self.secondary_ink, 0.9);
             let hanmen_top = top_edge;
@@ -2079,7 +2134,7 @@ impl Element for VerticalPageElement {
                 }
                 // Each run's part of its reading: all of it, or in proportion to
                 // the base bytes in this column when the base breaks across columns.
-                let mut parts: Vec<(Vec<char>, bool)> = Vec::with_capacity(runs.len());
+                let mut parts: Vec<(Vec<char>, bool, bool)> = Vec::with_capacity(runs.len());
                 let mut placed_runs: Vec<RubyRun> = Vec::with_capacity(runs.len());
                 for &(span, first, last) in &runs {
                     let text: Vec<char> = span.text.chars().collect();
@@ -2099,42 +2154,48 @@ impl Element for VerticalPageElement {
                     let to = at(&col[last], true).clamp(from, text.len());
                     let part = text[from..to].to_vec();
                     let part_str: String = part.iter().collect();
+                    let is_pinyin = hanstat_reading_core::typeset::is_pinyin_reading(&part_str);
                     // The base's em box: the glyph is centred in its cell.
                     let b0 = top_edge + col[first].pos * row_step + (cell_h - fs) * 0.5;
                     let b1 = top_edge + (col[last].pos + col[last].adv) * row_step
                         - (row_step - cell_h)
                         - (cell_h - fs) * 0.5;
-                    let mut rr = if hanstat_reading_core::typeset::is_pinyin_reading(&part_str) {
+                    let mut rr = if is_pinyin {
                         RubyRun::pinyin(b0, b1, vec![rs; part.len()])
                     } else {
                         RubyRun::kana(b0, b1, vec![rs; part.len()])
                     };
-                    // JLREQ §3.3.8: disallow ruby overhang onto adjacent kanji (cl-19);
-                    // cap overhang onto kana/punctuation to 0.5 em (1 ruby char).
+                    // JLREQ §3.3.8: disallow ruby overhang onto adjacent kanji (cl-19) or
+                    // top-right vertical stops (`。`, `，`, `、`); cap other overhang to 0.5 em.
                     if first > 0 && hanstat_reading_core::chars::is_han(col[first - 1].ch) {
                         rr.max_overhang_l = 0.0;
                     } else if first > 0 {
                         rr.max_overhang_l = rs;
                     }
-                    if last + 1 < col.len() && hanstat_reading_core::chars::is_han(col[last + 1].ch)
+                    if last + 1 < col.len()
+                        && (hanstat_reading_core::chars::is_han(col[last + 1].ch)
+                            || hanstat_reading_core::typeset::is_corner_vertical_punct(
+                                col[last + 1].ch,
+                            ))
                     {
                         rr.max_overhang_r = 0.0;
                     } else if last + 1 < col.len() {
                         rr.max_overhang_r = rs;
                     }
                     placed_runs.push(rr);
-                    parts.push((part, span.generated));
+                    parts.push((part, span.generated, is_pinyin));
                 }
                 let placed = place_ruby(&placed_runs, hanmen_top, hanmen_bot);
-                // Right of the base's em box, 1 px off it.
-                let x = col_x + (cell_w + fs) * 0.5 + 1.0;
-                for (pos, (part, generated)) in placed.iter().zip(&parts) {
+                // Right of the base's em box, 2 px off it.
+                let x = col_x + (cell_w + fs) * 0.5 + 2.0;
+                for (pos, (part, generated, is_pinyin)) in placed.iter().zip(&parts) {
                     let color = if *generated { gen_ink } else { ink };
+                    let rf = if *is_pinyin { &pinyin_f } else { &f };
                     for (y, ch) in pos.iter().zip(part) {
                         let t = ch.to_string();
                         let run = gpui::TextRun {
                             len: t.len(),
-                            font: f.clone(),
+                            font: rf.clone(),
                             color,
                             background_color: None,
                             underline: None,

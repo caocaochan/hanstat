@@ -539,6 +539,20 @@ pub fn compose(
                 _ => {}
             }
         }
+        // Fullwidth decimal point between digits (`３．１４`): trim its trailing stop blank
+        // so it sits tight like a decimal point rather than a sentence-ending full stop.
+        for i in 1..n.saturating_sub(1) {
+            if cells[i].ch == '．'
+                && is_digit(cells[i - 1].ch)
+                && is_digit(cells[i + 1].ch)
+                && let Some(a) = classes[i]
+                && a.is_close()
+                && fits[i].sq_r == 0.0
+            {
+                fits[i].sq_r = a.right;
+                pre_sq_r[i] = a.right;
+            }
+        }
     }
 
     // Quarter-em CJK–Latin spacing (JLREQ §3.2.6, CLREQ §6.3.3); dropped at line start.
@@ -549,9 +563,9 @@ pub fn compose(
             let a_cjk = ideograph(a);
             let b_cjk = ideograph(b);
             let a_west = latin_alnum(a)
-                || (latin_attached_symbol(a) && i >= 2 && latin_alnum(cells[i - 2].ch));
+                || (latin_suffix_symbol(a) && i >= 2 && latin_alnum(cells[i - 2].ch));
             let b_west = latin_alnum(b)
-                || (latin_attached_symbol(b) && i + 1 < n && latin_alnum(cells[i + 1].ch));
+                || (latin_prefix_symbol(b) && i + 1 < n && latin_alnum(cells[i + 1].ch));
             if (a_cjk && b_west) || (a_west && b_cjk) {
                 // JLREQ App. B.1: quarter of the Japanese/CJK character's em.
                 let ref_em = if a_cjk { cells[i - 1].em } else { cells[i].em };
@@ -779,12 +793,20 @@ pub fn vertical_runs_bytes(text: &str) -> Vec<(Range<usize>, VerticalRun)> {
             i += 1;
             continue;
         }
-        // Tate-chu-yoko (JLREQ §3.2.5): exact pair of ASCII digits (`12`, not `123` or `a12`),
-        // or exact pair of `!?` (`!?`, `!!`, `??`, not `!!!`). Don't let trailing punctuation
-        // like `12!` or `12.` swallow a 2-digit TCY into a sideways run.
+        // Tate-chu-yoko (JLREQ §3.2.5, CLREQ §2.1.3): exact pair of ASCII digits (`12`, not
+        // `123` or `a12`), or exact pair of `!?` (`!?`, `!!`, `??`, not `!!!`). Don't let
+        // trailing sentence punctuation like `12!` swallow a 2-digit TCY, but DO keep
+        // decimal/thousands/percent numbers (`49.50`, `12.5%`, `75%`, `12,345`) as one
+        // cohesive sideways run instead of splitting the leading 2 digits into TCY.
+        let part_of_compound_number = (i > 0 && matches!(clusters[i - 1].2, "." | ","))
+            || (i + 2 < n && matches!(clusters[i + 2].2, "%" | "‰"))
+            || (i + 3 < n
+                && matches!(clusters[i + 2].2, "." | ",")
+                && is_ascii_digit(clusters[i + 3].2));
         if is_ascii_digit(g)
             && i + 1 < n
             && is_ascii_digit(clusters[i + 1].2)
+            && !part_of_compound_number
             && (i == 0 || !is_western_letter_or_digit(clusters[i - 1].2))
             && (i + 2 >= n || !is_western_letter_or_digit(clusters[i + 2].2))
         {
@@ -915,10 +937,16 @@ fn latin_alnum(c: char) -> bool {
     c.is_alphanumeric() && !chars::is_wide(c) && !hangul::is_hangul(c)
 }
 
-/// Narrow Western symbols that attach to Latin/digits (`$100`, `100%`, `-5`, `C++`)
-/// so CJK–Latin spacing stays symmetric (CLREQ §6.3.3).
-fn latin_attached_symbol(c: char) -> bool {
-    matches!(c, '$' | '€' | '£' | '%' | '+' | '-' | '±' | '#')
+/// Narrow Western prefix symbols that attach to a following Latin/digit (`$100`, `¥99`,
+/// `-5`, `−5`, `±2`, `#1`) so CJK–Latin spacing stays symmetric (CLREQ §6.3.3).
+fn latin_prefix_symbol(c: char) -> bool {
+    matches!(c, '$' | '€' | '£' | '¥' | '+' | '-' | '−' | '±' | '#')
+}
+
+/// Narrow Western suffix symbols that attach to a preceding Latin/digit (`75%`, `12‰`,
+/// `5℃`, `98℉`, `C++`) so CJK–Latin spacing stays symmetric (CLREQ §6.3.3).
+fn latin_suffix_symbol(c: char) -> bool {
+    matches!(c, '%' | '‰' | '℃' | '℉' | '°' | '+' | '-')
 }
 
 fn ko_letter(c: char) -> bool {
@@ -2051,7 +2079,12 @@ pub fn place_ruby(runs: &[RubyRun], lo: f32, hi: f32) -> Vec<Vec<f32>> {
         starts.push(start);
         spans.push(len + extra * (n - 1.0));
         extras.push(extra);
-        min_gaps.push(if r.solid { ruby_em * 0.5 } else { 0.0 });
+        let max_adv = r.advances.iter().copied().fold(ruby_em, f32::max);
+        min_gaps.push(if r.solid {
+            (ruby_em * 0.5).max(max_adv * 0.45)
+        } else {
+            0.0
+        });
     }
     let mut prev_end = lo;
     for i in 0..runs.len() {
@@ -2520,6 +2553,50 @@ mod tests {
         assert_eq!(tcy_bang_question_forms("？！"), Some(('⁈', "?!")));
         assert_eq!(tcy_bang_question_forms("？？"), Some(('⁇', "??")));
         assert_eq!(tcy_bang_question_forms("12"), None);
+        // Compound numbers (decimals, thousands, percentages) stay cohesive sideways runs
+        // instead of splitting their leading 2 digits into TCY (CLREQ §2.1.3).
+        let num_chars: Vec<char> = "￥49.50和12.5%和75%和¥99和12月25日".chars().collect();
+        let num_runs: Vec<(String, VerticalRun)> = vertical_runs(&num_chars)
+            .into_iter()
+            .map(|(r, k)| (num_chars[r].iter().collect(), k))
+            .collect();
+        assert_eq!(
+            num_runs,
+            [
+                ("49.50".into(), VerticalRun::Sideways),
+                ("12.5%".into(), VerticalRun::Sideways),
+                ("75%".into(), VerticalRun::Sideways),
+                ("¥99".into(), VerticalRun::Sideways),
+                ("12".into(), VerticalRun::Across),
+                ("25".into(), VerticalRun::Across),
+            ]
+        );
+    }
+
+    #[test]
+    fn symmetric_cjk_latin_spacing_around_currency_signs_units_and_fullwidth_decimal() {
+        let em = 20.0;
+        let opts = Opts {
+            justify: false,
+            ..zh()
+        };
+        let cs = cells("价格从¥99涨到+3℃和−5℃还剩75%看", em);
+        let out = compose(&cs, 40.0 * em, 0.0, em, opts, &[]);
+        // Symmetric quarter-em gaps on both sides of `¥99`, `+3℃`, `−5℃`, `75%`.
+        let idx = |ch: char| cs.iter().position(|c| c.ch == ch).unwrap();
+        assert_eq!(out.fits[idx('¥')].space, em * 0.25);
+        assert_eq!(out.fits[idx('涨')].space, em * 0.25);
+        assert_eq!(out.fits[idx('+')].space, em * 0.25);
+        assert_eq!(out.fits[idx('和')].space, em * 0.25);
+        assert_eq!(out.fits[idx('−')].space, em * 0.25);
+        assert_eq!(out.fits[idx('还')].space, em * 0.25);
+        assert_eq!(out.fits[idx('7')].space, em * 0.25);
+        assert_eq!(out.fits[idx('看')].space, em * 0.25);
+
+        // Fullwidth decimal `３．１４％`: `．` trims its trailing stop blank.
+        let dec = cells("３．１４％", em);
+        let dec_out = compose(&dec, 20.0 * em, 0.0, em, opts, &[]);
+        assert_eq!(dec_out.fits[1].sq_r, em * 0.5);
     }
 
     #[test]

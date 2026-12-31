@@ -455,12 +455,34 @@ pub(crate) fn paint_ruby(
     let v_pad = ((lh - fs) * 0.32).max(1.0);
     let mut f = font(of.font_family.clone());
     f.fallbacks = Some(typo_fallbacks(of.opts));
+    let is_sans = {
+        let lower = of.font_family.to_ascii_lowercase();
+        lower.contains("sans")
+            || lower.contains("gothic")
+            || lower.contains("pingfang")
+            || of.font_family.contains('黑')
+            || of.font_family.contains('ゴ')
+    };
+    let mut pinyin_f = font(if is_sans { "Segoe UI" } else { "Georgia" });
+    pinyin_f.fallbacks = Some(gpui::FontFallbacks::from_fonts(if is_sans {
+        vec![
+            "Noto Sans".to_owned(),
+            "Helvetica Neue".to_owned(),
+            "DejaVu Sans".to_owned(),
+        ]
+    } else {
+        vec![
+            "Times New Roman".to_owned(),
+            "Noto Serif".to_owned(),
+            "DejaVu Serif".to_owned(),
+        ]
+    }));
     let ink = with_alpha(of.ink, 0.9);
     let gen_ink = with_alpha(of.generated_ink, 0.9);
-    let shape = |t: String, generated: bool, window: &mut Window| {
+    let shape = |t: String, generated: bool, pinyin: bool, window: &mut Window| {
         let run = gpui::TextRun {
             len: t.len(),
-            font: f.clone(),
+            font: if pinyin { pinyin_f.clone() } else { f.clone() },
             color: if generated { gen_ink } else { ink },
             background_color: None,
             underline: None,
@@ -482,14 +504,15 @@ pub(crate) fn paint_ruby(
                 continue;
             }
             let top = f32::from(rect.origin.y) - v_pad;
+            let is_pinyin = hanstat_reading_core::typeset::is_pinyin_reading(&part);
             let glyphs: Vec<gpui::ShapedLine> = part
                 .chars()
-                .map(|c| shape(c.to_string(), span.generated, window))
+                .map(|c| shape(c.to_string(), span.generated, is_pinyin, window))
                 .collect();
             let adv: Vec<f32> = glyphs.iter().map(|g| f32::from(g.width)).collect();
             let b0 = f32::from(rect.origin.x);
             let b1 = f32::from(rect.origin.x + rect.size.width);
-            let mut run = if hanstat_reading_core::typeset::is_pinyin_reading(&part) {
+            let mut run = if is_pinyin {
                 RubyRun::pinyin(b0, b1, adv)
             } else {
                 RubyRun::kana(b0, b1, adv)

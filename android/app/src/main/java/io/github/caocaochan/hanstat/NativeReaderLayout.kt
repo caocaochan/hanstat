@@ -21,6 +21,8 @@ internal class PlacedRubyRun(
     val positions: FloatArray,
     /** Null for horizontal; for vertical: 0 = upright, 1 = OpenType 'vert', 2 = rotate 90° CW. */
     val modes: ByteArray?,
+    /** True for Pinyin / Latin readings (drawn in proportional Latin typeface with Locale.US). */
+    val pinyin: Boolean = false,
 )
 
 internal class PlacedRubyLine(
@@ -55,6 +57,8 @@ internal class VerticalGlyphPlan(
         const val MODE_ROTATE_90 = 2
         const val MODE_ALT_FORM = 3
         const val MODE_TCY = 4
+        const val MODE_CORNER_TR = 5
+        const val MODE_INK_CENTER = 6
         const val FLAG_TAKES_EMPHASIS = 0x10
     }
 }
@@ -733,7 +737,11 @@ internal object NativeReaderLayoutEngine {
 
         val generatedRubyByPara = batchGenerateChapterFurigana(language, chapter, layout, knownJapaneseWords, vocabMatcher)
         return if (layout.vertical) {
-            layoutVertical(language, chapter, pageWidth, pageHeight, marginLeft, marginV, bodyPx, layout, generatedRubyByPara)
+            // Keep enough top margin in vertical mode so the floating top-right timer icon
+            // never crowds the top character of the first column.
+            val vertMarginTop = maxOf(marginV, 38f * density)
+            val vertAvailH = (heightPx - vertMarginTop - marginV).coerceAtLeast(1f)
+            layoutVertical(language, chapter, pageWidth, vertAvailH, marginLeft, vertMarginTop, bodyPx, layout, generatedRubyByPara)
         } else {
             layoutHorizontal(language, chapter, pagesPerView, pageWidth, pageHeight, columnGap, marginLeft, marginV, bodyPx, layout, continuous, generatedRubyByPara)
         }
@@ -915,7 +923,10 @@ internal object NativeReaderLayoutEngine {
          * align cleanly.
          */
         fun snapToGrid(isBody: Boolean) {
-            if (!isBody || baseLineHeight <= 0f) return
+            // Only snap to a strict line grid in facing two-page spreads (`pagesPerView > 1`)
+            // where cross-page baseline alignment matters; single-page views keep smooth,
+            // uniform spacing after headings without unexpected ~1-line snap jumps.
+            if (pagesPerView <= 1 || !isBody || baseLineHeight <= 0f) return
             if (offgrid) {
                 if (y > 0f) {
                     val k = ceil((y / baseLineHeight - 1e-3f).toDouble()).toFloat()
@@ -1069,7 +1080,10 @@ internal object NativeReaderLayoutEngine {
             }
             val lineHeight = fontSize * lineFactor
             val hasBox = style != null && (style.background != null || style.borderTop > 0f || style.borderRight > 0f || style.borderBottom > 0f || style.borderLeft > 0f)
-            val boxPadH = if (hasBox) bodyPx * 0.45f else 0f
+            // Only add horizontal box padding when the block actually has a background or side
+            // borders; a top-only divider rule (e.g. `.note { border-top: 1px solid }`) stays flush.
+            val hasSideFrame = style != null && (style.background != null || style.borderLeft > 0f || style.borderRight > 0f)
+            val boxPadH = if (hasSideFrame) bodyPx * 0.45f else 0f
             val (insetL, insetR) = insets(style?.insetStart ?: 0f, style?.insetEnd ?: 0f)
             val quoteLeft = if (isQuote) bodyPx * 1.6f else 0f
             val leftEdge = insetL + quoteLeft + boxPadH
@@ -1271,8 +1285,10 @@ internal object NativeReaderLayoutEngine {
             val pieces = done.pieces
             val lineHeight = done.lineHeight
             val hasBox = done.hasBox
-            val boxPadTop = if (hasBox && style != null) (style.padTop * bodyPx).coerceAtLeast(bodyPx * 0.3f) else 0f
-            val boxPadBottom = if (hasBox && style != null) (style.padBottom * bodyPx).coerceAtLeast(bodyPx * 0.3f) else 0f
+            val hasTopFrame = style != null && (style.background != null || style.borderTop > 0f)
+            val hasBottomFrame = style != null && (style.background != null || style.borderBottom > 0f)
+            val boxPadTop = if (hasTopFrame) (style.padTop * bodyPx).coerceAtLeast(bodyPx * 0.35f) else 0f
+            val boxPadBottom = if (hasBottomFrame) (style.padBottom * bodyPx).coerceAtLeast(bodyPx * 0.35f) else 0f
             val insetL = done.insetL
             val insetR = done.insetR
             val leftEdge = done.leftEdge
@@ -1377,7 +1393,25 @@ internal object NativeReaderLayoutEngine {
 
             val book = maxOf(carriedBook, if (style != null) maxOf(style.spaceBefore * bodyPx, style.spaceBeforePct * pageWidth) else 0f)
             if (!continuous && isHeading && y > 0f) {
-                val headingTotal = maxOf(pendingGap, book) + pending.sumOf { it.lineH.toDouble() }.toFloat() + bodyPx * 0.6f + baseLineHeight
+                // CLREQ §7.1.3: keep a heading with the start of its following paragraph. Match the
+                // orphan-avoidance requirement of the next paragraph (2 lines for multi-line body
+                // paragraphs, 1 line for single-line paragraphs) so orphan avoidance cannot push
+                // the body to the next page and strand the heading alone.
+                var nextNeed = baseLineHeight
+                var nextGap = if (readerGap) paraGap else 0f
+                for (ni in (index + 1) until composed.size) {
+                    val nextDone = composed[ni] ?: continue
+                    val nextStyle = styles[ni]
+                    val nextBook = if (nextStyle != null) maxOf(nextStyle.spaceBefore * bodyPx, nextStyle.spaceBeforePct * pageWidth) else 0f
+                    nextGap = maxOf(nextGap, nextBook)
+                    val nextHasTop = nextStyle != null && (nextStyle.background != null || nextStyle.borderTop > 0f)
+                    val nextPadTop = if (nextHasTop) (nextStyle.padTop * bodyPx).coerceAtLeast(bodyPx * 0.35f) else 0f
+                    val needLines = if (nextStyle?.heading == true) 1 else minOf(nextDone.lines.size, 2).coerceAtLeast(1)
+                    nextNeed = nextPadTop + needLines * nextDone.lineHeight
+                    break
+                }
+                val headingTotal = maxOf(pendingGap, book) + boxPadTop +
+                    pending.sumOf { it.lineH.toDouble() }.toFloat() + boxPadBottom + nextGap + nextNeed
                 if (y + headingTotal > pageHeight) flushPage(start)
             } else if (!continuous && pending.size >= 2 && y > pageHeight * 0.65f) {
                 // Orphan avoidance: don't leave a lone first line of a multi-line paragraph at page bottom.
@@ -1570,7 +1604,7 @@ internal object NativeReaderLayoutEngine {
         val hasEmphasis = styles.values.any { st ->
             st.look.emphasis.isNotEmpty() || st.runs.any { it.look.emphasis.isNotEmpty() }
         }
-        val rubyBand = if (hasRuby || hasEmphasis) bodyPx * 0.36f else 0f
+        val rubyBand = if (hasRuby || hasEmphasis) bodyPx * 0.40f else 0f
         val colGridPitch = colStride + rubyBand
         val scriptCode = EastAsianTypography.scriptLangCode(language)
         val koIndentCode = when (layout.koIndent) {
@@ -1587,6 +1621,7 @@ internal object NativeReaderLayoutEngine {
         var lines = mutableListOf<NativeTextLine>()
         var decorations = mutableListOf<NativeDecoration>()
         var images = mutableListOf<NativePageImage>()
+        var boxes = mutableListOf<NativeBlockBox>()
         var colRight = pageWidth
         var maxOffsetSeen = 0
         var pendingGap = 0f
@@ -1596,16 +1631,17 @@ internal object NativeReaderLayoutEngine {
         var lastBodyLeft = pageWidth
 
         fun flushPage(forceNextOffset: Int? = null) {
-            if (lines.isEmpty() && decorations.isEmpty() && images.isEmpty()) return
+            if (lines.isEmpty() && decorations.isEmpty() && images.isEmpty() && boxes.isEmpty()) return
             val start = lines.firstOrNull()?.utf16Start
                 ?: images.firstOrNull()?.offset
                 ?: forceNextOffset
                 ?: maxOffsetSeen
             val end = lines.lastOrNull()?.utf16End ?: start
-            pages.add(NativePage(lines, decorations, images, start, end))
+            pages.add(NativePage(lines, decorations, images, start, end, boxes))
             lines = mutableListOf()
             decorations = mutableListOf()
             images = mutableListOf()
+            boxes = mutableListOf()
             colRight = pageWidth
             marginsAtTop = false
             offgrid = false
@@ -1613,21 +1649,9 @@ internal object NativeReaderLayoutEngine {
         }
 
         fun snapVerticalGrid(isBody: Boolean) {
-            if (!isBody || colGridPitch <= 0f) return
-            if (offgrid) {
-                val used = pageWidth - colRight
-                if (used > 0f) {
-                    val k = ceil((used / colGridPitch - 1e-3f).toDouble()).toFloat()
-                    colRight = min(colRight, pageWidth - k * colGridPitch)
-                }
-                offgrid = false
-            } else if (layout.bookDefaultParagraphSpacing && colRight < lastBodyLeft) {
-                val gap = lastBodyLeft - colRight
-                if (gap >= colGridPitch * 0.5f - 0.01f) {
-                    val snapped = kotlin.math.round(gap / colGridPitch).coerceAtLeast(1f) * colGridPitch
-                    colRight = lastBodyLeft - snapped
-                }
-            }
+            // Vertical layout is single-page (`pagesPerView = 1`): skip aggressive `ceil` grid
+            // snapping after headings so subheadings keep uniform spacing without 1-column holes.
+            if (isBody) offgrid = false
         }
 
         var imageCursor = 0
@@ -1753,9 +1777,21 @@ internal object NativeReaderLayoutEngine {
                 koParagraphSeen = true
                 koAfterHeading = false
             }
-            val topPad = (if (isQuote) bodyPx * 1.2f else 0f) +
+            val hasBox = style != null && (style.background != null || style.borderTop > 0f || style.borderRight > 0f || style.borderBottom > 0f || style.borderLeft > 0f)
+            // Logical CSS borders in `vertical-rl`: borderTop = block-start (physical right),
+            // borderBottom = block-end (physical left), borderLeft = inline-start (physical top),
+            // borderRight = inline-end (physical bottom).
+            val hasInlineFrame = style != null && (style.background != null || style.borderLeft > 0f || style.borderRight > 0f)
+            val hasBlockStartFrame = style != null && (style.background != null || style.borderTop > 0f)
+            val hasBlockEndFrame = style != null && (style.background != null || style.borderBottom > 0f)
+            val boxPadV = if (hasInlineFrame) bodyPx * 0.45f else 0f
+            val boxPadRight = if (hasBlockStartFrame) (style.padTop * bodyPx).coerceAtLeast(bodyPx * 0.35f) else 0f
+            val boxPadLeft = if (hasBlockEndFrame) (style.padBottom * bodyPx).coerceAtLeast(bodyPx * 0.35f) else 0f
+            val topPadBase = (if (isQuote) bodyPx * 1.2f else 0f) +
                 ((style?.insetStart ?: 0f) * bodyPx).coerceAtMost(pageHeight * 0.3f)
-            val bottomPad = ((style?.insetEnd ?: 0f) * bodyPx).coerceAtMost(pageHeight * 0.3f)
+            val bottomPadBase = ((style?.insetEnd ?: 0f) * bodyPx).coerceAtMost(pageHeight * 0.3f)
+            val topPad = topPadBase + boxPadV
+            val bottomPad = bottomPadBase + boxPadV
 
             val readings = mergeParagraphReadings(
                 paragraph = paragraph,
@@ -1861,12 +1897,55 @@ internal object NativeReaderLayoutEngine {
                 }
             }
 
-            // Vertical pagination: heading keep-with-next and orphan avoidance (matching horizontal).
+            // Vertical pagination: heading keep-with-next (CLREQ §7.1.3) and orphan avoidance.
             if (isHeading && colRight < pageWidth) {
-                val headingTotal = composedCols.size * step + bodyPx * 0.6f + colStride
+                var nextColsNeeded = 1
+                var nextGap = if (readerGap) paraGap else 0f
+                for (ni in (index + 1) until chapter.paragraphs.size) {
+                    val np = chapter.paragraphs[ni]
+                    val ns = styles[ni]
+                    if (isBlankParagraph(np, ns)) continue
+                    val nBook = if (ns != null) maxOf((ns.spaceBefore * bodyPx).coerceAtMost(bodyPx * 4f), ns.spaceBeforePct * pageWidth) else 0f
+                    nextGap = maxOf(nextGap, nBook)
+                    if (ns?.heading != true) {
+                        val nFont = (bodyPx * (ns?.look?.scale ?: 1f)).coerceAtLeast(8f)
+                        val estColChars = (pageHeight / (nFont * 1.04f)).coerceAtLeast(1f)
+                        if (np.length > estColChars * 0.85f) nextColsNeeded = 2
+                    }
+                    break
+                }
+                val headingTotal = boxPadRight + composedCols.size * step + boxPadLeft + nextGap + nextColsNeeded * colGridPitch
                 if (colRight - headingTotal < 0f) flushPage(start)
             } else if (composedCols.size >= 2 && colRight < pageWidth * 0.35f) {
-                if (colRight - step * 2f < 0f) flushPage(start)
+                if (colRight - boxPadRight - step * 2f < 0f) flushPage(start)
+            }
+
+            if (hasBox) colRight -= boxPadRight
+            var boxRightOnPage = Float.NaN
+            var boxLeftOnPage = Float.NaN
+            var boxStartEmitted = false
+            fun commitVerticalBox() {
+                if (hasBox && !boxRightOnPage.isNaN() && boxRightOnPage > boxLeftOnPage) {
+                    val topOnlyDivider = hasBlockStartFrame && !hasBlockEndFrame && !hasInlineFrame
+                    boxes.add(
+                        NativeBlockBox(
+                            left = (boxLeftOnPage - boxPadLeft).coerceAtLeast(0f),
+                            top = topPadBase,
+                            right = (boxRightOnPage + boxPadRight).coerceAtMost(pageWidth),
+                            bottom = (pageHeight - bottomPadBase).coerceAtLeast(topPadBase + bodyPx),
+                            backgroundArgb = style.background,
+                            borderColorArgb = style.borderColor,
+                            borderTop = style.borderLeft * bodyPx,
+                            borderRight = if (topOnlyDivider && boxStartEmitted) 0f else style.borderTop * bodyPx,
+                            borderBottom = style.borderRight * bodyPx,
+                            borderLeft = style.borderBottom * bodyPx,
+                            radius = style.borderRadius * bodyPx,
+                        ),
+                    )
+                    boxStartEmitted = true
+                }
+                boxRightOnPage = Float.NaN
+                boxLeftOnPage = Float.NaN
             }
 
             for (colIdx in composedCols.indices) {
@@ -1874,7 +1953,9 @@ internal object NativeReaderLayoutEngine {
                 val wouldWidow = colRight < pageWidth && colIdx == composedCols.size - 2 &&
                     composedCols.size >= 3 && colRight - step >= 0f && colRight - step * 2f < 0f
                 if (colRight < pageWidth && (colRight - step < 0f || wouldWidow)) {
+                    commitVerticalBox()
                     flushPage(start + cc.utf16Start)
+                    if (hasBox) colRight -= boxPadRight
                 }
                 val colStart = cc.utf16Start
                 val cursor = cc.utf16End
@@ -1949,6 +2030,10 @@ internal object NativeReaderLayoutEngine {
                         verticalAcross = cc.across,
                     ),
                 )
+                if (hasBox) {
+                    if (boxRightOnPage.isNaN()) boxRightOnPage = colRight
+                    boxLeftOnPage = colRight - step
+                }
                 maxOffsetSeen = maxOf(maxOffsetSeen, start + cursor)
                 colRight -= step
                 if (!isBody) {
@@ -1957,6 +2042,11 @@ internal object NativeReaderLayoutEngine {
                     lastBodyLeft = colRight
                 }
                 marginsAtTop = false
+            }
+            commitVerticalBox()
+            if (hasBox) {
+                colRight -= boxPadLeft
+                offgrid = true
             }
             if (style?.breakAfter == true) {
                 flushPage(start + paragraph.length)

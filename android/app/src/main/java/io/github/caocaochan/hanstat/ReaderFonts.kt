@@ -348,6 +348,27 @@ internal object ReaderTypefaces {
     fun typeface(font: ReaderFont, bold: Boolean, language: BookLanguage): Typeface =
         typefaceForSlot(if (font == ReaderFont.Serif) ReaderFontSlot.Serif else ReaderFontSlot.Sans, bold, language)
 
+    /** Clean proportional Latin typeface for Pinyin ruby (avoids wide CJK tone-vowel boxes). */
+    fun pinyinTypeface(defaultFont: ReaderFont): Typeface =
+        if (defaultFont == ReaderFont.Sans) Typeface.SANS_SERIF else Typeface.SERIF
+
+    /** System Latin serif fallback family (e.g. NotoSerif) so missing symbols like `¥` don't fall back to bold CJK sans. */
+    private val latinSerifFallback: PlatformFontFamily? by lazy {
+        runCatching {
+            val serifFonts = SystemFonts.getAvailableFonts().filter { f ->
+                val name = f.file?.name?.lowercase().orEmpty()
+                name.startsWith("notoserif-") && name.endsWith(".ttf") && !name.contains("cjk")
+            }
+            val reg = serifFonts.firstOrNull { it.style.weight == 400 && it.style.slant == FontStyle.FONT_SLANT_UPRIGHT }
+                ?: return@runCatching null
+            val b = PlatformFontFamily.Builder(reg)
+            serifFonts.firstOrNull { it.style.weight >= 700 && it.style.slant == FontStyle.FONT_SLANT_UPRIGHT }?.let { quietly { b.addFont(it) } }
+            serifFonts.firstOrNull { it.style.weight == 400 && it.style.slant == FontStyle.FONT_SLANT_ITALIC }?.let { quietly { b.addFont(it) } }
+            serifFonts.firstOrNull { it.style.weight >= 700 && it.style.slant == FontStyle.FONT_SLANT_ITALIC }?.let { quietly { b.addFont(it) } }
+            b.build()
+        }.getOrNull()
+    }
+
     /** Resolves CSS `font-family` (`0`=default, `1`=serif, `2`=sans, `3`=kai). */
     fun typefaceForCssFamily(cssFamily: Int, defaultFont: ReaderFont, bold: Boolean, language: BookLanguage): Typeface {
         val slot = when (cssFamily) {
@@ -466,7 +487,11 @@ internal object ReaderTypefaces {
             ) quietly { family.addFont(font(boldItalic, targetBold)) }
         }
         // Without a bold face the platform makes one (fake bold) for weight 700.
-        return Typeface.CustomFallbackBuilder(family.build())
+        val builder = Typeface.CustomFallbackBuilder(family.build())
+        if (serif) {
+            latinSerifFallback?.let { builder.addCustomFallback(it) }
+        }
+        return builder
             .setSystemFallback(if (serif) "serif" else "sans-serif")
             .setStyle(FontStyle(if (bold) targetBold else regular.style.weight, FontStyle.FONT_SLANT_UPRIGHT))
             .build()

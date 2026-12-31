@@ -3,6 +3,8 @@ package io.github.caocaochan.hanstat
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.Typeface
+import android.graphics.text.TextRunShaper
+import android.os.Build
 import java.util.Locale
 import kotlin.math.min
 
@@ -600,10 +602,19 @@ internal object EastAsianTypography {
             val clen = Character.charCount(cp)
             val end = (ui + clen).coerceAtMost(len)
             val sideways = sidewaysAt[ui]
+            val fullwidthDecimalDot = cp == '．'.code &&
+                ui > 0 && end < len &&
+                paragraph[ui - 1] in '０'..'９' && paragraph[end] in '０'..'９'
+            val stopAfterSideways = !sideways && ui > 0 && sidewaysAt[ui - 1] &&
+                NativeTypeset.isCornerVerticalPunct(cp)
             val cellH = when {
                 cp == '\n'.code -> 0f
                 sideways -> cellPaint.measureText(paragraph, ui, end)
-                cp == ' '.code -> cellEm * 0.5f
+                // Keep vertical ASCII spaces proportional (~1/4 em) to match CLREQ §2.1.3 / §6.3.3
+                // and avoid doubling gaps relative to automatic CJK–Latin spacing.
+                cp == ' '.code -> cellPaint.measureText(" ").coerceIn(cellEm * 0.22f, cellEm * 0.28f)
+                fullwidthDecimalDot -> cellEm * 0.65f
+                stopAfterSideways -> cellEm * 1.18f
                 // Seamless vertical dash joining: consecutive `——` / `――` / `──` overlap
                 // slightly instead of showing a hairline gap between cells.
                 cp == 0x2014 || cp == 0x2015 || cp == 0x2500 -> cellEm * 0.96f
@@ -614,11 +625,12 @@ internal object EastAsianTypography {
             cps[n] = if (!sideways && cp in 0x21..0x7E && Character.isLetterOrDigit(cp)) 0x4E00 else cp
             ws[n] = cellH
             ems[n] = cellEm
-            // CLREQ §6.3.2.1: `：；！？．` always take 1 em in vertical mode (never squeezed).
-            if (squeezePunct && clen == 1 && !sideways && cp.toChar() !in VERTICAL_FIXED_1EM) {
+            // CLREQ §6.3.2.1: `：；！？．` always take 1 em in vertical mode (never squeezed),
+            // except a fullwidth decimal dot flanked by digits (`３．１４`) which stays tight.
+            if (squeezePunct && clen == 1 && !sideways && !fullwidthDecimalDot && cp.toChar() !in VERTICAL_FIXED_1EM) {
                 if (isOpenPunct(cp) || isClosePunct(cp) || isCenteredPunct(cp)) {
                     val (rl, rr) = verticalPunctRoom(cellPaint, cp.toChar(), cellH, language)
-                    punctL[n] = rl
+                    punctL[n] = if (stopAfterSideways) 0f else rl
                     punctR[n] = rr
                 }
             }
@@ -701,7 +713,85 @@ internal object EastAsianTypography {
     }
 
     private val verticalFormCache = java.util.WeakHashMap<Typeface, HashMap<String, Boolean>>()
+    private val primaryGlyphCache = java.util.WeakHashMap<Typeface, HashMap<String, Boolean>>()
+    private val vertSubCache = HashMap<VertSubKey, Boolean>()
     private val centredCache = HashMap<ProbeKey, Boolean>()
+
+    private data class VertSubKey(val typeface: Typeface?, val locale: Locale?, val cp: Int)
+
+    /**
+     * Probes whether the active font's OpenType `'vert' 1` table substitutes a vertical glyph
+     * for [cp] (so we prefer the font's own vertical glyph over system-fallback U+FE10..U+FE19).
+     */
+    internal fun hasVertSubstitution(paint: Paint, cp: Int): Boolean {
+        val key = VertSubKey(paint.typeface, paint.textLocale, cp)
+        synchronized(vertSubCache) { vertSubCache[key]?.let { return it } }
+        val probe = Paint(paint).apply {
+            textSize = 200f
+            letterSpacing = 0f
+            fontFeatureSettings = null
+        }
+        val s = String(Character.toChars(cp))
+        val bH = Rect()
+        val bV = Rect()
+        probe.getTextBounds(s, 0, s.length, bH)
+        probe.fontFeatureSettings = "'vert' 1"
+        probe.getTextBounds(s, 0, s.length, bV)
+        val changed = !bV.isEmpty && (
+            kotlin.math.abs(bV.width() - bH.width()) > 4 ||
+                kotlin.math.abs(bV.height() - bH.height()) > 4 ||
+                kotlin.math.abs(bV.left - bH.left) > 4 ||
+                kotlin.math.abs(bV.top - bH.top) > 4
+            )
+        synchronized(vertSubCache) {
+            if (vertSubCache.size > 1024) vertSubCache.clear()
+            vertSubCache[key] = changed
+        }
+        return changed
+    }
+
+    /**
+     * Whether the primary typeface (not a system fallback like Noto Sans CJK) directly contains
+     * a glyph for [text]. Uses API 31+ `TextRunShaper` when available to avoid false positives
+     * from `Paint.hasGlyph()`, which searches the entire system fallback chain.
+     */
+    internal fun primaryFontHasGlyph(paint: Paint, text: String): Boolean {
+        val tf = paint.typeface ?: return paint.hasGlyph(text)
+        synchronized(primaryGlyphCache) {
+            primaryGlyphCache[tf]?.get(text)?.let { return it }
+        }
+        val result = if (!paint.hasGlyph(text)) {
+            false
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching {
+                val probe = Paint(paint).apply {
+                    textSize = 64f
+                    letterSpacing = 0f
+                    fontFeatureSettings = null
+                }
+                val refHan = TextRunShaper.shapeTextRun("一", 0, 1, 0, 1, 0f, 0f, false, probe)
+                val refLat = TextRunShaper.shapeTextRun("A", 0, 1, 0, 1, 0f, 0f, false, probe)
+                val got = TextRunShaper.shapeTextRun(text, 0, text.length, 0, text.length, 0f, 0f, false, probe)
+                if (got.glyphCount() <= 0) {
+                    false
+                } else {
+                    val gotFont = got.getFont(0)
+                    val matchesHan = refHan.glyphCount() > 0 && sameFontFace(gotFont, refHan.getFont(0))
+                    val matchesLat = refLat.glyphCount() > 0 && sameFontFace(gotFont, refLat.getFont(0))
+                    matchesHan || matchesLat
+                }
+            }.getOrElse { true }
+        } else {
+            true
+        }
+        synchronized(primaryGlyphCache) {
+            primaryGlyphCache.getOrPut(tf) { HashMap(32) }[text] = result
+        }
+        return result
+    }
+
+    private fun sameFontFace(a: android.graphics.fonts.Font, b: android.graphics.fonts.Font): Boolean =
+        a === b || (a.file != null && a.file == b.file && a.ttcIndex == b.ttcIndex)
 
     /**
      * Whether the font (by the paint's locale) centres [ch] in its em box, as Taiwan and Hong
@@ -732,15 +822,31 @@ internal object EastAsianTypography {
     /**
      * The vertical presentation form drawn for [cp] in vertical text, when the font has it
      * and the script uses it (UAX #50 §3.2.4, CLREQ, JLREQ, KLREQ).
+     *
+     * Prefers OpenType `'vert' 1` on the primary font before falling back to Unicode vertical
+     * presentation forms (`U+FE10..U+FE19`), so Kaiti/Songti fonts never silently switch to
+     * heavy system Noto Sans CJK punctuation.
      */
     internal fun verticalForm(cp: Int, paint: Paint, language: BookLanguage): String? {
+        val isZhHansQuote = language == BookLanguage.Simplified &&
+            (cp == '‘'.code || cp == '’'.code || cp == '“'.code || cp == '”'.code)
         val isCentredTradColon = language == BookLanguage.Traditional && (cp == '：'.code || cp == '；'.code)
         if ((NativeTypeset.isCornerVerticalPunct(cp) || isCentredTradColon) && inkCentred(paint, cp.toChar())) {
+            return null
+        }
+        // Let the primary font's own OpenType `'vert' 1` table handle vertical punctuation/brackets
+        // (except ZhHans curly quote -> corner-bracket substitution per UAX #50 §3.2.4).
+        if (!isZhHansQuote && hasVertSubstitution(paint, cp)) {
             return null
         }
         val mapped = NativeTypeset.verticalPunctForm(cp, scriptLangCode(language), includeStops = true)
         if (mapped == 0) return null
         val form = String(Character.toChars(mapped))
+        // For `U+FE10..U+FE19` (vertical stops/commas/colons/!/?), never fall back to a different
+        // system sans-serif font; only use the presentation form if the primary font owns it.
+        if (mapped in 0xFE10..0xFE19) {
+            return if (primaryFontHasGlyph(paint, form)) form else null
+        }
         val tf = paint.typeface ?: return form.takeIf { paint.hasGlyph(it) }
         val has = synchronized(verticalFormCache) {
             verticalFormCache.getOrPut(tf) { HashMap(32) }.getOrPut(form) { paint.hasGlyph(form) }

@@ -532,6 +532,7 @@ internal class NativePageView(context: Context) : View(context) {
     private val spoilerPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private var spoilerTintArgb = 0
     private val tmpRect = RectF()
+    private val tmpTextBounds = android.graphics.Rect()
     private val handleRadius = 7f * density
     private val handleHitRadius = 26f * density
     private val highlightRadius = 3f * density
@@ -1471,15 +1472,29 @@ internal class NativePageView(context: Context) : View(context) {
                         val bookRubyArgb = if (BuildConfig.EREADER_BUILD) textArgb else withAlpha(textArgb, 0.90f)
                         val genRubyArgb = if (BuildConfig.EREADER_BUILD) mutedArgb else withAlpha(mutedArgb, 0.90f)
                         val runs = placed.runs
+                        val pinyinTf = ReaderTypefaces.pinyinTypeface(font)
+                        val bookLocale = Locale.forLanguageTag(language.tag)
+                        var curPinyin = false
+                        rubyPaint.typeface = regularTf
+                        rubyPaint.textLocale = bookLocale
                         for (ri in runs.indices) {
                             val run = runs[ri]
                             if (run.baseEnd > visEnd) continue
+                            if (run.pinyin != curPinyin) {
+                                curPinyin = run.pinyin
+                                rubyPaint.typeface = if (curPinyin) pinyinTf else regularTf
+                                rubyPaint.textLocale = if (curPinyin) Locale.US else bookLocale
+                            }
                             rubyPaint.color = if (run.generated) genRubyArgb else bookRubyArgb
                             val chars = run.chars
                             val xs = run.positions
                             for (ci in chars.indices) {
                                 canvas.drawText(chars[ci], xs[ci], rubyBaseline, rubyPaint)
                             }
+                        }
+                        if (curPinyin) {
+                            rubyPaint.typeface = regularTf
+                            rubyPaint.textLocale = bookLocale
                         }
                         rubyPaint.textAlign = prevAlign
                     }
@@ -1657,7 +1672,8 @@ internal class NativePageView(context: Context) : View(context) {
         }
         val gap = (line.height - line.fontSize).coerceAtLeast(line.fontSize * 0.55f)
         val rSize = typesetRubySize(line.fontSize, gap) ?: (line.fontSize * 0.45f)
-        rubyPaint.typeface = regularTf
+        val pinyinTf = ReaderTypefaces.pinyinTypeface(font)
+        val bookLocale = Locale.forLanguageTag(language.tag)
         rubyPaint.textSize = rSize
         val orderedRuns = if (line.ruby.size > 1) line.ruby.sortedBy { it.baseStart } else line.ruby
         val charArrays = Array(orderedRuns.size) { emptyArray<String>() }
@@ -1676,9 +1692,11 @@ internal class NativePageView(context: Context) : View(context) {
             }
             val charsArr = charsList.toTypedArray()
             charArrays[ri] = charsArr
+            val solid = typesetIsPinyinReading(run.reading)
+            rubyPaint.typeface = if (solid) pinyinTf else regularTf
+            rubyPaint.textLocale = if (solid) Locale.US else bookLocale
             val adv = ArrayList<Float>(charsArr.size)
             for (ch in charsArr) adv.add(rubyPaint.measureText(ch))
-            val solid = typesetIsPinyinReading(run.reading)
             val maxL = if (run.baseStart > 0) {
                 val prevCp = line.text.codePointBefore(run.baseStart)
                 if (isHanIdeograph(prevCp)) 0f else rSize
@@ -1689,6 +1707,8 @@ internal class NativePageView(context: Context) : View(context) {
             } else -1f
             runInputs.add(RubyRunInput(b0, b1, adv, solid, maxL, maxR))
         }
+        rubyPaint.typeface = regularTf
+        rubyPaint.textLocale = bookLocale
         val lineLo = line.x
         val lineHi = line.x + (line.charOffsets.lastOrNull() ?: 0f)
         val placed = typesetPlaceRuby(runInputs, lineLo, lineHi)
@@ -1701,7 +1721,7 @@ internal class NativePageView(context: Context) : View(context) {
             if (count <= 0) continue
             val posArr = FloatArray(count) { xs[it] }
             val trimmedChars = if (count == chars.size) chars else Array(count) { chars[it] }
-            builtRuns.add(PlacedRubyRun(run.baseEnd, run.generated, trimmedChars, posArr, null))
+            builtRuns.add(PlacedRubyRun(run.baseEnd, run.generated, trimmedChars, posArr, null, pinyin = runInputs[ri].solid))
         }
         val result = PlacedRubyLine(rSize, regularTf, language, vertical = false, runs = builtRuns.toTypedArray())
         line.cachedPlacedRuby = result
@@ -1714,7 +1734,8 @@ internal class NativePageView(context: Context) : View(context) {
             return cached
         }
         val rSize = typesetRubySize(line.fontSize, line.fontSize * 0.55f) ?: (line.fontSize * 0.44f)
-        rubyPaint.typeface = rubyTf
+        val pinyinTf = ReaderTypefaces.pinyinTypeface(font)
+        val bookLocale = Locale.forLanguageTag(language.tag)
         rubyPaint.textSize = rSize
         val text = line.text
         val orderedRuns = if (line.ruby.size > 1) line.ruby.sortedBy { it.baseStart } else line.ruby
@@ -1735,14 +1756,17 @@ internal class NativePageView(context: Context) : View(context) {
             val charsArr = charsList.toTypedArray()
             charArrays[ri] = charsArr
             val solid = typesetIsPinyinReading(run.reading)
+            rubyPaint.typeface = if (solid) pinyinTf else rubyTf
+            rubyPaint.textLocale = if (solid) Locale.US else bookLocale
             val adv = ArrayList<Float>(charsArr.size)
             for (ch in charsArr) {
                 val rcp = ch.codePointAt(0)
                 adv.add(
-                    if (solid || NativeTypeset.verticalOrientation(rcp) == 1) {
-                        rubyPaint.measureText(ch).coerceAtLeast(rSize * 0.5f)
-                    } else {
-                        rSize
+                    when {
+                        // Pinyin uses true proportional Latin widths (never inflated to 0.5*rSize).
+                        solid -> rubyPaint.measureText(ch).coerceAtLeast(rSize * 0.22f)
+                        NativeTypeset.verticalOrientation(rcp) == 1 -> rubyPaint.measureText(ch).coerceAtLeast(rSize * 0.5f)
+                        else -> rSize
                     },
                 )
             }
@@ -1752,10 +1776,13 @@ internal class NativePageView(context: Context) : View(context) {
             } else -1f
             val maxR = if (run.baseEnd < text.length) {
                 val nextCp = text.codePointAt(run.baseEnd)
-                if (isHanIdeograph(nextCp)) 0f else rSize
+                // Don't overhang vertical ruby onto a Hanzi OR onto a top-right corner stop (`。`, `，`, `、`).
+                if (isHanIdeograph(nextCp) || NativeTypeset.isCornerVerticalPunct(nextCp)) 0f else rSize
             } else -1f
             runInputs.add(RubyRunInput(b0, b1, adv, solid, maxL, maxR))
         }
+        rubyPaint.typeface = rubyTf
+        rubyPaint.textLocale = bookLocale
         val colLo = line.y
         val colHi = line.y + maxOf(line.height, line.fontSize)
         val placed = typesetPlaceRuby(runInputs, colLo, colHi)
@@ -1765,6 +1792,7 @@ internal class NativePageView(context: Context) : View(context) {
             val ys = placed.getOrNull(ri) ?: continue
             val chars = charArrays[ri]
             val advs = runInputs[ri].advances
+            val isPinyin = runInputs[ri].solid
             val count = min(chars.size, ys.size)
             if (count <= 0) continue
             val posArr = FloatArray(count)
@@ -1775,6 +1803,7 @@ internal class NativePageView(context: Context) : View(context) {
                 val rcp = ch.codePointAt(0)
                 val rvo = NativeTypeset.verticalOrientation(rcp)
                 modeArr[ci] = when {
+                    isPinyin -> 2
                     rvo == 2 -> 1
                     rvo == 3 && hasVertSubstitution(rubyPaint, rcp) -> 1
                     rvo == 1 || rvo == 3 -> 2
@@ -1782,7 +1811,7 @@ internal class NativePageView(context: Context) : View(context) {
                 }.toByte()
             }
             val trimmedChars = if (count == chars.size) chars else Array(count) { chars[it] }
-            builtRuns.add(PlacedRubyRun(run.baseEnd, run.generated, trimmedChars, posArr, modeArr))
+            builtRuns.add(PlacedRubyRun(run.baseEnd, run.generated, trimmedChars, posArr, modeArr, pinyin = isPinyin))
         }
         val result = PlacedRubyLine(rSize, rubyTf, language, vertical = true, runs = builtRuns.toTypedArray())
         line.cachedPlacedRuby = result
@@ -1857,7 +1886,7 @@ internal class NativePageView(context: Context) : View(context) {
                 textPaint.fontFeatureSettings = null
                 val drawSub: String
                 val drawSize: Float
-                if (bangQ != null && textPaint.hasGlyph(bangQ.first)) {
+                if (bangQ != null && EastAsianTypography.primaryFontHasGlyph(textPaint, bangQ.first)) {
                     drawSub = bangQ.first
                     drawSize = effFontSize
                 } else {
@@ -1897,14 +1926,21 @@ internal class NativePageView(context: Context) : View(context) {
             } else {
                 val vo = NativeTypeset.verticalOrientation(cp)
                 val isJoiningDash = cp == 0x2014 || cp == 0x2015 || cp == 0x2500
+                val isFullwidthDecimalDot = cp == '．'.code &&
+                    i > 0 && i + len < n &&
+                    text[i - 1] in '０'..'９' && text[i + len] in '０'..'９'
                 textPaint.typeface = tf
-                val vertForm = if (isJoiningDash) null else EastAsianTypography.verticalForm(cp, textPaint, language)
+                val vertForm = if (isJoiningDash || isFullwidthDecimalDot) null else EastAsianTypography.verticalForm(cp, textPaint, language)
                 modeInt = when {
+                    isFullwidthDecimalDot -> VerticalGlyphPlan.MODE_INK_CENTER
                     vertForm != null -> {
                         altStr = vertForm
                         VerticalGlyphPlan.MODE_ALT_FORM
                     }
                     isJoiningDash && hasVertSubstitution(textPaint, cp) -> VerticalGlyphPlan.MODE_VERT
+                    hasVertSubstitution(textPaint, cp) -> VerticalGlyphPlan.MODE_VERT
+                    NativeTypeset.isCornerVerticalPunct(cp) && !EastAsianTypography.inkCentred(textPaint, cp.toChar()) ->
+                        VerticalGlyphPlan.MODE_CORNER_TR
                     vo == 2 -> VerticalGlyphPlan.MODE_VERT
                     vo == 3 -> {
                         if (language == BookLanguage.Traditional &&
@@ -2250,7 +2286,7 @@ internal class NativePageView(context: Context) : View(context) {
             rulePaint.color = inkColor
             val sw = maxOf(1f * density, fontSize * 0.06f)
             rulePaint.strokeWidth = sw
-            val uy = baseline + fontSize * 0.14f
+            val uy = baseline + fontSize * (if (underlineWavy) 0.18f else 0.15f)
             if (underlineWavy) {
                 val step = (fontSize * 0.16f).coerceIn(3f, 6f)
                 val amp = (sw * 1.1f).coerceIn(1f, 2.5f)
@@ -2284,8 +2320,7 @@ internal class NativePageView(context: Context) : View(context) {
             rubyPaint.textSize = emSize
             rubyPaint.typeface = NativeReaderLayoutEngine.typefaceFor(font, bold = false, language)
             rubyPaint.color = if (BuildConfig.EREADER_BUILD) inkColor else emphasisColorArgb?.let { BookColors.bookText(it, baseArgb, darkTheme) } ?: inkColor
-            val rfm = rubyPaint.fontMetrics
-            val rCenter = -(rfm.ascent + rfm.descent) * 0.5f
+            val rCenter = inkCenterYOffset(rubyPaint, mark)
             val defaultUnder = when (emphasisUnder) {
                 1 -> true
                 -1 -> false
@@ -2299,7 +2334,7 @@ internal class NativePageView(context: Context) : View(context) {
                     val hasRuby = line.ruby.any { i in it.baseStart until it.baseEnd }
                     // Prevent ruby + emphasis overlap (JLREQ §3.3.9): flip to under if ruby sits above.
                     val isUnder = defaultUnder || hasRuby
-                    val eyCenter = if (isUnder) baseline + fontSize * 0.28f + emSize * 0.4f else baseline - fontSize * 0.88f - emSize * 0.35f
+                    val eyCenter = if (isUnder) baseline + fontSize * 0.24f + emSize * 0.30f else baseline - fontSize * 0.88f - emSize * 0.35f
                     val cx = line.x + (line.charOffsets[i] + line.charOffsets[i + len]) * 0.5f
                     canvas.drawText(mark, cx, eyCenter + rCenter, rubyPaint)
                 }
@@ -2543,6 +2578,27 @@ internal class NativePageView(context: Context) : View(context) {
                         canvas.drawText(form, drawX, midY + centerOffset, textPaint)
                     }
                 }
+                VerticalGlyphPlan.MODE_CORNER_TR -> {
+                    // Place the primary font's own corner stop (`，`, `、`, `。`) in the top-right
+                    // quadrant of the em box instead of falling back to heavy sans-serif U+FE10..U+FE12.
+                    setVert(false)
+                    textPaint.getTextBounds(text, i, end, tmpTextBounds)
+                    val adv = textPaint.measureText(text, i, end)
+                    val inkCxRel = (tmpTextBounds.left + tmpTextBounds.right) * 0.5f - adv * 0.5f
+                    val inkCyRel = (tmpTextBounds.top + tmpTextBounds.bottom) * 0.5f
+                    val shiftX = effFontSize * 0.24f - inkCxRel
+                    val drawY = midY - effFontSize * 0.24f - inkCyRel
+                    canvas.drawText(text, i, end, drawX + shiftX, drawY, textPaint)
+                }
+                VerticalGlyphPlan.MODE_INK_CENTER -> {
+                    // Center a fullwidth decimal dot (`．` in `３．１４％`) in the column.
+                    setVert(false)
+                    textPaint.getTextBounds(text, i, end, tmpTextBounds)
+                    val adv = textPaint.measureText(text, i, end)
+                    val inkCxRel = (tmpTextBounds.left + tmpTextBounds.right) * 0.5f - adv * 0.5f
+                    val inkCyRel = (tmpTextBounds.top + tmpTextBounds.bottom) * 0.5f
+                    canvas.drawText(text, i, end, drawX - inkCxRel, midY - inkCyRel, textPaint)
+                }
                 VerticalGlyphPlan.MODE_TCY -> {
                     setVert(false)
                     val drawSub = altTexts?.get(idx) ?: text.substring(i, end)
@@ -2600,7 +2656,8 @@ internal class NativePageView(context: Context) : View(context) {
                 if (effStrike) {
                     rulePaint.color = textPaint.color
                     rulePaint.strokeWidth = maxOf(1f * density, effFontSize * 0.06f)
-                    canvas.drawLine(line.x, top, line.x, bot, rulePaint)
+                    val inset = effFontSize * 0.06f
+                    canvas.drawLine(line.x, top + inset, line.x, maxOf(top + inset + 2f, bot - inset), rulePaint)
                     rulePaint.strokeWidth = 1f * density
                 }
                 val mark = if (run == null) baseMark else resolveEmphasisMark(effEmphasis, vertical = true, chinese = chinese)
@@ -2610,8 +2667,7 @@ internal class NativePageView(context: Context) : View(context) {
                     rubyPaint.typeface = rubyTf
                     rubyPaint.fontFeatureSettings = null
                     rubyPaint.color = if (BuildConfig.EREADER_BUILD) textPaint.color else effEmphasisColor?.let { BookColors.bookText(it, baseArgb, darkTheme) } ?: textPaint.color
-                    val rfm = rubyPaint.fontMetrics
-                    val rCenter = -(rfm.ascent + rfm.descent) * 0.5f
+                    val rCenter = inkCenterYOffset(rubyPaint, mark)
                     val hasRuby = line.ruby.any { i in it.baseStart until it.baseEnd }
                     val empLeft = (run?.emphasisLeft ?: line.emphasisLeft) || hasRuby
                     val ex = if (empLeft) line.x - effFontSize * 0.66f else line.x + effFontSize * 0.66f
@@ -2626,10 +2682,14 @@ internal class NativePageView(context: Context) : View(context) {
             val rSize = placed.fontSize
             rubyPaint.textSize = rSize
             applyBoldStroke(rubyPaint, rSize, ruby = true)
+            val pinyinTf = ReaderTypefaces.pinyinTypeface(font)
+            val bookLocale = Locale.forLanguageTag(language.tag)
+            var curPinyin = false
             rubyPaint.typeface = rubyTf
-            val rfm = rubyPaint.fontMetrics
-            val rCenter = -(rfm.ascent + rfm.descent) * 0.5f
-            val rx = line.x + line.fontSize * 0.66f
+            rubyPaint.textLocale = bookLocale
+            var rfm = rubyPaint.fontMetrics
+            var rCenter = -(rfm.ascent + rfm.descent) * 0.5f
+            val rx = line.x + line.fontSize * 0.72f
             val prevAlign = rubyPaint.textAlign
             rubyPaint.textAlign = Paint.Align.CENTER
             val bookRubyArgb = if (BuildConfig.EREADER_BUILD) textArgb else withAlpha(textArgb, 0.90f)
@@ -2639,6 +2699,13 @@ internal class NativePageView(context: Context) : View(context) {
             for (ri in rubyRuns.indices) {
                 val run = rubyRuns[ri]
                 if (run.baseEnd > visEnd) continue
+                if (run.pinyin != curPinyin) {
+                    curPinyin = run.pinyin
+                    rubyPaint.typeface = if (curPinyin) pinyinTf else rubyTf
+                    rubyPaint.textLocale = if (curPinyin) Locale.US else bookLocale
+                    rfm = rubyPaint.fontMetrics
+                    rCenter = -(rfm.ascent + rfm.descent) * 0.5f
+                }
                 rubyPaint.color = if (run.generated) genRubyArgb else bookRubyArgb
                 val chars = run.chars
                 val ys = run.positions
@@ -2677,6 +2744,10 @@ internal class NativePageView(context: Context) : View(context) {
                 }
             }
             if (rubyVertOn) rubyPaint.fontFeatureSettings = null
+            if (curPinyin) {
+                rubyPaint.typeface = rubyTf
+                rubyPaint.textLocale = bookLocale
+            }
             rubyPaint.textAlign = prevAlign
         }
     }
@@ -3400,43 +3471,13 @@ internal class NativePageView(context: Context) : View(context) {
             (cp in 0x4E00..0x9FFF) || (cp in 0x3400..0x4DBF) || (cp in 0x20000..0x3FFFF) ||
                 (cp in 0xF900..0xFAFF) || cp == 0x3005 || cp == 0x3007
 
-        private data class VertProbeKey(
-            val typeface: android.graphics.Typeface?,
-            val locale: Locale?,
-            val cp: Int,
-        )
+        private fun hasVertSubstitution(paint: Paint, cp: Int): Boolean =
+            EastAsianTypography.hasVertSubstitution(paint, cp)
 
-        private val vertSubCache = HashMap<VertProbeKey, Boolean>()
-
-        /**
-         * Probes whether the active font's OpenType `vert` table actually substitutes a
-         * vertical glyph for UAX #50 `Tr` character [cp] (so we rotate 90° CW if not).
-         */
-        private fun hasVertSubstitution(paint: Paint, cp: Int): Boolean {
-            val key = VertProbeKey(paint.typeface, paint.textLocale, cp)
-            synchronized(vertSubCache) { vertSubCache[key]?.let { return it } }
-            val probe = Paint(paint).apply {
-                textSize = 200f
-                letterSpacing = 0f
-                fontFeatureSettings = null
-            }
-            val s = String(Character.toChars(cp))
-            val bH = android.graphics.Rect()
-            val bV = android.graphics.Rect()
-            probe.getTextBounds(s, 0, s.length, bH)
-            probe.fontFeatureSettings = "'vert' 1"
-            probe.getTextBounds(s, 0, s.length, bV)
-            val changed = !bV.isEmpty && (
-                kotlin.math.abs(bV.width() - bH.width()) > 4 ||
-                    kotlin.math.abs(bV.height() - bH.height()) > 4 ||
-                    kotlin.math.abs(bV.left - bH.left) > 4 ||
-                    kotlin.math.abs(bV.top - bH.top) > 4
-                )
-            synchronized(vertSubCache) {
-                if (vertSubCache.size > 1024) vertSubCache.clear()
-                vertSubCache[key] = changed
-            }
-            return changed
+        private fun inkCenterYOffset(paint: Paint, mark: String): Float {
+            val b = android.graphics.Rect()
+            paint.getTextBounds(mark, 0, mark.length, b)
+            return if (!b.isEmpty) -(b.top + b.bottom) * 0.5f else -(paint.fontMetrics.ascent + paint.fontMetrics.descent) * 0.5f
         }
     }
 }
