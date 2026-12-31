@@ -1,5 +1,39 @@
 # Changelog
 
+## [Unreleased]
+
+## [2027.01.01.00] - 2027-01-01
+
+Your Library is analysed again once after this update, because names are now counted the same way in synced and local analyses.
+
+### Added
+
+- **Book analyses sync between your devices,** by Wi-Fi, Dropbox and backup. A book that one device has analysed with a full language model does not have to be analysed again on the next one, and the better analysis always wins. Your own names, the recommended ones and reviewed words count in a synced analysis as they do in a local one. Analyses of deleted books are removed, also from Dropbox.
+- **Words you know from Anki sync too,** for each language, so a device without Anki counts them. *Clear synced* removes them for good, until Anki itself reports new ones.
+- **Remove a single reading session,** in *Progress*, on the book's page and in the session summary, on the computer and Android. The book, your place and your vocabulary stay as they are.
+- **Delete saved passages and notes** where they are listed, on the computer and Android.
+- **Footnotes open in a card over the page,** on the computer and Android. It uses the reader's font and script, its words can be looked up and selected like any others, and it closes when you turn the page. On e-readers a long note has pages. *Go to note* jumps to it in the book.
+- **Tables are real tables on both apps:** columns as wide as their text needs, images and readings in the cells, and text you can look up, select, highlight and search. Long tables go on over several pages, with their header row on each.
+
+### Changed
+
+- **More of a book's own design is kept,** on the computer and Android: drop caps, kept-together blocks, ornamental breaks, list markers and indents, quotation marks, `text-transform`, image sizes, and line art that turns light on dark themes. Text in SVG pictures is drawn too.
+- **Notes hidden in the book's pages are no longer shown twice.** Places and saved passages in such chapters are found by their text, also when another device has an older version. A bookmark there can be a few words off, once.
+- **Chinese typesetting** follows CLREQ more closely in pages and in *Vertical*, with emphasis marks and pinyin in the right place.
+
+### Fixed
+
+- **Images on the computer take the room they need,** so the text below one is no longer cut off.
+- **Books with side margins of their own are justified again.**
+- **Even word spacing in justified English, French, German, Spanish and Indonesian text:** no more lines with squeezed spaces beside lines with wide ones.
+- **No paragraph leaves a single line** at the foot or top of a page, on the computer and Android, and no single column in *Vertical*.
+- **Small pictures stand in their line** as a character does, for example note marks and rare characters drawn as pictures. They were put above or below the paragraph.
+- **Pictures keep the side margins** of the part of the book they are in.
+- **Android: a page with only a picture** in *Vertical* could be skipped when turning pages. It is shown now.
+- **Linked images** open their note or place, in every layout.
+- **Deleting a note you are editing asks first without losing the text,** if you then cancel.
+- **Computer: Add Font** no longer closes 夜读, author's notes have their bar again, and centred chapter headings are centred.
+
 ## [2026.12.31.01] - 2026-12-31
 
 ### Added
