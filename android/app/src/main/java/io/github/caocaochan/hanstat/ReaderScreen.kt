@@ -59,6 +59,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -3409,9 +3410,23 @@ internal fun ReaderScreen(
                     ) { Text("Save note") }
                 }
                 ReaderPanel.RemoveSavedItem -> {
-                    SectionHeading("Remove saved item?")
+                    val notedBookmark = activeItem?.takeIf { it.passage == null && it.note.isNotBlank() }
+                    SectionHeading(if (activeItem?.passage == null) "Remove bookmark?" else "Remove saved item?")
                     ReaderSavedItemsStatus(saved)
-                    if (!activeItem?.note.isNullOrEmpty()) Text("The attached note will be removed too.", color = p.muted)
+                    if (notedBookmark != null) {
+                        Text(
+                            "This bookmark has a private note attached. You can clear only the note, or remove the bookmark and its note.",
+                            color = p.muted,
+                        )
+                        OutlinedButton(
+                            enabled = saved.canEdit,
+                            onClick = {
+                                saved.saveNote(notedBookmark, "") { panel = detailReturn }
+                            },
+                        ) { Text("Clear note only") }
+                    } else if (!activeItem?.note.isNullOrEmpty()) {
+                        Text("The attached note will be removed too.", color = p.muted)
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(onClick = { panel = ReaderPanel.SavedItem }) { Text("Cancel") }
                         Button(
@@ -3419,7 +3434,7 @@ internal fun ReaderScreen(
                             onClick = {
                                 activeItemId?.let { saved.remove(it) { panel = detailReturn } }
                             },
-                        ) { Text("Remove") }
+                        ) { Text(if (activeItem?.passage == null) "Delete bookmark" else "Remove") }
                     }
                 }
                 ReaderPanel.Quote -> QuoteExportPanel(

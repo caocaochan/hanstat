@@ -25,7 +25,9 @@ pub struct NotesPage {
     /// Leaves out passages without a note.
     noted_only: bool,
     /// The book and entry whose note is being written.
-    editing: Option<(String, String)>,
+    pub editing: Option<(String, String)>,
+    /// The book and entry awaiting delete confirmation.
+    pub confirm_delete: Option<(String, String)>,
     shown: usize,
 }
 
@@ -53,13 +55,15 @@ impl NotesPage {
             note,
             noted_only: false,
             editing: None,
+            confirm_delete: None,
             shown: PAGE,
         }
     }
 
-    /// Back to the top of the list, with no note being written.
+    /// Back to the top of the list, with no note being written or deleted.
     pub fn reset(&mut self) {
         self.editing = None;
+        self.confirm_delete = None;
         self.shown = PAGE;
     }
 }
@@ -212,6 +216,70 @@ impl YeduApp {
         let note = self.notes.note.read(cx).value.clone();
         if self.bookmarks.update_note(&book, &item, note) {
             self.push_toast("Saved private note", cx);
+        }
+        cx.notify();
+    }
+
+    fn request_delete_note_entry(&mut self, book: String, item: String, cx: &mut Context<Self>) {
+        self.notes.editing = None;
+        self.notes.confirm_delete = Some((book, item));
+        cx.notify();
+    }
+
+    fn clear_note_entry_note(&mut self, book: String, item: String, cx: &mut Context<Self>) {
+        if self.bookmarks.update_note(&book, &item, String::new()) {
+            self.push_toast("Cleared bookmark note", cx);
+        }
+        if self.notes.confirm_delete.as_ref() == Some(&(book.clone(), item.clone())) {
+            self.notes.confirm_delete = None;
+        }
+        if self.notes.editing.as_ref() == Some(&(book, item)) {
+            self.notes.editing = None;
+        }
+        cx.notify();
+    }
+
+    fn confirm_delete_note_entry(
+        &mut self,
+        book: String,
+        item: String,
+        bookmark: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let removed = if bookmark {
+            self.bookmarks.remove_bookmark_by_id(&book, &item)
+        } else {
+            self.bookmarks.remove_passage_by_id(&book, &item)
+        };
+        if self.notes.confirm_delete.as_ref() == Some(&(book.clone(), item.clone())) {
+            self.notes.confirm_delete = None;
+        }
+        if self.notes.editing.as_ref() == Some(&(book.clone(), item.clone())) {
+            self.notes.editing = None;
+        }
+        if self
+            .reader_note_editor
+            .as_ref()
+            .is_some_and(|e| e.book_id == book && e.item_id == item)
+        {
+            self.reader_note_editor = None;
+        }
+        if self
+            .reader_delete_confirm
+            .as_ref()
+            .is_some_and(|d| d.book_id == book && d.item_id == item)
+        {
+            self.reader_delete_confirm = None;
+        }
+        if removed {
+            self.push_toast(
+                if bookmark {
+                    "Removed bookmark"
+                } else {
+                    "Removed saved passage"
+                },
+                cx,
+            );
         }
         cx.notify();
     }
@@ -383,10 +451,12 @@ fn row(
     let item = &entry.item;
     let key = (book.to_owned(), item.id.clone());
     let editing = app.notes.editing.as_ref() == Some(&key);
+    let confirming = app.notes.confirm_delete.as_ref() == Some(&key);
     let noted = !item.note.trim().is_empty();
+    let is_bookmark = entry.bookmark;
     let place = [
         entry.chapter.clone(),
-        if entry.bookmark {
+        if is_bookmark {
             "Bookmark".to_owned()
         } else {
             String::new()
@@ -399,6 +469,10 @@ fn row(
     .join(" · ");
     let (open_book, chapter, start) = (book.to_owned(), item.chapter, item.start);
     let (hover, note) = (th.hover_fill, item.note.clone());
+    let del_key_row = key.clone();
+    let del_key_edit = key.clone();
+    let confirm_key = key.clone();
+    let clear_key = key.clone();
     div()
         .w_full()
         .flex()
@@ -444,7 +518,7 @@ fn row(
                             )
                         }),
                 )
-                .when(!editing, |d| {
+                .when(!editing && !confirming, |d| {
                     let card_book = book.to_owned();
                     let card_text = item.excerpt.clone();
                     let card_note = item.note.clone();
@@ -489,8 +563,27 @@ fn row(
                                     input.focus(window);
                                     cx.notify();
                                 });
+                                app.notes.confirm_delete = None;
                                 app.notes.editing = Some(key.clone());
                                 cx.notify();
+                            })),
+                    )
+                    .child(
+                        icon_button(("notes-del", n), Icon::Delete, false, None, th)
+                            .tooltip(tip(
+                                if is_bookmark {
+                                    "Delete bookmark"
+                                } else {
+                                    "Delete saved passage"
+                                },
+                                th.dark,
+                            ))
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                app.request_delete_note_entry(
+                                    del_key_row.0.clone(),
+                                    del_key_row.1.clone(),
+                                    cx,
+                                );
                             })),
                     )
                 }),
@@ -507,36 +600,154 @@ fn row(
                     .child(item.note.clone()),
             )
         })
+        .when(confirming, |d| {
+            let prompt = if is_bookmark {
+                "Delete this bookmark and its note?"
+            } else if noted {
+                "Delete this saved passage and its note?"
+            } else {
+                "Delete this saved passage?"
+            };
+            d.child(
+                div()
+                    .p(px(8.0))
+                    .rounded(px(6.0))
+                    .bg(with_alpha(th.red, if th.dark { 0.12 } else { 0.08 }))
+                    .border_1()
+                    .border_color(with_alpha(th.red, if th.dark { 0.30 } else { 0.24 }))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_size(th.sz(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(th.text)
+                            .child(prompt),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_end()
+                            .gap(px(8.0))
+                            .child(
+                                button(
+                                    ("notes-del-keep", n),
+                                    "Keep",
+                                    None,
+                                    ButtonVariant::Ghost,
+                                    false,
+                                    th,
+                                )
+                                .on_click(cx.listener(|app, _, _, cx| {
+                                    app.notes.confirm_delete = None;
+                                    cx.notify();
+                                })),
+                            )
+                            .when(is_bookmark && noted, |row| {
+                                row.child(
+                                    button(
+                                        ("notes-del-clear-note", n),
+                                        "Clear note only",
+                                        None,
+                                        ButtonVariant::Secondary,
+                                        false,
+                                        th,
+                                    )
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        app.clear_note_entry_note(
+                                            clear_key.0.clone(),
+                                            clear_key.1.clone(),
+                                            cx,
+                                        );
+                                    })),
+                                )
+                            })
+                            .child(
+                                button(
+                                    ("notes-del-confirm", n),
+                                    if is_bookmark {
+                                        "Delete bookmark"
+                                    } else {
+                                        "Delete"
+                                    },
+                                    Some(Icon::Delete),
+                                    ButtonVariant::Danger,
+                                    false,
+                                    th,
+                                )
+                                .on_click(cx.listener(move |app, _, _, cx| {
+                                    app.confirm_delete_note_entry(
+                                        confirm_key.0.clone(),
+                                        confirm_key.1.clone(),
+                                        is_bookmark,
+                                        cx,
+                                    );
+                                })),
+                            ),
+                    ),
+            )
+        })
         .when(editing, |d| {
             d.child(text_input(&app.notes.note, th, window, cx)).child(
                 div()
                     .flex()
-                    .justify_end()
+                    .items_center()
+                    .justify_between()
                     .gap(px(8.0))
                     .child(
                         button(
-                            "notes-cancel",
-                            "Cancel",
-                            None,
+                            "notes-edit-delete",
+                            if is_bookmark {
+                                "Delete bookmark"
+                            } else {
+                                "Delete"
+                            },
+                            Some(Icon::Delete),
                             ButtonVariant::Ghost,
                             false,
                             th,
                         )
-                        .on_click(cx.listener(|app, _, _, cx| {
-                            app.notes.editing = None;
-                            cx.notify();
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            app.request_delete_note_entry(
+                                del_key_edit.0.clone(),
+                                del_key_edit.1.clone(),
+                                cx,
+                            );
                         })),
                     )
                     .child(
-                        button(
-                            "notes-save",
-                            "Save note",
-                            Some(Icon::Confirm),
-                            ButtonVariant::Primary,
-                            false,
-                            th,
-                        )
-                        .on_click(cx.listener(|app, _, _, cx| app.save_entry_note(cx))),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                button(
+                                    "notes-cancel",
+                                    "Cancel",
+                                    None,
+                                    ButtonVariant::Ghost,
+                                    false,
+                                    th,
+                                )
+                                .on_click(cx.listener(|app, _, _, cx| {
+                                    app.notes.editing = None;
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                button(
+                                    "notes-save",
+                                    "Save note",
+                                    Some(Icon::Confirm),
+                                    ButtonVariant::Primary,
+                                    false,
+                                    th,
+                                )
+                                .on_click(cx.listener(|app, _, _, cx| app.save_entry_note(cx))),
+                            ),
                     ),
             )
         })

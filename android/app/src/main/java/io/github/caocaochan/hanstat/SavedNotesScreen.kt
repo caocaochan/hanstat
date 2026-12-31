@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -68,6 +69,7 @@ internal fun SavedNotesScreen(
     var loaded by remember(language) { mutableStateOf<List<NotedBook>?>(null) }
     var unreadable by remember { mutableIntStateOf(0) }
     var editing by remember { mutableStateOf<NoteRow?>(null) }
+    var deleting by remember { mutableStateOf<NoteRow?>(null) }
     // A sync may have brought new ones meanwhile.
     LifecycleResumeEffect(Unit) {
         revision++
@@ -137,7 +139,12 @@ internal fun SavedNotesScreen(
                 }
             }
             item(key = "${row.book.id}/${row.item.id}") {
-                NoteCard(row, { onOpen(row.book, row.item) }) { editing = row }
+                NoteCard(
+                    row = row,
+                    onOpen = { onOpen(row.book, row.item) },
+                    onEdit = { editing = row },
+                    onDelete = { deleting = row },
+                )
             }
         }
     }
@@ -155,6 +162,15 @@ internal fun SavedNotesScreen(
                 ) {
                     row.item.passage?.let { Text(it, color = p.muted, maxLines = 6, overflow = TextOverflow.Ellipsis) }
                     OutlinedTextField(note, { note = it }, Modifier.fillMaxWidth(), minLines = 3, label = { Text("Private note") })
+                    TextButton({
+                        editing = null
+                        deleting = row
+                    }) {
+                        Text(
+                            if (row.item.passage == null) "Delete bookmark" else "Delete saved passage",
+                            color = p.red,
+                        )
+                    }
                     error?.let { Text(it, color = p.red) }
                 }
             },
@@ -179,10 +195,102 @@ internal fun SavedNotesScreen(
             dismissButton = { TextButton({ editing = null }) { Text("Cancel") } },
         )
     }
+
+    deleting?.let { row ->
+        val isBookmark = row.item.passage == null
+        val hasNote = row.item.note.isNotBlank()
+        var error by remember(row.item.id) { mutableStateOf<String?>(null) }
+        var busy by remember(row.item.id) { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { if (!busy) deleting = null },
+            title = { Text(if (isBookmark) "Remove bookmark?" else "Remove saved passage?") },
+            text = {
+                PagedColumn(
+                    modifier = Modifier.heightIn(max = 420.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    row.item.passage?.let {
+                        Text(it, color = p.muted, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (hasNote) {
+                        Text(
+                            if (isBookmark) {
+                                "This bookmark has a private note attached. You can clear only the note, or remove the bookmark and its note."
+                            } else {
+                                "The attached note will be removed too."
+                            },
+                            color = p.muted,
+                        )
+                        Text(
+                            row.item.note,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = p.accentText,
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (isBookmark && hasNote) {
+                        OutlinedButton(
+                            enabled = !busy,
+                            onClick = {
+                                busy = true
+                                error = null
+                                scope.launch {
+                                    val cleared = try {
+                                        ReaderSavedItems.setNote(context, row.book.positionKey, row.item.id, "")
+                                    } catch (_: IOException) {
+                                        null
+                                    } catch (_: JSONException) {
+                                        null
+                                    }
+                                    busy = false
+                                    if (cleared != null) {
+                                        deleting = null
+                                        revision++
+                                    } else {
+                                        error = "Couldn’t save changes. Try again."
+                                    }
+                                }
+                            },
+                        ) { Text("Clear note only") }
+                    }
+                    error?.let { Text(it, color = p.red) }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !busy,
+                    onClick = {
+                        busy = true
+                        error = null
+                        scope.launch {
+                            val removed = try {
+                                ReaderSavedItems.remove(context, row.book.positionKey, row.item.id)
+                            } catch (_: IOException) {
+                                null
+                            } catch (_: JSONException) {
+                                null
+                            }
+                            busy = false
+                            if (removed != null) {
+                                deleting = null
+                                revision++
+                            } else {
+                                error = "Couldn’t remove saved item. Try again."
+                            }
+                        }
+                    },
+                ) { Text(if (isBookmark) "Delete bookmark" else "Remove", color = p.red) }
+            },
+            dismissButton = {
+                TextButton(enabled = !busy, onClick = { deleting = null }) { Text("Cancel") }
+            },
+        )
+    }
 }
 
 @Composable
-private fun NoteCard(row: NoteRow, onOpen: () -> Unit, onEdit: () -> Unit) {
+private fun NoteCard(row: NoteRow, onOpen: () -> Unit, onEdit: () -> Unit, onDelete: () -> Unit) {
     val p = LocalYedu.current
     val item = row.item
     val maker = LocalCardMaker.current
@@ -224,5 +332,6 @@ private fun NoteCard(row: NoteRow, onOpen: () -> Unit, onEdit: () -> Unit) {
             }
         }
         GlyphButton(Glyph.Edit, if (item.note.isBlank()) "Add note" else "Edit note", onClick = onEdit)
+        GlyphButton(Glyph.Delete, if (item.passage == null) "Delete bookmark" else "Delete saved passage", onClick = onDelete)
     }
 }

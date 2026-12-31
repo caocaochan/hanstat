@@ -31,7 +31,7 @@ A:bookmark|Bookmark this page|Save the current page.|Manage bookmark lets you ed
 saved-items|Bookmarks and passages|Browse saved places and excerpts.|Go to bookmark or Open in reader jumps to the original text.|saved passages and bookmarks|saved
 save-passage|Save passage|Keep selected text with its location for later.||quote Passage saved
 notes edit|Save note|Attach your own note to the selected item.|Edit to change the note. Cancel abandons your edits.|pencil
-delete|Remove saved item|Delete the selected bookmark or passage.|A note attached to that item may be deleted with it. Keep cancels removal.|remove passage remove bookmark trash
+delete|Remove saved item|Delete the selected bookmark or passage after confirmation.|For a noted bookmark, Clear note only keeps the bookmark without its note. Keep or Cancel abandons removal.|remove saved passage remove passage remove bookmark delete saved passage delete passage delete bookmark clear note only trash
 add-card|Make a card|Create a flashcard using the selected passage or note.
 dictionary|Look up selection|Open the popup dictionary for the selected text.
 copy|Copy selection|Copy the selected text to the clipboard.||copy text
@@ -295,6 +295,7 @@ save-word|Saved words|Browse words saved from the dictionary by book or language
 selected|Select shown / select all|Select matching words for a bulk action.|Clear selection removes the selection only.
 delete|Delete word / delete selected|Remove the chosen entries from the saved list.|Check the selected count before confirming.
 export|Export filtered CSV|Export only the entries matching the current filters.
+notes|Notes & passages|Browse saved passages and noted bookmarks across every book in one language.|Only with a note filters out unnoted passages. Edit note changes a note, Make a card creates a flashcard, and Delete removes an entry after confirmation (or Clear note only for a noted bookmark).|notes passages delete saved passage delete bookmark clear note only
 @review|Books & study|Review
 #Decks
 review|Turn on Review|Enable built-in flashcards.|Import Anki decks brings existing cards into Review.

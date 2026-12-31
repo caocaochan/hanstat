@@ -2447,6 +2447,12 @@ impl Element for VerticalPageElement {
             }
             let p_idx = cell.para_idx;
             let boff = cell.byte_off;
+            let hit_saved_id = boff.and_then(|b| {
+                saved_rc
+                    .get(&p_idx)
+                    .and_then(|v| v.iter().find(|(_, r)| b >= r.start && b < r.end))
+                    .map(|(id, _)| id.clone())
+            });
             let pos = ev.position;
             ent_rc.update(cx, |this, cx| {
                 let para_text = this
@@ -2464,6 +2470,7 @@ impl Element for VerticalPageElement {
                         para_idx: p_idx,
                         text: sent,
                         context: ctx_opt,
+                        saved_item_id: hit_saved_id.clone(),
                     });
                     cx.notify();
                 }

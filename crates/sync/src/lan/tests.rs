@@ -1087,6 +1087,27 @@ fn saved_items_content_match_delete_propagates_and_desktop_zero_offset_dedups() 
 }
 
 #[test]
+fn saved_item_delete_beats_future_skewed_peer_timestamp() {
+    let book = id('b');
+    let peer_item = SavedItem {
+        id: "uuid-fast-clock".into(),
+        spine: 1,
+        start: 10,
+        end: 25,
+        passage: Some("清泉石上流".into()),
+        note: "skewed".into(),
+        updated_at: 90_000,
+    };
+    let mut tombstones = LocalSyncTombstones::default();
+    // Local wall clock is behind the peer's updated_at.
+    tombstones.record_saved_item_deleted_item(&book, &peer_item, 80_000);
+    let del = tombstones.synced.deleted_saved_items.get(&book);
+    let mut local = vec![peer_item.clone()];
+    assert!(merge_saved_items(&mut local, &[peer_item], del));
+    assert!(local.is_empty());
+}
+
+#[test]
 fn lastingtales_older_snapshot_never_overwrites_newer_post_mode() {
     let mut local = LastingTalesSync {
         post_mode: Some("on_chapter_finish".into()),

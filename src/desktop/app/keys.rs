@@ -125,8 +125,24 @@ impl YeduApp {
                     c.book_menu = false;
                 }
                 cx.notify();
+            } else if self.active_modal == Some(ActiveModal::Vocabulary)
+                && self.vocab_page == VocabPage::Notes
+                && (self.notes.confirm_delete.is_some() || self.notes.editing.is_some())
+            {
+                self.notes.confirm_delete = None;
+                self.notes.editing = None;
+                self.focus_handle.focus(window);
+                cx.notify();
             } else if self.active_modal.is_some() {
                 self.close_active_modal(Some(window), cx);
+            } else if self.reader_delete_confirm.is_some() {
+                self.reader_delete_confirm = None;
+                self.focus_handle.focus(window);
+                cx.notify();
+            } else if self.reader_note_editor.is_some() {
+                self.reader_note_editor = None;
+                self.focus_handle.focus(window);
+                cx.notify();
             } else if self.home_cover_menu.is_some() {
                 self.home_cover_menu = None;
                 cx.notify();

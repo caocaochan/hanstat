@@ -468,7 +468,6 @@ impl BookmarksStore {
         }
     }
 
-    #[allow(dead_code)]
     pub fn remove_bookmark_by_id(&mut self, book_id: &str, item_id: &str) -> bool {
         if let Some(list) = self.bookmarks.get_mut(book_id)
             && let Some(pos) = list.iter().position(|b| b.id == item_id)
@@ -3540,6 +3539,74 @@ mod tests {
             assert_eq!(notes.len(), 1);
             assert_eq!(notes[0].note, "from the phone");
         }
+        std::fs::write(home.join("passed"), []).unwrap();
+    }
+
+    #[test]
+    fn removing_passage_and_bookmark_persists_and_records_tombstones() {
+        const HOME: &str = "HANSTAT_DELETE_SAVED_FIXTURE";
+        let Some(home) = std::env::var_os(HOME) else {
+            let home = tempfile::tempdir().unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "reader_state::tests::removing_passage_and_bookmark_persists_and_records_tombstones",
+                    "--nocapture",
+                ])
+                .env(HOME, home.path())
+                .env("HANSTAT_DATA_DIR", home.path())
+                .env("HANSTAT_NO_SYNC", "1")
+                .env("APPDATA", home.path())
+                .env("LOCALAPPDATA", home.path())
+                .status()
+                .unwrap();
+            assert!(status.success() && home.path().join("passed").exists());
+            return;
+        };
+        let home = std::path::PathBuf::from(home);
+        assert_eq!(home, hanstat::models::app_dir());
+        let book = "b".repeat(64);
+        let mut store = BookmarksStore::default();
+        store.add_passage_with_offsets(
+            &book,
+            1,
+            10,
+            20,
+            "Chapter 2".into(),
+            "江面起雾时".into(),
+        );
+        let ps_id = store.passages[&book][0].id.clone();
+        assert!(store.toggle_bookmark_at(
+            &book,
+            2,
+            40,
+            "Chapter 3".into(),
+            "渡口灯火".into(),
+        ));
+        let bm_id = store.bookmarks[&book][0].id.clone();
+        assert!(store.update_note(&book, &bm_id, "remember this".into()));
+        // Clearing only the bookmark note keeps the bookmark.
+        assert!(store.update_note(&book, &bm_id, String::new()));
+        assert_eq!(store.bookmarks[&book].len(), 1);
+        assert!(store.bookmarks[&book][0].note.is_empty());
+
+        assert!(store.remove_passage_by_id(&book, &ps_id));
+        assert!(!store.remove_passage_by_id(&book, &ps_id));
+        assert!(store.remove_bookmark_by_id(&book, &bm_id));
+        assert!(!store.remove_bookmark_by_id(&book, &bm_id));
+
+        let reloaded = BookmarksStore::load();
+        assert!(reloaded.passages.get(&book).is_none_or(Vec::is_empty));
+        assert!(reloaded.bookmarks.get(&book).is_none_or(Vec::is_empty));
+
+        let ts = hanstat::android_lan_core::tombstones::LocalSyncTombstones::load();
+        let deleted = ts
+            .synced
+            .deleted_saved_items
+            .get(&book)
+            .expect("book should have saved-item tombstones");
+        assert!(deleted.contains_key(&ps_id));
+        assert!(deleted.contains_key(&bm_id));
         std::fs::write(home.join("passed"), []).unwrap();
     }
 

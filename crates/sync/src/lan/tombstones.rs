@@ -584,10 +584,14 @@ impl LocalSyncTombstones {
     /// Record deletion of a saved item along with its content fingerprint(s) so
     /// content-matched items with divergent IDs on peers are also deleted.
     pub fn record_saved_item_deleted_item(&mut self, book_id: &str, item: &SavedItem, now_ms: u64) {
-        self.record_saved_item_deleted(book_id, &item.id, now_ms);
-        self.record_saved_item_deleted(book_id, &saved_item_fingerprint(item), now_ms);
+        if now_ms == 0 {
+            return;
+        }
+        let eff = now_ms.max(item.updated_at);
+        self.record_saved_item_deleted(book_id, &item.id, eff);
+        self.record_saved_item_deleted(book_id, &saved_item_fingerprint(item), eff);
         if let Some(fpp) = saved_item_passage_fingerprint(item) {
-            self.record_saved_item_deleted(book_id, &fpp, now_ms);
+            self.record_saved_item_deleted(book_id, &fpp, eff);
         }
     }
 

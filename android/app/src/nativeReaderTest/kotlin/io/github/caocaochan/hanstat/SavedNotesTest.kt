@@ -54,6 +54,21 @@ class SavedNotesTest {
             assertEquals("lamp", edited.note)
             assertTrue(edited.updatedAt > 10L)
             assertFalse(ReaderSavedItems.setNote(target, new.positionKey, "missing", "x"))
+
+            // Clearing only a bookmark's note keeps the bookmark intact.
+            assertTrue(ReaderSavedItems.setNote(target, new.positionKey, "g", ""))
+            assertEquals("", ReaderSavedItems.readBookSavedItems(target, new.positionKey).first { it.id == "g" }.note)
+
+            // Deleting a saved passage removes it from disk and records its sync tombstone.
+            assertTrue(ReaderSavedItems.remove(target, new.positionKey, "p"))
+            assertFalse(ReaderSavedItems.remove(target, new.positionKey, "p"))
+            assertFalse(ReaderSavedItems.remove(target, new.positionKey, "missing"))
+            val remaining = ReaderSavedItems.readBookSavedItems(target, new.positionKey)
+            assertEquals(listOf("g"), remaining.map { it.id })
+            val tombstones = SyncTombstonesStore(target).load().synced.deletedSavedItems[new.id].orEmpty()
+            assertTrue(tombstones.containsKey("p"))
+            assertTrue(tombstones.keys.any { it.startsWith("fp:") })
+            assertTrue(tombstones.keys.any { it.startsWith("fpp:") })
         } finally {
             ReaderSavedItems.savedFile(target, new.positionKey).delete()
             PrivateLibrary(target).delete(new)

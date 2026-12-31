@@ -81,24 +81,29 @@ internal class ReaderSavedItems(
     }
 
     fun remove(id: String, onSuccess: () -> Unit) {
-        edit({ entries ->
-            val removed = entries.firstOrNull { it.id == id }
-            val next = entries.filterNot { it.id == id }
-            if (removed != null && bookDigest.isNotEmpty()) {
-                tombstones?.recordSavedItemDeletedItem(
-                    bookDigest,
-                    LanSavedItem(
-                        id = removed.id,
-                        spine = removed.position.chapter,
-                        start = removed.position.offset,
-                        end = removed.endOffset,
-                        passage = removed.passage,
-                        note = removed.note,
-                        updatedAt = removed.updatedAt,
-                    ),
-                )
+        if (!canEdit) return
+        run("Couldn’t save changes. Try again.", {
+            val existing = read()
+            val removed = existing.firstOrNull { it.id == id }
+            val updated = existing.filterNot { it.id == id }
+            if (updated != existing) {
+                write(updated)
+                if (removed != null && bookDigest.isNotEmpty()) {
+                    tombstones?.recordSavedItemDeletedItem(
+                        bookDigest,
+                        LanSavedItem(
+                            id = removed.id,
+                            spine = removed.position.chapter,
+                            start = removed.position.offset,
+                            end = removed.endOffset,
+                            passage = removed.passage,
+                            note = removed.note,
+                            updatedAt = removed.updatedAt,
+                        ),
+                    )
+                }
             }
-            next
+            updated
         }, onSuccess)
     }
 
@@ -232,6 +237,34 @@ internal class ReaderSavedItems(
                     if (old.note != note) {
                         val now = System.currentTimeMillis()
                         writeTo(file, items.map { if (it.id == id) it.copy(note = note, updatedAt = now) else it })
+                    }
+                    true
+                }
+            }
+
+        /** Removes one saved item and records its sync tombstone. False when already gone. */
+        suspend fun remove(context: android.content.Context, bookKey: String, id: String): Boolean =
+            withContext(Dispatchers.IO) {
+                fileLock.withLock {
+                    val file = savedFile(context, bookKey)
+                    val items = readFrom(file)
+                    val removed = items.firstOrNull { it.id == id } ?: return@withLock false
+                    val next = items.filterNot { it.id == id }
+                    writeTo(file, next)
+                    val bookDigest = bookKey.substringBefore('/')
+                    if (!bookKey.startsWith("quick-") && bookDigest.isNotEmpty()) {
+                        SyncTombstonesStore(context).recordSavedItemDeletedItem(
+                            bookDigest,
+                            LanSavedItem(
+                                id = removed.id,
+                                spine = removed.position.chapter,
+                                start = removed.position.offset,
+                                end = removed.endOffset,
+                                passage = removed.passage,
+                                note = removed.note,
+                                updatedAt = removed.updatedAt,
+                            ),
+                        )
                     }
                     true
                 }

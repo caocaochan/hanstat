@@ -217,6 +217,7 @@ impl YeduApp {
         match closed {
             Some(ActiveModal::Settings) => self.settings_modal.pos = None,
             Some(ActiveModal::CardTypography) => self.typo_modal.pos = None,
+            Some(ActiveModal::Vocabulary) => self.notes.reset(),
             _ => {}
         }
         if returning_to == Some(ActiveModal::SetupWizard)
@@ -814,7 +815,7 @@ impl YeduApp {
         cx.notify();
     }
 
-    /// Request deletion of a bookmark or passage; prompts for confirmation when it carries a non-empty note.
+    /// Request deletion of a bookmark or passage; always prompts for confirmation.
     pub fn request_delete_saved_item(
         &mut self,
         book_id: String,
@@ -822,23 +823,35 @@ impl YeduApp {
         is_bookmark: bool,
         cx: &mut Context<Self>,
     ) {
-        if let Some(item) = self.bookmarks.find_item(&book_id, &item_id)
-            && !item.note.trim().is_empty()
-        {
-            self.reader_delete_confirm = Some(ReaderDeleteConfirm {
-                book_id,
-                item_id,
-                is_bookmark,
-                excerpt: item.excerpt.clone(),
-                note: item.note.clone(),
-            });
-            cx.notify();
+        let Some(item) = self.bookmarks.find_item(&book_id, &item_id).cloned() else {
             return;
+        };
+        self.reader_delete_confirm = Some(ReaderDeleteConfirm {
+            book_id,
+            item_id,
+            is_bookmark,
+            excerpt: item.excerpt,
+            note: item.note,
+        });
+        cx.notify();
+    }
+
+    pub fn clear_note_from_delete_confirm(&mut self, cx: &mut Context<Self>) {
+        let Some(del) = self.reader_delete_confirm.take() else {
+            return;
+        };
+        if self
+            .bookmarks
+            .update_note(&del.book_id, &del.item_id, String::new())
+        {
+            self.push_toast("Cleared bookmark note", cx);
         }
-        if is_bookmark {
-            self.bookmarks.remove_bookmark_by_id(&book_id, &item_id);
-        } else {
-            self.bookmarks.remove_passage_by_id(&book_id, &item_id);
+        let key = (del.book_id, del.item_id);
+        if self.notes.editing.as_ref() == Some(&key) {
+            self.notes.editing = None;
+        }
+        if self.notes.confirm_delete.as_ref() == Some(&key) {
+            self.notes.confirm_delete = None;
         }
         cx.notify();
     }
@@ -847,12 +860,36 @@ impl YeduApp {
         let Some(del) = self.reader_delete_confirm.take() else {
             return;
         };
-        if del.is_bookmark {
+        let removed = if del.is_bookmark {
             self.bookmarks
-                .remove_bookmark_by_id(&del.book_id, &del.item_id);
+                .remove_bookmark_by_id(&del.book_id, &del.item_id)
         } else {
             self.bookmarks
-                .remove_passage_by_id(&del.book_id, &del.item_id);
+                .remove_passage_by_id(&del.book_id, &del.item_id)
+        };
+        if self
+            .reader_note_editor
+            .as_ref()
+            .is_some_and(|e| e.book_id == del.book_id && e.item_id == del.item_id)
+        {
+            self.reader_note_editor = None;
+        }
+        let key = (del.book_id, del.item_id);
+        if self.notes.editing.as_ref() == Some(&key) {
+            self.notes.editing = None;
+        }
+        if self.notes.confirm_delete.as_ref() == Some(&key) {
+            self.notes.confirm_delete = None;
+        }
+        if removed {
+            self.push_toast(
+                if del.is_bookmark {
+                    "Removed bookmark"
+                } else {
+                    "Removed saved passage"
+                },
+                cx,
+            );
         }
         cx.notify();
     }

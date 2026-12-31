@@ -773,6 +773,7 @@ pub struct ReaderContextMenu {
     pub para_idx: usize,
     pub text: String,
     pub context: Option<String>,
+    pub saved_item_id: Option<String>,
 }
 
 #[derive(Clone, Debug)]

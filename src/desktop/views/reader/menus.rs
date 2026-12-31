@@ -53,7 +53,12 @@ pub(super) fn render_reader_context_menu(
         "Create Anki card"
     };
     let mw = (224.0_f32 * app_th.ui_scale).round();
-    let mh = (196.0_f32 * app_th.ui_scale).round();
+    let mh = ((if menu.saved_item_id.is_some() {
+        228.0_f32
+    } else {
+        196.0_f32
+    }) * app_th.ui_scale)
+        .round();
     let min_top = (50.0_f32 * app_th.ui_scale).round();
     let vp_w = f32::from(viewport.width).max(mw + 24.0);
     let vp_h = f32::from(viewport.height).max(mh + 24.0);
@@ -146,34 +151,68 @@ pub(super) fn render_reader_context_menu(
                 },
             )),
         )
-        .child(
-            row("rctx-ps", "Save passage", Icon::SavePassage).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    this.reader_context_menu = None;
-                    let (start_off, end_off) = this
-                        .store
-                        .open_book
-                        .as_ref()
-                        .and_then(|b| b.chapters.get(ch_idx))
-                        .map(|ch| {
-                            let para = ch.paragraphs.get(para_idx);
-                            let byte = para.and_then(|p| p.find(text_ps.as_str()));
-                            let start = ch.utf16_for_para_byte(para_idx, byte.unwrap_or(0));
-                            (start, start + text_ps.encode_utf16().count() as u32)
-                        })
-                        .unwrap_or((0, 0));
-                    this.bookmarks.add_passage_with_offsets(
-                        &book_id,
-                        ch_idx,
-                        start_off,
-                        end_off,
-                        ch_label.clone(),
-                        text_ps.clone(),
-                    );
-                    this.push_toast("Saved passage to Contents → Passages", cx);
-                },
-            )),
-        )
+        .when(menu.saved_item_id.is_none(), |d| {
+            d.child(
+                row("rctx-ps", "Save passage", Icon::SavePassage).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.reader_context_menu = None;
+                        let (start_off, end_off) = this
+                            .store
+                            .open_book
+                            .as_ref()
+                            .and_then(|b| b.chapters.get(ch_idx))
+                            .map(|ch| {
+                                let para = ch.paragraphs.get(para_idx);
+                                let byte = para.and_then(|p| p.find(text_ps.as_str()));
+                                let start = ch.utf16_for_para_byte(para_idx, byte.unwrap_or(0));
+                                (start, start + text_ps.encode_utf16().count() as u32)
+                            })
+                            .unwrap_or((0, 0));
+                        this.bookmarks.add_passage_with_offsets(
+                            &book_id,
+                            ch_idx,
+                            start_off,
+                            end_off,
+                            ch_label.clone(),
+                            text_ps.clone(),
+                        );
+                        this.push_toast("Saved passage to Contents → Passages", cx);
+                    },
+                )),
+            )
+        })
+        .when_some(menu.saved_item_id.clone(), |d, saved_id| {
+            let edit_book = open.id.clone();
+            let edit_id = saved_id.clone();
+            let del_book = open.id.clone();
+            let del_id = saved_id;
+            d.child(
+                row("rctx-edit-note", "Edit note", Icon::Notes).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.reader_context_menu = None;
+                        this.open_saved_item_note_editor(
+                            edit_book.clone(),
+                            edit_id.clone(),
+                            false,
+                            cx,
+                        );
+                    },
+                )),
+            )
+            .child(
+                row("rctx-del-ps", "Remove saved passage", Icon::Delete).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.reader_context_menu = None;
+                        this.request_delete_saved_item(
+                            del_book.clone(),
+                            del_id.clone(),
+                            false,
+                            cx,
+                        );
+                    },
+                )),
+            )
+        })
         .child(
             row("rctx-anki", make_card, Icon::AddCard).on_click(cx.listener(
                 move |this, _, _, cx| {
@@ -294,40 +333,72 @@ pub(super) fn render_note_editor_modal(
                         .child(ed.excerpt.clone()),
                 )
                 .child(input_el)
-                .child(
+                .child({
+                    let del_book = ed.book_id.clone();
+                    let del_item = ed.item_id.clone();
+                    let del_is_bm = ed.is_bookmark;
                     div()
                         .flex()
                         .items_center()
-                        .justify_end()
+                        .justify_between()
                         .gap(px(8.0))
                         .child(
                             button(
-                                "note-ed-cancel",
-                                "Cancel",
-                                None,
-                                ButtonVariant::Ghost,
+                                "note-ed-delete",
+                                if del_is_bm {
+                                    "Delete bookmark"
+                                } else {
+                                    "Delete passage"
+                                },
+                                Some(Icon::Delete),
+                                ButtonVariant::Danger,
                                 false,
                                 app_th,
                             )
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, _, cx| {
                                 this.reader_note_editor = None;
-                                cx.notify();
+                                this.request_delete_saved_item(
+                                    del_book.clone(),
+                                    del_item.clone(),
+                                    del_is_bm,
+                                    cx,
+                                );
                             })),
                         )
                         .child(
-                            button(
-                                "note-ed-save",
-                                "Save note",
-                                None,
-                                ButtonVariant::Primary,
-                                false,
-                                app_th,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.save_saved_item_note(cx);
-                            })),
-                        ),
-                ),
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    button(
+                                        "note-ed-cancel",
+                                        "Cancel",
+                                        None,
+                                        ButtonVariant::Ghost,
+                                        false,
+                                        app_th,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.reader_note_editor = None;
+                                        cx.notify();
+                                    })),
+                                )
+                                .child(
+                                    button(
+                                        "note-ed-save",
+                                        "Save note",
+                                        None,
+                                        ButtonVariant::Primary,
+                                        false,
+                                        app_th,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.save_saved_item_note(cx);
+                                    })),
+                                ),
+                        )
+                }),
         )
 }
 
@@ -337,6 +408,23 @@ pub(super) fn render_delete_confirm_modal(
     app_th: &YeduTheme,
     cx: &mut Context<YeduApp>,
 ) -> impl IntoElement {
+    let has_note = !del.note.trim().is_empty();
+    let title = match (del.is_bookmark, has_note) {
+        (true, true) => "Delete bookmark with note?",
+        (true, false) => "Delete bookmark?",
+        (false, true) => "Delete saved passage with note?",
+        (false, false) => "Delete saved passage?",
+    };
+    let subtitle = match (del.is_bookmark, has_note) {
+        (true, true) => {
+            "This bookmark has a private note attached. You can clear only the note, or remove the bookmark and its note:"
+        }
+        (true, false) => "Remove this bookmark from the book?",
+        (false, true) => {
+            "This item has a private note attached. Removing it will also delete the note:"
+        }
+        (false, false) => "Remove this saved passage from the book?",
+    };
     div()
         .id("reader-del-confirm-backdrop")
         .occlude()
@@ -349,7 +437,7 @@ pub(super) fn render_delete_confirm_modal(
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(
             div()
-                .w(px(400.0))
+                .w(px(420.0))
                 .p(px(18.0))
                 .rounded(px(12.0))
                 .bg(rth.bar())
@@ -364,19 +452,15 @@ pub(super) fn render_delete_confirm_modal(
                         .text_size(gpui::rems(14.0 / 16.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rth.text())
-                        .child(if del.is_bookmark {
-                            "Delete bookmark with note?"
-                        } else {
-                            "Delete saved passage with note?"
-                        }),
+                        .child(title),
                 )
                 .child(
                     div()
                         .text_size(gpui::rems(12.0 / 16.0))
                         .text_color(rth.subtle())
-                        .child("This item has a private note attached. Removing it will also delete the note:"),
+                        .child(subtitle),
                 )
-                .when(!del.excerpt.is_empty(), |d| {
+                .when(!del.excerpt.trim().is_empty(), |d| {
                     d.child(
                         div()
                             .p(px(8.0))
@@ -384,22 +468,25 @@ pub(super) fn render_delete_confirm_modal(
                             .bg(with_alpha(rth.page(), 0.55))
                             .text_size(gpui::rems(11.5 / 16.0))
                             .text_color(rth.subtle())
-                            .truncate()
+                            .line_clamp(3)
                             .child(del.excerpt.clone()),
+                    )
+                })
+                .when(has_note, |d| {
+                    d.child(
+                        div()
+                            .p(px(9.0))
+                            .rounded(px(7.0))
+                            .bg(with_alpha(rth.accent(), 0.10))
+                            .text_size(gpui::rems(12.0 / 16.0))
+                            .text_color(rth.text())
+                            .child(del.note.clone()),
                     )
                 })
                 .child(
                     div()
-                        .p(px(9.0))
-                        .rounded(px(7.0))
-                        .bg(with_alpha(rth.accent(), 0.10))
-                        .text_size(gpui::rems(12.0 / 16.0))
-                        .text_color(rth.text())
-                        .child(del.note.clone()),
-                )
-                .child(
-                    div()
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .justify_end()
                         .gap(px(8.0))
@@ -417,10 +504,29 @@ pub(super) fn render_delete_confirm_modal(
                                 cx.notify();
                             })),
                         )
+                        .when(del.is_bookmark && has_note, |row| {
+                            row.child(
+                                button(
+                                    "del-conf-clear-note",
+                                    "Clear note only",
+                                    None,
+                                    ButtonVariant::Secondary,
+                                    false,
+                                    app_th,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.clear_note_from_delete_confirm(cx);
+                                })),
+                            )
+                        })
                         .child(
                             button(
                                 "del-conf-ok",
-                                "Delete",
+                                if del.is_bookmark {
+                                    "Delete bookmark"
+                                } else {
+                                    "Delete"
+                                },
                                 Some(Icon::Delete),
                                 ButtonVariant::Danger,
                                 false,

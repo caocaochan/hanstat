@@ -1134,12 +1134,19 @@ impl Element for ReaderParagraph {
                 }
                 let (clicked_sentence, sent_ctx) =
                     sentence_and_context_at(&text_for_click, byte_idx);
+                let hit_saved_id = byte_idx.and_then(|b| {
+                    saved_for_click
+                        .iter()
+                        .find(|(_, r)| b >= r.start && b < r.end)
+                        .map(|(id, _)| id.clone())
+                });
                 let pos = ev.position;
                 entity_click.update(cx, |app, cx| {
                     let has_sel = app
                         .reader_selection
                         .as_ref()
                         .is_some_and(|s| !s.text.trim().is_empty());
+                    let saved_item_id = if has_sel { None } else { hit_saved_id.clone() };
                     let chosen = if has_sel {
                         app.reader_selection
                             .as_ref()
@@ -1184,6 +1191,7 @@ impl Element for ReaderParagraph {
                         para_idx,
                         text: chosen,
                         context,
+                        saved_item_id,
                     });
                     cx.notify();
                 });
