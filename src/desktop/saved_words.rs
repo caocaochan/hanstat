@@ -788,6 +788,7 @@ mod tests {
             lines_loaded: false,
             lines: Vec::new(),
             kanji: false,
+            sheet_store: None,
         };
         let group = PopupGroup {
             written: "书".into(),

@@ -918,10 +918,10 @@ private fun Gloss(h: Hand, b: CardBlock.Gloss, key: String) {
         if (b.title.isNotEmpty()) Text(b.title, color = h.p.muted, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
         for (c in chunks) when (c) {
             is GlossChunk.PillRow -> GlossPillRow(c.place, c.line, c.topSpace)
-            is GlossChunk.Batch -> GlossBatchBlock(c.place, c.kind, c.lines, baseFontSizeSp = baseSp, fontFamily = dp.family, fontWeight = dp.weight)
+            is GlossChunk.Batch -> GlossBatchBlock(c.place, c.kind, c.lines, onExternalLink = h.act.link, baseFontSizeSp = baseSp, fontFamily = dp.family, fontWeight = dp.weight)
             is GlossChunk.Summary -> {
                 val open = folds["$key/${c.line.summary}"] ?: c.line.open
-                GlossLineRow(c.place, c.line, open, baseFontSizeSp = baseSp, fontFamily = dp.family, fontWeight = dp.weight) { folds["$key/${c.line.summary}"] = !open }
+                GlossLineRow(c.place, c.line, open, onExternalLink = h.act.link, baseFontSizeSp = baseSp, fontFamily = dp.family, fontWeight = dp.weight) { folds["$key/${c.line.summary}"] = !open }
             }
         }
     }

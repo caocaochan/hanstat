@@ -263,6 +263,31 @@ impl Sheet {
         Self { rules, by_attr }
     }
 
+    /// Whether this stylesheet sets `display: none` on an element with `tag`
+    /// and `data-sc-*` attributes.
+    pub fn is_hidden(&self, tag: &str, attrs: &[(Cow<'_, str>, &str)]) -> bool {
+        let mut display = None;
+        self.for_each_matching(tag, attrs, Pseudo::None, |d| {
+            display = d.display.or(display);
+        });
+        display == Some(Display::None)
+    }
+
+    /// Like [`Self::is_hidden`], for card generation: never hides
+    /// `reading-tag="zhuyin"` when `reading-tag="pinyin"` is retained.
+    pub fn is_hidden_for_card(&self, tag: &str, attrs: &[(Cow<'_, str>, &str)]) -> bool {
+        if !self.is_hidden(tag, attrs) {
+            return false;
+        }
+        let is_zhuyin = attrs
+            .iter()
+            .any(|(k, v)| k.as_ref() == "reading-tag" && *v == "zhuyin");
+        if is_zhuyin && !self.is_hidden(tag, &[(Cow::Borrowed("reading-tag"), "pinyin")]) {
+            return false;
+        }
+        true
+    }
+
     fn for_each_matching<'a>(
         &'a self,
         tag: &str,
@@ -800,6 +825,8 @@ struct Walker<'s> {
     in_forms: bool,
     in_antonym: bool,
     in_tags: bool,
+    /// Card generation mode: keep `reading-tag="zhuyin"` whenever `pinyin` is retained.
+    keep_zhuyin_with_pinyin: bool,
     text_len: usize,
     current_link: Option<String>,
 }
@@ -968,7 +995,7 @@ impl Walker<'_> {
         if tag == "a"
             && o.get("href")
                 .and_then(Value::as_str)
-                .and_then(parse_yomitan_query_href)
+                .and_then(parse_yomitan_href)
                 .is_some()
         {
             look.tone = GlossTone::Link;
@@ -1159,11 +1186,22 @@ impl Walker<'_> {
             })
             .unwrap_or_default();
         let st = self.style(o, tag, &attrs, look);
-        if st.display == Some(Display::None) {
+        let retain_zhuyin = self.keep_zhuyin_with_pinyin
+            && st.display == Some(Display::None)
+            && has_attr(&attrs, "reading-tag", "zhuyin")
+            && !self
+                .sheet
+                .is_some_and(|s| s.is_hidden(tag, &[(Cow::Borrowed("reading-tag"), "pinyin")]));
+        if st.display == Some(Display::None) && !retain_zhuyin {
             return;
         }
         let look = st.look;
-        let block = match st.display {
+        let effective_display = if retain_zhuyin {
+            Some(Display::Inline)
+        } else {
+            st.display
+        };
+        let block = match effective_display {
             Some(d) => d == Display::Block,
             None => matches!(
                 tag,
@@ -1187,8 +1225,8 @@ impl Walker<'_> {
         let saved_link = if tag == "a" {
             o.get("href")
                 .and_then(Value::as_str)
-                .and_then(parse_yomitan_query_href)
-                .map(|query| self.current_link.replace(query))
+                .and_then(parse_yomitan_href)
+                .map(|target| self.current_link.replace(target))
         } else {
             None
         };
@@ -1688,21 +1726,36 @@ fn same_look(a: &GlossSpan, b: &GlossSpan) -> bool {
         && a.link == b.link
 }
 
-/// Extract the percent-decoded `query` term from a Yomitan internal link such as
-/// `?query=%E8%AF%B4&wildcards=off`. External URLs return `None`.
-fn parse_yomitan_query_href(href: &str) -> Option<String> {
-    let qs = href.trim().strip_prefix('?')?;
-    for pair in qs.split('&') {
-        let Some((k, v)) = pair.split_once('=') else {
-            continue;
-        };
-        if k == "query" {
-            let decoded = percent_decode_query(v);
-            let trimmed = decoded.trim();
-            if !trimmed.is_empty() && trimmed.chars().count() <= 64 {
-                return Some(trimmed.to_string());
+/// Extract a clickable link target from a Yomitan `<a>` `href`:
+/// - Internal cross-reference (`?query=%E8%AF%B4&wildcards=off`) -> decoded query term
+/// - External `http://` / `https://` URL -> URL (with literal spaces percent-encoded)
+/// Unsafe schemes (`javascript:`, `file:`, etc.) return `None`.
+fn parse_yomitan_href(href: &str) -> Option<String> {
+    let trimmed = href.trim();
+    if let Some(qs) = trimmed.strip_prefix('?') {
+        for pair in qs.split('&') {
+            let Some((k, v)) = pair.split_once('=') else {
+                continue;
+            };
+            if k == "query" {
+                let decoded = percent_decode_query(v);
+                let q = decoded.trim();
+                if !q.is_empty() && q.chars().count() <= 64 {
+                    return Some(q.to_string());
+                }
             }
         }
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if (lower.starts_with("https://") || lower.starts_with("http://"))
+        && !trimmed.chars().any(char::is_control)
+    {
+        return Some(if trimmed.contains(' ') {
+            trimmed.replace(' ', "%20")
+        } else {
+            trimmed.to_string()
+        });
     }
     None
 }
@@ -1909,19 +1962,47 @@ pub fn gloss_lines_with_plain(
         return (Vec::new(), Vec::new());
     };
     let lines = gloss_lines_from_value(&v, sheet);
-    // As the desktop has it: whole lines, with what is folded away left out.
+    let mut plain = plain_lines_from_gloss(&lines);
+    if plain.is_empty() {
+        plain = plain_from_value(&v);
+    }
+    (lines, plain)
+}
+
+/// Extract plain-text definition lines from already-parsed [`GlossLine`]s
+/// (skipping folded sections, summary headers, and attribution footers).
+pub fn plain_lines_from_gloss(lines: &[GlossLine]) -> Vec<String> {
     let mut plain: Vec<String> = Vec::new();
-    for line in lines.iter().filter(|l| is_definition_line(l)) {
+    for line in lines
+        .iter()
+        .filter(|l| is_definition_line(l) && l.kind != GlossLineKind::Footer)
+    {
         let text: String = line.spans.iter().map(|s| s.text.as_str()).collect();
         let text = text.trim();
         if !text.is_empty() && !plain.iter().any(|p| p == text) {
             plain.push(text.to_owned());
         }
     }
+    plain
+}
+
+/// Clean plain-text definition lines for Anki and 夜读 cards: strips headword
+/// echoes, CSS `display: none` nodes (e.g. hidden Zhuyin in Pinyin editions),
+/// folded sections, and attribution footers.
+pub fn card_plain_lines(raw_json: &[u8], sheet: Option<&Sheet>) -> Vec<String> {
+    let Ok(v) = serde_json::from_slice::<Value>(raw_json) else {
+        return Vec::new();
+    };
+    let Some(stripped) = crate::sc::strip_for_card(v, sheet) else {
+        return Vec::new();
+    };
+    let mut lines = gloss_lines_from_value_opts(&stripped, sheet, true);
+    take_forms(&mut lines);
+    let mut plain = plain_lines_from_gloss(&lines);
     if plain.is_empty() {
-        plain = plain_from_value(&v);
+        plain = plain_from_value(&stripped);
     }
-    (lines, plain)
+    plain
 }
 
 /// Whether a line is part of the definition as plain text: not folded away,
@@ -2320,6 +2401,14 @@ pub fn ending_gloss_summary(raw_glosses: &[&str], headword: &str) -> String {
 }
 
 fn gloss_lines_from_value(v: &Value, sheet: Option<&Sheet>) -> Vec<GlossLine> {
+    gloss_lines_from_value_opts(v, sheet, false)
+}
+
+fn gloss_lines_from_value_opts(
+    v: &Value,
+    sheet: Option<&Sheet>,
+    keep_zhuyin_with_pinyin: bool,
+) -> Vec<GlossLine> {
     let items: Vec<&Value> = match v {
         // Deinflection entries (arrays) are not shown.
         Value::Array(a) => a.iter().filter(|x| !x.is_array()).collect(),
@@ -2327,6 +2416,7 @@ fn gloss_lines_from_value(v: &Value, sheet: Option<&Sheet>) -> Vec<GlossLine> {
     };
     let mut w = Walker {
         sheet,
+        keep_zhuyin_with_pinyin,
         ..Walker::default()
     };
     if items.len() > 1 && items.iter().all(|v| short(v)) {
@@ -2619,21 +2709,26 @@ mod tests {
     }
 
     #[test]
-    fn glossary_cross_reference_links_extract_query_only() {
+    fn glossary_links_extract_query_and_external_urls() {
         let j = r#"[{"type":"structured-content","content":["see ",
             {"tag":"a","href":"?query=%E8%AF%B4&wildcards=off","content":"说"},
             " or ",
-            {"tag":"a","href":"https://example.org","content":"site"}]}]"#;
+            {"tag":"a","href":"https://example.org/a b","content":"site"},
+            " or ",
+            {"tag":"a","href":"javascript:alert(1)","content":"bad"}]}]"#;
         let lines = gloss_lines(j.as_bytes(), None);
         assert_eq!(lines.len(), 1);
         let spans = &lines[0].spans;
-        assert_eq!(spans.len(), 3);
         assert_eq!(spans[0].link, None);
         assert_eq!(spans[1].text, "说");
         assert_eq!(spans[1].tone, GlossTone::Link);
         assert_eq!(spans[1].link.as_deref(), Some("说"));
-        assert_eq!(spans[2].link, None);
-        assert_eq!(spans[2].tone, GlossTone::Plain);
+        assert_eq!(spans[3].text, "site");
+        assert_eq!(spans[3].tone, GlossTone::Link);
+        assert_eq!(spans[3].link.as_deref(), Some("https://example.org/a%20b"));
+        let bad = spans.iter().find(|s| s.text.contains("bad")).unwrap();
+        assert_eq!(bad.link, None);
+        assert_eq!(bad.tone, GlossTone::Plain);
     }
 
     #[test]

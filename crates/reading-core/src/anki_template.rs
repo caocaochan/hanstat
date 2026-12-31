@@ -639,12 +639,14 @@ pub fn typed_anki_html(s: &str) -> String {
         .replace('\n', "<br>")
 }
 
-/// Strip interactive `<a href="...">` links (turning them into `<span>`) and
+/// Strip internal `<a href="?...">` links (turning them into `<span>`) and
 /// embedded `<img ...>` tags from Yomitan structured-content HTML before placing
-/// it on an Anki card.
+/// it on an Anki card, while keeping external `http://` and `https://` links
+/// clickable.
 pub fn strip_anki_glossary_html(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
     let mut rest = html;
+    let mut kept_links: Vec<bool> = Vec::new();
     while !rest.is_empty() {
         let next_a = rest.find("<a href=\"");
         let next_img = rest.find("<img ");
@@ -665,10 +667,20 @@ pub fn strip_anki_glossary_html(html: &str) -> String {
         let tail = &rest[idx..];
         match kind {
             0 => {
-                // `<a href="..."` -> `<span`
                 let after_prefix = &tail["<a href=\"".len()..];
                 if let Some(q) = after_prefix.find('"') {
-                    out.push_str("<span");
+                    let href = &after_prefix[..q];
+                    let lower = href.trim().to_ascii_lowercase();
+                    if lower.starts_with("https://") || lower.starts_with("http://") {
+                        out.push_str("<a href=\"");
+                        out.push_str(href);
+                        out.push('"');
+                        kept_links.push(true);
+                    } else {
+                        // Internal `<a href="?...">` -> `<span`
+                        out.push_str("<span");
+                        kept_links.push(false);
+                    }
                     rest = &after_prefix[q + 1..];
                 } else {
                     out.push_str("<a href=\"");
@@ -685,12 +697,33 @@ pub fn strip_anki_glossary_html(html: &str) -> String {
                 }
             }
             _ => {
-                out.push_str("</span>");
+                if kept_links.pop() == Some(true) {
+                    out.push_str("</a>");
+                } else {
+                    out.push_str("</span>");
+                }
                 rest = &tail["</a>".len()..];
             }
         }
     }
     out
+}
+
+fn is_visible_anki_tag(tag: &str) -> bool {
+    !tag.is_empty() && !tag.eq_ignore_ascii_case("non-lemma")
+}
+
+fn anki_tag_prefix(extra_tags: &str, title: &str, include_title: bool) -> String {
+    let tags: Vec<&str> = extra_tags
+        .split_whitespace()
+        .filter(|t| is_visible_anki_tag(t))
+        .chain(std::iter::once(title).filter(|t| include_title && !t.is_empty()))
+        .collect();
+    if tags.is_empty() {
+        String::new()
+    } else {
+        format!("<i>({})</i> ", escape_anki_html(&tags.join(", ")))
+    }
 }
 
 pub fn format_anki_glossary(data: &AnkiCardData, first_only: bool) -> String {
@@ -702,6 +735,7 @@ pub fn format_anki_glossary(data: &AnkiCardData, first_only: bool) -> String {
     } else {
         &data.glossaries[..]
     };
+    let include_title = !first_only;
     let mut items: Vec<(&str, String)> = Vec::new();
     for entry in slice {
         let title = entry.dict_title.as_str();
@@ -710,15 +744,7 @@ pub fn format_anki_glossary(data: &AnkiCardData, first_only: bool) -> String {
                 continue;
             }
             let extra_tags = entry.gloss_tags.get(idx).map(String::as_str).unwrap_or("");
-            let tags: Vec<&str> = extra_tags
-                .split_whitespace()
-                .chain(std::iter::once(title).filter(|t| !t.is_empty()))
-                .collect();
-            let prefix = if tags.is_empty() {
-                String::new()
-            } else {
-                format!("<i>({})</i> ", escape_anki_html(&tags.join(", ")))
-            };
+            let prefix = anki_tag_prefix(extra_tags, title, include_title);
             items.push((
                 title,
                 format!("{prefix}<span>{}</span>", strip_anki_glossary_html(html)),
@@ -746,15 +772,7 @@ pub fn format_anki_glossary(data: &AnkiCardData, first_only: bool) -> String {
             };
             if !body.is_empty() {
                 let extra_tags = entry.gloss_tags.first().map(String::as_str).unwrap_or("");
-                let tags: Vec<&str> = extra_tags
-                    .split_whitespace()
-                    .chain(std::iter::once(title).filter(|t| !t.is_empty()))
-                    .collect();
-                let prefix = if tags.is_empty() {
-                    String::new()
-                } else {
-                    format!("<i>({})</i> ", escape_anki_html(&tags.join(", ")))
-                };
+                let prefix = anki_tag_prefix(extra_tags, title, include_title);
                 items.push((title, format!("{prefix}<span>{body}</span>")));
             }
         }
@@ -1080,11 +1098,64 @@ mod tests {
     }
 
     #[test]
-    fn strip_anki_glossary_html_removes_links_and_images() {
+    fn strip_anki_glossary_html_removes_internal_links_and_images_but_keeps_external_links() {
         assert_eq!(
-            strip_anki_glossary_html(r#"<a href="?query=foo">bar</a><img src="x.png">!"#),
-            "<span>bar</span>!"
+            strip_anki_glossary_html(
+                r#"<a href="?query=foo">bar</a> <a href="https://example.org">site</a><img src="x.png">!"#
+            ),
+            r#"<span>bar</span> <a href="https://example.org">site</a>!"#
         );
+    }
+
+    #[test]
+    fn format_anki_glossary_strips_dict_title_on_main_definition_but_keeps_on_glossary() {
+        let data = AnkiCardData {
+            headword: "尖".into(),
+            glossaries: vec![
+                AnkiGlossEntry {
+                    dict_title: "CC-CEDICT [2026-12-30]".into(),
+                    html_glossaries: vec!["<div class=\"glossary\">pointed; sharp</div>".into()],
+                    gloss_tags: vec![String::new()],
+                    plain_lines: vec!["pointed; sharp".into()],
+                    plain_brief: "pointed".into(),
+                },
+                AnkiGlossEntry {
+                    dict_title: "KRDICT EN".into(),
+                    html_glossaries: vec!["<div class=\"glossary\">sharp</div>".into()],
+                    gloss_tags: vec!["Noun non-lemma ★".into()],
+                    plain_lines: vec!["sharp".into()],
+                    plain_brief: "sharp".into(),
+                },
+            ],
+            ..Default::default()
+        };
+        let main_def = format_anki_glossary(&data, true);
+        assert!(
+            !main_def.contains("<i>("),
+            "single-dict main-definition drops dictionary title: {main_def}"
+        );
+        assert!(main_def.contains(r#"data-dictionary="CC-CEDICT [2026-12-30]""#));
+
+        let full = format_anki_glossary(&data, false);
+        assert!(
+            full.contains("<i>(CC-CEDICT [2026-12-30])</i> "),
+            "multi-dict glossary keeps dictionary title: {full}"
+        );
+        assert!(
+            full.contains("<i>(Noun, ★, KRDICT EN)</i> "),
+            "keeps real tags, drops non-lemma, keeps title on glossary: {full}"
+        );
+
+        let tagged_single = AnkiCardData {
+            glossaries: vec![data.glossaries[1].clone()],
+            ..data
+        };
+        let tagged_main = format_anki_glossary(&tagged_single, true);
+        assert!(
+            tagged_main.contains("<i>(Noun, ★)</i> "),
+            "main-definition keeps real tags without dictionary title: {tagged_main}"
+        );
+        assert!(!tagged_main.contains("<i>(Noun, ★, KRDICT EN)</i>"));
     }
 
     #[test]

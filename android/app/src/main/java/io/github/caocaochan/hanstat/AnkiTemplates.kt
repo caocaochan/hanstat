@@ -6,6 +6,7 @@ import io.github.caocaochan.hanstat.readerbridge.AnkiFreqValueInput
 import io.github.caocaochan.hanstat.readerbridge.AnkiGlossInput
 import io.github.caocaochan.hanstat.readerbridge.AnkiTemplateInput
 import io.github.caocaochan.hanstat.readerbridge.AnkiUtf16Range
+import io.github.caocaochan.hanstat.readerbridge.GlossLineKind
 import io.github.caocaochan.hanstat.readerbridge.ankiDefaultFieldTemplate
 import io.github.caocaochan.hanstat.readerbridge.ankiExpandTemplate
 import io.github.caocaochan.hanstat.readerbridge.ankiExtractMultiSpanClozeUtf16
@@ -117,12 +118,20 @@ internal fun ankiInput(ctx: AnkiCardContext): AnkiTemplateInput {
             val glossTags = mutableListOf<String>()
             val plainLines = mutableListOf<String>()
             for (sense in senses) {
-                val lines = sense.glosses.filter { it.isNotBlank() }.ifEmpty {
-                    val styled = sense.lines.ifEmpty { sense.loadLines?.invoke().orEmpty() }
-                    styled.map { line -> line.spans.joinToString("") { it.text }.trim() }.filter { it.isNotBlank() }
+                val loadedCard = sense.loadCardGloss?.invoke()
+                val lines = loadedCard?.second?.filter { it.isNotBlank() }.orEmpty().ifEmpty {
+                    sense.glosses.filter { it.isNotBlank() }.ifEmpty {
+                        val styled = sense.lines.ifEmpty { sense.loadLines?.invoke().orEmpty() }
+                        styled
+                            .filter { it.folds.isEmpty() && it.summary == 0u && it.kind != GlossLineKind.FOOTER }
+                            .map { line -> line.spans.joinToString("") { it.text }.trim() }
+                            .filter { it.isNotBlank() }
+                    }
                 }
                 plainLines.addAll(lines)
-                val html = sense.ankiHtml.ifBlank { sense.loadAnkiHtml?.invoke().orEmpty() }
+                val html = sense.ankiHtml.ifBlank {
+                    loadedCard?.first?.ifBlank { null } ?: sense.loadAnkiHtml?.invoke().orEmpty()
+                }
                 if (html.isNotBlank()) {
                     htmlGlossaries.add(html)
                     glossTags.add(sense.tags)

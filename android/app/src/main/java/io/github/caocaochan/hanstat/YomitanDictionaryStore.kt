@@ -170,6 +170,8 @@ internal data class DictionarySense(
     val ankiHtml: String = "",
     /** On-demand Anki-safe structured-content HTML loader (invoked only when creating an Anki card). */
     val loadAnkiHtml: (() -> String)? = null,
+    /** On-demand card-ready `(html, plainLines)` loader (invoked only when creating a card). */
+    val loadCardGloss: (() -> Pair<String, List<String>>)? = null,
 )
 
 internal data class DictionaryFreqBadge(
@@ -485,6 +487,11 @@ internal class YomitanDictionaryStore(
     fun ankiHtml(ref: GlossRef): String =
         runCatching { openEngine().ankiHtml(ref) }.getOrDefault("")
 
+    /** On-demand card-ready `(html, plainLines)` for a sense (invoked only when creating a card). */
+    fun ankiCardGloss(ref: GlossRef): Pair<String, List<String>> =
+        runCatching { openEngine().ankiCardGloss(ref).let { it.html to it.plainLines } }
+            .getOrDefault("" to emptyList())
+
     fun reload() {
         close()
     }
@@ -532,6 +539,7 @@ internal class YomitanDictionaryStore(
                 it.deferred?.let { ref -> { glossLines(ref) } },
                 ankiHtml = it.ankiHtml,
                 loadAnkiHtml = it.glossRef?.let { ref -> { ankiHtml(ref) } },
+                loadCardGloss = it.glossRef?.let { ref -> { ankiCardGloss(ref) } },
             )
         },
         forms = forms,

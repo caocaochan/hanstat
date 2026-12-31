@@ -136,6 +136,13 @@ pub struct DictSense {
     pub gloss_ref: Option<GlossRef>,
 }
 
+/// On-demand card-ready glossary HTML and clean plain lines for one sense.
+#[derive(Clone, Debug, Default, uniffi::Record)]
+pub struct AnkiSenseGloss {
+    pub html: String,
+    pub plain_lines: Vec<String>,
+}
+
 /// A sense's glossary in its dictionary's store: `block` is its slot there
 /// (`offset` and `len` are unused, kept for the Kotlin side's cache key).
 #[derive(Clone, Debug, PartialEq, Eq, Hash, uniffi::Record)]
@@ -824,7 +831,25 @@ impl DictionaryEngine {
         let Some(json) = gloss.json(&mut l.engine, pos) else {
             return String::new();
         };
-        hanstat_dict::sc::glossary_for_anki(&json).unwrap_or_default()
+        let sheet = l.sheets.get(pos).map(|s| s.as_ref());
+        hanstat_dict::sc::glossary_for_anki_with_sheet(&json, sheet).unwrap_or_default()
+    }
+
+    /// On-demand card-ready HTML and clean plain-text definition lines for one
+    /// sense (strips headword echoes, CSS `display: none` nodes, folds, and
+    /// footers, while keeping external `http(s)://` links clickable in HTML).
+    pub fn anki_card_gloss(&self, gloss: GlossRef) -> AnkiSenseGloss {
+        let mut l = self.loaded.lock().unwrap();
+        let Some(pos) = l.position(&gloss.dictionary_id) else {
+            return AnkiSenseGloss::default();
+        };
+        let Some(json) = gloss.json(&mut l.engine, pos) else {
+            return AnkiSenseGloss::default();
+        };
+        let sheet = l.sheets.get(pos).map(|s| s.as_ref());
+        let html = hanstat_dict::sc::glossary_for_anki_with_sheet(&json, sheet).unwrap_or_default();
+        let plain_lines = hanstat_dict::gloss::card_plain_lines(json.as_bytes(), sheet);
+        AnkiSenseGloss { html, plain_lines }
     }
 
     /// On-demand Korean conjugation & grammar breakdown combining curated
@@ -908,8 +933,13 @@ impl DictionaryEngine {
         f(&self.loaded.lock().unwrap().engine)
     }
 
-    pub(crate) fn with_engine_mut<T>(&self, f: impl FnOnce(&mut Engine) -> T) -> T {
-        f(&mut self.loaded.lock().unwrap().engine)
+    pub(crate) fn with_engine_and_sheets_mut<T>(
+        &self,
+        f: impl FnOnce(&mut Engine, &[std::sync::Arc<hanstat_dict::gloss::Sheet>]) -> T,
+    ) -> T {
+        let mut guard = self.loaded.lock().unwrap();
+        let Loaded { engine, sheets, .. } = &mut *guard;
+        f(engine, sheets)
     }
 
     pub(crate) fn reload(&self) {
@@ -1112,15 +1142,20 @@ fn convert_with_paragraph(
                     });
                     continue;
                 }
-                let (mut all, mut glosses) =
+                let (mut all, fallback_plain) =
                     crate::gloss::gloss_lines_with_plain(json.as_bytes(), Some(sheet));
                 forms.extend(crate::gloss::take_forms(&mut all));
-                let (mut lines, whole) = crate::gloss::shown_lines(all);
-                // CC-CEDICT's 【繁・简】 line.
-                if let Some(found) = glosses.first().and_then(|t| crate::gloss::bracket_forms(t)) {
-                    glosses.remove(0);
-                    forms.extend(found);
+                let mut glosses = hanstat_dict::gloss::plain_lines_from_gloss(&all);
+                if glosses.is_empty() {
+                    glosses = fallback_plain;
+                    if let Some(found) =
+                        glosses.first().and_then(|t| crate::gloss::bracket_forms(t))
+                    {
+                        glosses.remove(0);
+                        forms.extend(found);
+                    }
                 }
+                let (mut lines, whole) = crate::gloss::shown_lines(all);
                 if glosses.is_empty() && lines.is_empty() {
                     continue;
                 }

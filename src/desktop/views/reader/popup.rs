@@ -320,7 +320,20 @@ impl Element for GlossTextElement {
                     if pressed.as_ref() != Some(&query) || app.popup_has_selection() {
                         return;
                     }
-                    app.open_child_popup(level, &query, 0, dict_idx, true, false, ev.position, cx);
+                    if query.starts_with("https://") || query.starts_with("http://") {
+                        cx.open_url(&query);
+                    } else {
+                        app.open_child_popup(
+                            level,
+                            &query,
+                            0,
+                            dict_idx,
+                            true,
+                            false,
+                            ev.position,
+                            cx,
+                        );
+                    }
                 });
             }
         });

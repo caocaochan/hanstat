@@ -417,7 +417,7 @@ impl ReviewDesk {
         let target_u16s: Vec<u32> = list.iter().map(|a| a.first_u16).collect();
         let byte_by_u16 = resolve_utf16_bytes(&chapter_text, &target_u16s);
         let brief_glosses: Vec<(String, String)> = if let Some(d) = &dict {
-            d.with_engine_mut(|engine| {
+            d.with_engine_and_sheets_mut(|engine, sheets| {
                 list.iter()
                     .map(|acc| {
                         let found = engine.lookup_limit(&acc.word, 1, false);
@@ -426,22 +426,21 @@ impl ReviewDesk {
                             let meaning = g
                                 .parts
                                 .first()
-                                .and_then(|p| p.glossaries.first())
-                                .and_then(|gl| gl.json.as_deref().ok())
-                                .map(|json| {
-                                    let mut plain = hanstat_dict::gloss::gloss_lines_with_plain(
-                                        json.as_bytes(),
-                                        None,
-                                    )
-                                    .1;
-                                    if plain
+                                .and_then(|p| {
+                                    let sheet = sheets.get(p.dict).map(|s| s.as_ref());
+                                    p.glossaries
                                         .first()
-                                        .and_then(|t| hanstat_dict::gloss::bracket_forms(t))
-                                        .is_some()
-                                    {
-                                        plain.remove(0);
-                                    }
-                                    plain.into_iter().take(2).collect::<Vec<_>>().join("; ")
+                                        .and_then(|gl| gl.json.as_deref().ok())
+                                        .map(|json| {
+                                            hanstat_dict::gloss::card_plain_lines(
+                                                json.as_bytes(),
+                                                sheet,
+                                            )
+                                            .into_iter()
+                                            .take(2)
+                                            .collect::<Vec<_>>()
+                                            .join("; ")
+                                        })
                                 })
                                 .unwrap_or_default();
                             (reading, meaning)

@@ -1556,11 +1556,12 @@ impl CardView {
             let words = SharedString::from(of.text);
             let text = StyledText::new(words.clone()).with_highlights(of.highlights);
             let layout = text.layout().clone();
+            let over_layout = layout.clone();
             let over = cx.listener(move |_, e: &gpui::MouseMoveEvent, _, cx| {
-                let Ok(byte) = layout.index_for_position(e.position) else {
+                let Ok(byte) = over_layout.index_for_position(e.position) else {
                     return;
                 };
-                let Some(at) = layout.position_for_index(byte) else {
+                let Some(at) = over_layout.position_for_index(byte) else {
                     return;
                 };
                 cx.emit(CardEvent::Over(Box::new(Over {
@@ -1578,6 +1579,27 @@ impl CardView {
                 _ => None,
             };
             let mut body = div().flex_1().min_w_0().child(text).on_mouse_move(over);
+            if !of.links.is_empty() {
+                let links = of.links;
+                let has_external = links
+                    .iter()
+                    .any(|(_, u)| u.starts_with("https://") || u.starts_with("http://"));
+                if has_external {
+                    let click_layout = layout.clone();
+                    body = body.cursor(CursorStyle::PointingHand).on_mouse_up(
+                        gpui::MouseButton::Left,
+                        cx.listener(move |_, e: &gpui::MouseUpEvent, _, cx| {
+                            if let Ok(byte) = click_layout.index_for_position(e.position)
+                                && let Some((_, url)) =
+                                    links.iter().find(|(r, _)| r.contains(&byte))
+                                && (url.starts_with("https://") || url.starts_with("http://"))
+                            {
+                                cx.emit(CardEvent::Link(url.clone()));
+                            }
+                        }),
+                    );
+                }
+            }
             if let Some(bar) = bar {
                 body = body.pl(px(7.0)).border_l_2().border_color(bar);
             }

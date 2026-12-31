@@ -1,5 +1,6 @@
 package io.github.caocaochan.hanstat
 
+import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,7 +25,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.core.net.toUri
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -324,6 +327,7 @@ internal fun GlossBatchBlock(
     sourceDictId: String? = null,
     allowLatinLookup: Boolean = true,
     onLinkTap: ((NestedLookupRequest) -> Unit)? = null,
+    onExternalLink: ((String) -> Unit)? = null,
     baseFontSizeSp: Float? = null,
     fontFamily: androidx.compose.ui.text.font.FontFamily? = null,
     fontWeight: FontWeight? = null,
@@ -395,6 +399,7 @@ internal fun GlossBatchBlock(
         pills = built.pills,
         links = built.links,
         onLinkTap = onLinkTap,
+        onExternalLink = onExternalLink,
         modifier = modifier,
         sourceDictId = sourceDictId,
         isExampleLine = kind == GlossLineKind.EXAMPLE,
@@ -452,6 +457,7 @@ internal fun GlossLineRow(
     sourceDictId: String? = null,
     allowLatinLookup: Boolean = true,
     onLinkTap: ((NestedLookupRequest) -> Unit)? = null,
+    onExternalLink: ((String) -> Unit)? = null,
     baseFontSizeSp: Float? = null,
     fontFamily: androidx.compose.ui.text.font.FontFamily? = null,
     fontWeight: FontWeight? = null,
@@ -503,6 +509,7 @@ internal fun GlossLineRow(
             pills = built.pills,
             links = built.links,
             onLinkTap = onLinkTap,
+            onExternalLink = onExternalLink,
             onToggle = onToggle,
             sourceDictId = sourceDictId,
             isExampleLine = line.kind == GlossLineKind.EXAMPLE,
@@ -824,6 +831,9 @@ private class PillBoxHolder {
     var boxes: List<PrecomputedPillBox> = emptyList()
 }
 
+private fun isExternalGlossUrl(s: String): Boolean =
+    s.startsWith("https://", ignoreCase = true) || s.startsWith("http://", ignoreCase = true)
+
 /** Styled glossary text. Explicit dictionary links take precedence over word lookup. */
 @Composable
 internal fun PillText(
@@ -832,6 +842,7 @@ internal fun PillText(
     links: List<GlossLinkRange>,
     onLinkTap: ((NestedLookupRequest) -> Unit)?,
     modifier: Modifier = Modifier,
+    onExternalLink: ((String) -> Unit)? = null,
     onToggle: (() -> Unit)? = null,
     sourceDictId: String? = null,
     isExampleLine: Boolean = false,
@@ -840,10 +851,22 @@ internal fun PillText(
     color: Color = Color.Unspecified,
     end: String = CopyLine,
 ) {
+    val context = LocalContext.current
     val borderColor = LocalYedu.current.border
     val density = androidx.compose.ui.platform.LocalDensity.current
     val layoutHolder = remember { TextLayoutHolder() }
     val pillBoxHolder = remember { PillBoxHolder() }
+    val hasExternalLink = links.any { isExternalGlossUrl(it.query) }
+    val openExternal: (String) -> Unit = { url ->
+        if (onExternalLink != null) {
+            onExternalLink(url)
+        } else {
+            try {
+                context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
+            } catch (_: Throwable) {
+            }
+        }
+    }
     val finalModifier: Modifier = if (pills.isEmpty()) modifier else modifier.drawBehind {
         val boxes = pillBoxHolder.boxes
         if (boxes.isEmpty()) return@drawBehind
@@ -892,13 +915,16 @@ internal fun PillText(
                 pillBoxHolder.boxes = boxes
             }
         },
-        onTap = if (onLinkTap == null || onToggle != null && links.isEmpty()) null else ({ pos ->
+        onTap = if ((onLinkTap == null && !hasExternalLink) || (onToggle != null && links.isEmpty())) null else ({ pos ->
             val idx = layoutHolder.result?.glyphAt(pos)?.takeIf { it < text.length }
             val link = idx?.let { i -> links.firstOrNull { i in it.start until it.end } }
-            if (onToggle != null && link == null) {
+            if (link != null && isExternalGlossUrl(link.query)) {
+                openExternal(link.query)
+                true
+            } else if (onToggle != null && link == null) {
                 onToggle()
                 true
-            } else {
+            } else if (onLinkTap != null) {
                 val request = if (idx == null) null else glossTapRequest(
                     text = text.text,
                     offset = idx,
@@ -909,6 +935,8 @@ internal fun PillText(
                 )
                 request?.let(onLinkTap)
                 request != null
+            } else {
+                false
             }
         }),
     )

@@ -4,7 +4,9 @@
 //! `styles.css` select on), `style` objects as inline CSS, `?query=` links.
 //! Written from the format's JSON schema (`dictionary-term-bank-v3-schema`).
 
+use crate::gloss::Sheet;
 use serde_json::Value;
+use std::borrow::Cow;
 use std::fmt::Write;
 
 const CONTAINER: &[&str] = &[
@@ -155,6 +157,24 @@ fn container(t: &str, o: &serde_json::Map<String, Value>, out: &mut String) {
     let _ = write!(out, "</{t}>");
 }
 
+fn safe_href(raw: &str) -> Option<Cow<'_, str>> {
+    let href = raw.trim();
+    if href.starts_with('?') {
+        return Some(Cow::Borrowed(href));
+    }
+    let lower = href.to_ascii_lowercase();
+    if (lower.starts_with("https://") || lower.starts_with("http://"))
+        && !href.chars().any(char::is_control)
+    {
+        return Some(if href.contains(' ') {
+            Cow::Owned(href.replace(' ', "%20"))
+        } else {
+            Cow::Borrowed(href)
+        });
+    }
+    None
+}
+
 /// Structured content (a string, an array, or an element object).
 fn content(v: &Value, out: &mut String) {
     match v {
@@ -169,10 +189,9 @@ fn content(v: &Value, out: &mut String) {
                 "img" => img(o, out),
                 "a" => {
                     let href = o.get("href").and_then(|h| h.as_str()).unwrap_or("");
-                    // Internal links only: a lookup of another word.
-                    if href.starts_with('?') {
+                    if let Some(href) = safe_href(href) {
                         out.push_str("<a href=\"");
-                        escape(href, out);
+                        escape(&href, out);
                         out.push('"');
                         attrs(o, false, out);
                         out.push('>');
@@ -307,10 +326,18 @@ fn definition(v: &Value, out: &mut String) {
 /// A glossary's definitions as HTML: one as it is, several as a list.
 pub fn glossary(json: &str, out: &mut String) -> Result<(), String> {
     let v: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
-    let items: Vec<&Value> = match &v {
+    glossary_from_value(&v, out);
+    Ok(())
+}
+
+fn glossary_from_value(v: &Value, out: &mut String) {
+    let items: Vec<&Value> = match v {
         Value::Array(a) => a.iter().filter(|x| !x.is_array()).collect(),
         other => vec![other],
     };
+    if items.is_empty() {
+        return;
+    }
     let short = |v: &Value| match v {
         Value::String(s) => s.chars().count() <= 60,
         Value::Object(o) if o.get("type").and_then(|t| t.as_str()) == Some("text") => o
@@ -342,17 +369,169 @@ pub fn glossary(json: &str, out: &mut String) -> Result<(), String> {
         }
         out.push_str("</ul>");
     }
-    Ok(())
 }
 
-/// Render a Yomitan raw JSON glossary into Anki-safe HTML (links turned into
-/// `<span>`, embedded `<img>` removed), returning `None` if empty or unparseable.
-pub fn glossary_for_anki(raw_json: &str) -> Option<String> {
+fn is_card_stripped_data(data: &serde_json::Map<String, Value>) -> bool {
+    data.iter().any(|(k, v)| {
+        let Some(val) = v.as_str() else {
+            return false;
+        };
+        matches!(
+            (k.as_str(), val),
+            ("cccedict", "headword")
+                | (
+                    "moedict",
+                    "first-row-parent" | "terms-parent" | "traditional-term" | "simplified-term"
+                )
+                | (
+                    "content",
+                    "first-row-parent"
+                        | "terms-parent"
+                        | "traditional-term"
+                        | "simplified-term"
+                        | "variant-term"
+                        | "homograph-number"
+                        | "place-head"
+                        | "place-traditional"
+                        | "place-simplified"
+                )
+                | ("guifan", "simp" | "trad")
+                | ("hanyu7", "hwg" | "hw" | "simp" | "trad")
+                | ("pk", "alt-script")
+                | ("cbdb", "identity")
+                | ("class", "hw" | "homonym")
+        )
+    })
+}
+
+fn strip_sc_node(v: Value, sheet: Option<&Sheet>) -> Option<Value> {
+    match v {
+        Value::String(s) => Some(Value::String(s)),
+        Value::Array(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            let mut any_stripped = false;
+            for item in items {
+                match strip_sc_node(item, sheet) {
+                    Some(Value::String(s))
+                        if out.is_empty() && any_stripped && s.trim().is_empty() =>
+                    {
+                        // Drop dangling whitespace separator left right after a stripped prefix.
+                    }
+                    Some(kept) => out.push(kept),
+                    None => any_stripped = true,
+                }
+            }
+            if out.is_empty()
+                || (any_stripped
+                    && out
+                        .iter()
+                        .all(|x| matches!(x, Value::String(s) if s.trim().is_empty())))
+            {
+                None
+            } else {
+                Some(Value::Array(out))
+            }
+        }
+        Value::Object(mut o) => {
+            let tag = o
+                .get("tag")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            if tag == "img" {
+                return None;
+            }
+            if o.get("style")
+                .and_then(Value::as_object)
+                .and_then(|st| st.get("display"))
+                .and_then(Value::as_str)
+                .is_some_and(|d| d.trim().eq_ignore_ascii_case("none"))
+            {
+                return None;
+            }
+            if let Some(data) = o.get("data").and_then(Value::as_object) {
+                if is_card_stripped_data(data) {
+                    return None;
+                }
+                if let Some(sheet) = sheet {
+                    let attrs: Vec<(Cow<'_, str>, &str)> = data
+                        .iter()
+                        .filter_map(|(k, v)| Some((Cow::Owned(kebab(k)), v.as_str()?)))
+                        .collect();
+                    if sheet.is_hidden_for_card(&tag, &attrs) {
+                        return None;
+                    }
+                }
+            }
+            if let Some(c) = o.remove("content") {
+                let stripped = strip_sc_node(c, sheet)?;
+                o.insert("content".into(), stripped);
+            }
+            Some(Value::Object(o))
+        }
+        other => Some(other),
+    }
+}
+
+fn strip_definition_item(v: Value, sheet: Option<&Sheet>) -> Option<Value> {
+    match v {
+        Value::Array(_) => None,
+        Value::String(s) => crate::forms::bracket_forms(&s)
+            .is_none()
+            .then_some(Value::String(s)),
+        Value::Object(mut o) => match o.get("type").and_then(Value::as_str) {
+            Some("text") => {
+                let text = o.get("text").and_then(Value::as_str).unwrap_or("");
+                crate::forms::bracket_forms(text)
+                    .is_none()
+                    .then_some(Value::Object(o))
+            }
+            Some("image") => None,
+            Some("structured-content") => {
+                let c = o.remove("content")?;
+                let stripped = strip_sc_node(c, sheet)?;
+                o.insert("content".into(), stripped);
+                Some(Value::Object(o))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Remove headword / script-form echoes, CSS `display: none` nodes (such as
+/// hidden Zhuyin in Pinyin editions), and images from a parsed Yomitan
+/// glossary value before placing it on an Anki or 夜读 card.
+pub(crate) fn strip_for_card(v: Value, sheet: Option<&Sheet>) -> Option<Value> {
+    match v {
+        Value::Array(items) => {
+            let out: Vec<Value> = items
+                .into_iter()
+                .filter_map(|it| strip_definition_item(it, sheet))
+                .collect();
+            (!out.is_empty()).then_some(Value::Array(out))
+        }
+        other => strip_definition_item(other, sheet),
+    }
+}
+
+/// Render a Yomitan raw JSON glossary into Anki-safe HTML (headword echoes,
+/// CSS-hidden nodes, internal `?query=` links, and `<img>` tags stripped;
+/// external `http(s)://` links kept clickable), returning `None` if empty.
+pub fn glossary_for_anki_with_sheet(raw_json: &str, sheet: Option<&Sheet>) -> Option<String> {
+    let v: Value = serde_json::from_str(raw_json).ok()?;
+    let stripped = strip_for_card(v, sheet)?;
     let mut body = String::new();
-    if glossary(raw_json, &mut body).is_err() || body.trim().is_empty() {
+    glossary_from_value(&stripped, &mut body);
+    if body.trim().is_empty() {
         return None;
     }
     Some(hanstat_reading_core::anki_template::strip_anki_glossary_html(&body))
+}
+
+/// Convenience wrapper for [`glossary_for_anki_with_sheet`] without a stylesheet.
+pub fn glossary_for_anki(raw_json: &str) -> Option<String> {
+    glossary_for_anki_with_sheet(raw_json, None)
 }
 
 #[cfg(test)]
@@ -407,7 +586,7 @@ mod tests {
                 "<br>",
                 r#"<ruby class="gloss-sc-ruby">話<rt class="gloss-sc-rt">huà</rt></ruby>"#,
                 r#"<a href="?query=%E8%AF%B4&amp;wildcards=off">see</a>"#,
-                "site",
+                r#"<a href="https://example.org">site</a>"#,
                 r#"<details class="gloss-sc-details" open><summary class="gloss-sc-summary">例</summary>…</details>"#,
                 r#"<td class="gloss-sc-td" colspan="2">c</td>"#,
                 "&lt;b&gt;",
@@ -465,6 +644,157 @@ mod tests {
                 r#"[{"type":"image","path":"img/a.png","width":2,"height":1,"sizeUnits":"em","title":"T"}]"#
             ),
             r#"<div class="glossary"><img src="img/a.png" style="width:2em;height:1em;" title="T"></div>"#
+        );
+    }
+
+    #[test]
+    fn card_stripping_removes_headwords_and_hidden_css_but_keeps_links_and_forms() {
+        // 1. CC-CEDICT: strips 【尖】 headword, keeps definition.
+        let cedict = r#"[{"type":"structured-content","content":[{"tag":"div","lang":"en","content":[
+            {"tag":"div","data":{"cccedict":"headword"},"content":["【",[{"tag":"span","content":"尖","lang":"zh-Hans","data":{"cccedict":"headword-simp"}}],"】"]},
+            {"tag":"ul","data":{"cccedict":"definition"},"content":[{"tag":"li","content":["pointed"]},{"tag":"li","content":["sharp"]}]}
+        ]}]}]"#;
+        let out = glossary_for_anki(cedict).unwrap();
+        assert!(!out.contains("尖"), "{out}");
+        assert!(out.contains("pointed") && out.contains("sharp"), "{out}");
+        assert_eq!(
+            crate::gloss::card_plain_lines(cedict.as_bytes(), None),
+            vec!["pointed; sharp"]
+        );
+
+        // 2. Guifan Pinyin edition: strips simp/trad + non-zhuyin CSS display:none,
+        //    but retains zhuyin whenever pinyin is retained.
+        let sheet = Sheet::parse(
+            r#"[data-sc-reading-tag="zhuyin"] { display: none; }
+               [data-sc-extra="hidden"] { display: none; }"#,
+        );
+        let guifan = r#"[{"type":"structured-content","content":{"tag":"span","content":[
+            {"tag":"span","content":"創口","data":{"guifan":"trad"}},
+            {"tag":"span","content":["创口"],"data":{"guifan":"simp"}},
+            {"tag":"span","content":"secret","data":{"extra":"hidden"}},
+            {"tag":"span","content":[
+                {"tag":"span","content":"chuāngkǒu","data":{"guifan":"reading-pinyin","readingTag":"pinyin"}},
+                {"tag":"span","content":"ㄔㄨㄤㄎㄡˇ","data":{"guifan":"reading-zhuyin","readingTag":"zhuyin"}}
+            ],"data":{"guifan":"x-pr"}},
+            {"tag":"span","content":["伤口。"],"data":{"guifan":"dt"}}
+        ],"data":{"guifan":"definitions-parent"}}}]"#;
+        let out = glossary_for_anki_with_sheet(guifan, Some(&sheet)).unwrap();
+        assert!(!out.contains("創口") && !out.contains("创口"), "{out}");
+        assert!(!out.contains("secret"), "{out}");
+        assert!(
+            out.contains("chuāngkǒu") && out.contains("ㄔㄨㄤㄎㄡˇ") && out.contains("伤口。"),
+            "{out}"
+        );
+        let plain = crate::gloss::card_plain_lines(guifan.as_bytes(), Some(&sheet));
+        assert!(
+            plain
+                .iter()
+                .all(|l| !l.contains("创口") && !l.contains("secret")),
+            "{plain:?}"
+        );
+        assert!(plain.iter().any(|l| l.contains("ㄔㄨㄤㄎㄡˇ")), "{plain:?}");
+
+        // 3. MoeDict / HYDCD / Wikipedia / 宝可梦 / 中文地名 / CBDB headword echoes stripped; external links clickable.
+        let wiki = r#"[{"type":"structured-content","content":{"tag":"span","content":[
+            {"tag":"span","content":[{"tag":"span","content":[
+                {"tag":"span","content":"惡靈騎士","data":{"content":"traditional-term"}},
+                {"tag":"span","content":"恶灵骑士","data":{"content":"simplified-term"}}
+            ],"data":{"content":"terms-parent"}}],"data":{"content":"first-row-parent"}},
+            {"tag":"ol","content":[{"tag":"li","content":["漫威反英雄。 ",{"tag":"a","href":"https://zh.wikipedia.org/zh-hans/恶灵骑士","content":"维基百科"}]}]}
+        ],"data":{"content":"wikipedia-entry"}}}]"#;
+        let out = glossary_for_anki(wiki).unwrap();
+        assert!(!out.contains("惡靈騎士"), "{out}");
+        assert!(
+            out.contains(r#"<a href="https://zh.wikipedia.org/zh-hans/恶灵骑士">维基百科</a>"#),
+            "{out}"
+        );
+
+        // 4. STDICT / KRDICT: strips hw + homonym, keeps origin (hanja) and pron.
+        let stdict = r#"[{"type":"structured-content","content":{"tag":"div","data":{"class":"entry"},"content":[
+            {"tag":"div","data":{"class":"head"},"content":[
+                {"tag":"span","data":{"class":"hw"},"content":"개청"},
+                {"tag":"span","data":{"class":"homonym"},"content":"3"},
+                " ",
+                {"tag":"span","data":{"class":"origin"},"content":"開廳"}
+            ]},
+            {"tag":"div","data":{"class":"sense"},"content":"관청을 새로 설치함."}
+        ]}}]"#;
+        let out = glossary_for_anki(stdict).unwrap();
+        assert!(!out.contains("개청"), "{out}");
+        assert!(
+            out.contains("開廳") && out.contains("관청을 새로 설치함."),
+            "{out}"
+        );
+        assert!(
+            !out.contains(r#"data-sc-class="head"> <span"#),
+            "no leading dangling space: {out}"
+        );
+
+        // 5. Jitendex: keeps `forms` and makes `JMdict` external link clickable; internal ?query links become <span>.
+        let jit = r#"[{"type":"structured-content","content":[
+            {"tag":"div","data":{"content":"sense-group"},"content":[
+                {"tag":"ul","data":{"content":"glossary"},"content":[{"tag":"li","content":"ride ticket"}]},
+                {"tag":"a","href":"?query=%E4%B9%97%E3%82%8A%E7%89%A9","content":"乗り物"}
+            ]},
+            {"tag":"div","data":{"content":"forms"},"content":[{"tag":"span","data":{"content":"forms-label"},"content":"forms"},{"tag":"ul","content":[{"tag":"li","content":"乗り物券"}]}]},
+            {"tag":"div","data":{"content":"attribution"},"content":{"tag":"a","href":"https://www.edrdg.org/jmwsgi/entr.py?svc=jmdict&q=1","content":"JMdict"}}
+        ]}]"#;
+        let out = glossary_for_anki(jit).unwrap();
+        assert!(out.contains("乗り物券"), "forms kept: {out}");
+        assert!(
+            out.contains("<span>乗り物</span>"),
+            "internal link stripped: {out}"
+        );
+        assert!(
+            out.contains(
+                r#"<a href="https://www.edrdg.org/jmwsgi/entr.py?svc=jmdict&amp;q=1">JMdict</a>"#
+            ),
+            "external link kept clickable: {out}"
+        );
+
+        // 6. wty-*: keeps preamble (Grammar/Etymology) and encodes spaces in Kaikki external links.
+        let wty = r#"[{"type":"structured-content","content":[
+            {"tag":"div","data":{"content":"preamble"},"content":[{"tag":"details","content":[{"tag":"summary","content":"Grammar"},"futurité f"]}]},
+            {"tag":"ol","data":{"content":"glosses"},"content":[{"tag":"li","content":"futurity"}]},
+            {"tag":"div","data":{"content":"backlink"},"content":[{"tag":"a","href":"https://kaikki.org/French/dans l'ensemble.html","content":"Kaikki"}]}
+        ]}]"#;
+        let out = glossary_for_anki(wty).unwrap();
+        assert!(out.contains("futurité f"), "preamble kept: {out}");
+        assert!(
+            out.contains(
+                r#"<a href="https://kaikki.org/French/dans%20l'ensemble.html">Kaikki</a>"#
+            ),
+            "Kaikki link preserved and space-encoded: {out}"
+        );
+
+        // 7. PokéAPI: strips alt-script, keeps en/ja names and definitions; CBDB: strips identity, keeps clickable source.
+        let poke = r#"[{"type":"structured-content","content":[
+            {"tag":"div","data":{"pk":"names"},"content":[
+                {"tag":"span","data":{"pk":"en-name"},"content":"Skill Link"},
+                {"tag":"span","data":{"pk":"alt-script"},"content":"繁 連續攻擊"}
+            ]},
+            {"tag":"div","data":{"pk":"en"},"content":"Maximizes multistrike hits."}
+        ]}]"#;
+        let out = glossary_for_anki(poke).unwrap();
+        assert!(!out.contains("連續攻擊"), "{out}");
+        assert!(
+            out.contains("Skill Link") && out.contains("Maximizes multistrike hits."),
+            "{out}"
+        );
+
+        let cbdb = r#"[{"type":"structured-content","content":{"tag":"div","data":{"cbdb":"profile"},"content":[
+            {"tag":"div","data":{"cbdb":"identity"},"content":[{"tag":"span","data":{"cbdb":"name"},"content":"劉朝用"}]},
+            {"tag":"div","data":{"cbdb":"facts"},"content":[{"tag":"span","data":{"cbdb":"dynasty"},"content":"明"}]},
+            {"tag":"div","data":{"cbdb":"source"},"content":[{"tag":"a","href":"https://cbdb.fas.harvard.edu/cbdbapi/person.php?id=1","content":"CBDB #1"}]}
+        ]}}]"#;
+        let out = glossary_for_anki(cbdb).unwrap();
+        assert!(!out.contains("劉朝用"), "{out}");
+        assert!(
+            out.contains("明")
+                && out.contains(
+                    r#"<a href="https://cbdb.fas.harvard.edu/cbdbapi/person.php?id=1">CBDB #1</a>"#
+                ),
+            "{out}"
         );
     }
 }

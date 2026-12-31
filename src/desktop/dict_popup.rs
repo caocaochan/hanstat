@@ -608,16 +608,42 @@ pub struct DictEntry {
     /// A kanji dictionary's entries for the headword's kanji ([`kanji_entries`]):
     /// shown, but not a definition of the word (not on Anki cards).
     pub kanji: bool,
+    /// Shared stylesheet table from the lookup engine (so collapsed/card parsing
+    /// applies the dictionary's CSS `display: none` rules consistently).
+    pub sheet_store: Option<std::sync::Arc<Vec<crate::gloss::Sheet>>>,
 }
 
 impl DictEntry {
+    pub fn sheet(&self) -> Option<&crate::gloss::Sheet> {
+        self.sheet_store.as_deref()?.get(self.dict_idx)
+    }
+
     /// Return plain-text definitions even when this dictionary entry was collapsed
     /// (and therefore skipped eager structured-content parsing).
     pub fn plain_definitions(&self, headword: &str) -> Vec<String> {
         if !self.definitions.is_empty() {
             return self.definitions.clone();
         }
-        parse_entry_glossaries(&self.raw_glossaries, None, headword).1
+        parse_entry_glossaries(&self.raw_glossaries, self.sheet(), headword).1
+    }
+
+    /// Clean plain-text definitions for Anki and 夜读 cards (strips headword
+    /// echoes, CSS-hidden elements such as Zhuyin in Pinyin editions, folds,
+    /// and source footers).
+    pub fn card_plain_definitions(&self, headword: &str) -> Vec<String> {
+        if self.raw_glossaries.is_empty() {
+            return self.plain_definitions(headword);
+        }
+        let sheet = self.sheet();
+        let mut out = Vec::new();
+        for json in &self.raw_glossaries {
+            for line in crate::gloss::card_plain_lines(json.as_bytes(), sheet) {
+                if !out.contains(&line) {
+                    out.push(line);
+                }
+            }
+        }
+        out
     }
 
     /// Include folded details and dictionaries the reader never expanded.
@@ -626,7 +652,7 @@ impl DictEntry {
         let lines = if self.raw_glossaries.is_empty() {
             &self.lines
         } else {
-            parsed = parse_full_glossaries(&self.raw_glossaries, None, headword);
+            parsed = parse_full_glossaries(&self.raw_glossaries, self.sheet(), headword);
             for form in parsed.2 {
                 if !forms.contains(&form) {
                     forms.push(form);
@@ -1982,15 +2008,16 @@ pub fn anki_card_data_from_group(
         .iter()
         .filter(|e| !e.kanji)
         .map(|e| {
-            let plain = e.plain_definitions(&g.headword);
+            let plain = e.card_plain_definitions(&g.headword);
             let brief = plain
                 .first()
                 .map(|s| s.split(';').next().unwrap_or(s).trim().to_owned())
                 .unwrap_or_default();
             let mut html_glossaries = Vec::new();
             let mut gloss_tags = Vec::new();
+            let sheet = e.sheet();
             for (idx, json) in e.raw_glossaries.iter().enumerate() {
-                if let Some(html) = hanstat::dict::sc::glossary_for_anki(json) {
+                if let Some(html) = hanstat::dict::sc::glossary_for_anki_with_sheet(json, sheet) {
                     html_glossaries.push(html);
                     gloss_tags.push(e.gloss_tags.get(idx).cloned().unwrap_or_default());
                 }
@@ -3008,7 +3035,9 @@ fn parse_full_glossaries(
 
         if plain_defs.len() < 6 {
             for line in &gl {
-                if !crate::gloss::is_definition_line(line) {
+                if !crate::gloss::is_definition_line(line)
+                    || line.kind == crate::gloss::GlossLineKind::Footer
+                {
                     continue;
                 }
                 let txt: String = line.spans.iter().map(|s| s.text.as_str()).collect();
@@ -3028,7 +3057,7 @@ fn parse_full_glossaries(
 
 fn build_popup_group(
     engine: &Engine,
-    sheets: &[crate::gloss::Sheet],
+    sheets: &std::sync::Arc<Vec<crate::gloss::Sheet>>,
     collapsed_titles: &std::collections::HashSet<String>,
     g: &Group,
     slice: &str,
@@ -3158,6 +3187,7 @@ fn build_popup_group(
                 lines_loaded: false,
                 lines: Vec::new(),
                 kanji: false,
+                sheet_store: Some(std::sync::Arc::clone(sheets)),
             });
             continue;
         }
@@ -3180,6 +3210,7 @@ fn build_popup_group(
                 lines_loaded: true,
                 lines: all_lines,
                 kanji: false,
+                sheet_store: Some(std::sync::Arc::clone(sheets)),
             });
         }
     }
@@ -3262,6 +3293,7 @@ fn kanji_entries(
                 lines_loaded: !collapsed,
                 lines,
                 kanji: true,
+                sheet_store: None,
             }
         })
         .collect()
@@ -3973,10 +4005,12 @@ mod lookup_key_close_tests {
         let all_def = expand_template_for_card("{glossary}", &data, &audio);
         assert_eq!(main_def, first_def);
         assert!(main_def.contains("yomitan-glossary"));
-        assert!(main_def.contains("CC-CEDICT"));
+        assert!(main_def.contains(r#"data-dictionary="CC-CEDICT""#));
+        assert!(main_def.contains("<i>(v)</i> "));
+        assert!(!main_def.contains("<i>(v, CC-CEDICT)</i>"));
         assert!(!main_def.contains("Dict2"));
-        assert!(all_def.contains("CC-CEDICT"));
-        assert!(all_def.contains("Dict2"));
+        assert!(all_def.contains("<i>(v, CC-CEDICT)</i> "));
+        assert!(all_def.contains("<i>(Dict2)</i> "));
         assert!(all_def.contains("&lt;secret&gt;"));
         assert_eq!(
             expand_template_for_card("{glossary-brief}", &data, &audio),
