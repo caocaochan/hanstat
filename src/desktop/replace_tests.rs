@@ -261,6 +261,7 @@ fn in_its_own_profile() {
     for spine in [from, damaged] {
         std::fs::write(audio(old).join(format!("native/{spine}.mp3")), "said").unwrap();
     }
+    rs::flush();
     hanstat::saver::flush();
     assert!(
         left_over(&home, old).len() > 14,
@@ -288,6 +289,7 @@ fn in_its_own_profile() {
     kept.move_book(old, new, Moved::Text(&same));
     assert!(rs::left_at(new).unwrap().saved_ms_eff() > looked.saved_ms_eff());
     rs::save().unwrap();
+    rs::flush();
     hanstat::saver::flush();
     // Other devices are told that the old book lost its preset.
     let mark = presets.data.book_presets.remove(old).unwrap();

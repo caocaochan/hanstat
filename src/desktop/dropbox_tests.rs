@@ -353,6 +353,7 @@ fn dropbox_step() {
             other => panic!("{other}"),
         }
     }
+    reading_stats::flush();
     hanstat::saver::flush();
     let (shelf, _) = History::load();
     let mut books: Vec<_> = shelf.all().map(|e| e.title.clone()).collect();
