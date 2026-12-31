@@ -29,8 +29,8 @@ use crate::motion;
 use crate::popup_select::{PopupPiece, PopupTextHit, PopupTextPos, copied_text, selected_bytes};
 use crate::reader_state::{
     ContentsTab, FuriganaMode, PageItem, PageLines, PageSlice, WordHighlightMode, WordMark,
-    compute_para_ruby, compute_word_marks, find_search_byte_ranges_for_lang,
-    resolved_paragraph_gap,
+    compute_para_ruby, compute_word_marks, find_search_byte_ranges_for_lang, marks_in_slice,
+    range_in_slice, resolved_paragraph_gap,
 };
 use crate::search_panel::{MatchRects, SearchPanel};
 use crate::store::{

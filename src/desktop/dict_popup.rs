@@ -732,10 +732,8 @@ pub struct ActiveLookup {
     pub para_idx: usize,
     /// UTF-8 byte offset in the full paragraph, including text on earlier pages.
     pub byte_start: usize,
-    /// Where in the paragraph the text the lookup was made in starts: a
-    /// paragraph can go on over a page.
-    pub text_start: usize,
-    /// Highlighted UTF-8 byte ranges within the rendered paragraph string (usually 1 range, or 2 for separable verbs).
+    /// Highlighted UTF-8 byte ranges in the full paragraph (usually 1 range, or 2 for separable
+    /// verbs). They can go on over a page.
     pub highlight_byte_ranges: Vec<Range<usize>>,
     /// Exact window-space bounding box of the highlighted word (plus ruby clearance),
     /// which the popup must never overlap.

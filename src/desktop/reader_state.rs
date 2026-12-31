@@ -694,6 +694,36 @@ pub struct WordMark {
     pub status: Status,
 }
 
+/// The part of `range` in `start..start + len`, counted from `start`.
+pub fn range_in_slice(range: &Range<usize>, start: usize, len: usize) -> Option<Range<usize>> {
+    let s = range.start.max(start);
+    let e = range.end.min(start + len);
+    (s < e).then(|| s - start..e - start)
+}
+
+/// The marks of a whole text in `start..start + len`, counted from `start`: a word cut by the end
+/// of a page keeps its mark on both.
+pub fn marks_in_slice(
+    marks: std::sync::Arc<Vec<WordMark>>,
+    start: usize,
+    len: usize,
+) -> std::sync::Arc<Vec<WordMark>> {
+    if start == 0 && marks.last().is_none_or(|m| m.byte_range.end <= len) {
+        return marks;
+    }
+    let from = marks.partition_point(|m| m.byte_range.end <= start);
+    let on_page = marks[from..]
+        .iter()
+        .map_while(|m| {
+            Some(WordMark {
+                byte_range: range_in_slice(&m.byte_range, start, len)?,
+                status: m.status,
+            })
+        })
+        .collect();
+    std::sync::Arc::new(on_page)
+}
+
 static READER_JIEBA_WARM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static READER_KIWI: OnceLock<Option<Arc<hanstat::korean::Analyzer>>> = OnceLock::new();
 static ACTIVE_CHINESE_CUTTER: RwLock<Option<Arc<reader_words::ChineseCutter>>> = RwLock::new(None);
@@ -3371,6 +3401,50 @@ mod tests {
         };
         let pages = paginate_chapter(&ch, Lang::Zh, w, h, size, 1.75, None);
         assert!(pages.len() >= 4, "{}", pages.len());
+    }
+
+    #[test]
+    fn a_word_cut_by_the_end_of_a_page_keeps_its_mark_on_both() {
+        let para = "다시 읽게 됐을 때, 지금 기분이 어땠는지";
+        let word = para.find("지금").unwrap();
+        let cut = word + "지".len();
+        let marks_of = |known: &Knowledge| {
+            let marks = word_marks(
+                para,
+                known,
+                &HashSet::new(),
+                WordHighlightMode::UnknownOnly,
+                Lang::Ko,
+                true,
+                None,
+            );
+            Arc::new(marks.unwrap())
+        };
+        let ranges = |marks: &[WordMark]| {
+            marks
+                .iter()
+                .map(|m| m.byte_range.clone())
+                .collect::<Vec<_>>()
+        };
+
+        let unknown = marks_of(&Knowledge::empty(false));
+        let first = marks_in_slice(Arc::clone(&unknown), 0, cut);
+        assert_eq!(ranges(&first).last(), Some(&(word..cut)));
+        let second = marks_in_slice(Arc::clone(&unknown), cut, para.len() - cut);
+        assert_eq!(ranges(&second).first(), Some(&(0.."금".len())));
+        assert!(Arc::ptr_eq(
+            &unknown,
+            &marks_in_slice(Arc::clone(&unknown), 0, para.len())
+        ));
+
+        // Known as a whole, neither half is marked.
+        let mut known = Knowledge::empty(false);
+        known.add("지금", hanstat::anki::Status::Mature);
+        let marks = marks_of(&known);
+        let first = marks_in_slice(Arc::clone(&marks), 0, cut);
+        assert!(ranges(&first).iter().all(|r| r.end <= word));
+        let second = marks_in_slice(marks, cut, para.len() - cut);
+        assert!(ranges(&second).iter().all(|r| r.start >= "금".len()));
     }
 
     #[test]

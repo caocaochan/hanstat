@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- **Words cut by the end of a page.** On the computer, a word that began on one page and ended on the next was taken for two, as 지금 for 지 and 금: the popup did not find it, and *Highlight words* marked the pieces. Lookups, word marks and search now see the whole word, in every language and also in visual novel mode.
+
 ## [2026.12.30.03] - 2026-12-30
 
 ### Added

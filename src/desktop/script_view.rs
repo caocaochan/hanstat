@@ -148,6 +148,22 @@ impl ChapterView {
             .unwrap_or(shown)
     }
 
+    /// The book's own paragraph that the shown slice `shown`, starting at byte `start` of
+    /// `paragraphs[para]`, is a part of, and the byte the returned text starts at (0). A page can
+    /// end inside a word, so words are looked for in the whole paragraph. `shown` and `start` when
+    /// it is not text of that paragraph.
+    pub fn whole_text<'a>(&'a self, para: usize, start: usize, shown: &'a str) -> (&'a str, usize) {
+        let is_part = self
+            .paragraphs
+            .get(para)
+            .and_then(|p| p.get(start..start + shown.len()))
+            == Some(shown);
+        match self.original_paragraph(para) {
+            Some(whole) if is_part => (whole, 0),
+            _ => (self.original_text(para, start, shown), start),
+        }
+    }
+
     /// The book's own text of paragraph `para`.
     pub fn original_paragraph(&self, para: usize) -> Option<&String> {
         match &self.original {
@@ -635,6 +651,10 @@ mod tests {
         // Lookups read the book's own text at the same byte offsets.
         let slice = &shown.paragraphs[0][6..];
         assert_eq!(shown.original_text(0, 6, slice), "说着话，头发干了。");
+        // Words are looked for in the whole paragraph the slice is a part of.
+        assert_eq!(shown.whole_text(0, 6, slice), ("他们说着话，头发干了。", 0));
+        assert_eq!(shown.whole_text(0, 6, "別的"), ("说着", 6));
+        assert_eq!(shown.whole_text(9, 6, "別的"), ("別的", 6));
         assert_eq!(
             book_direction(&[
                 shown.clone(),

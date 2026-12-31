@@ -79,16 +79,33 @@ pub(super) fn render_stage(
         } else {
             0.0
         };
-        // Both count from the start of the part of the paragraph they are in.
-        let highlights = active_lookup
+        // A page can end inside a word, so words, matches and sentences are looked for in the
+        // whole paragraph and then cut to the part of it on this page.
+        let on_slice = |r: &Range<usize>| range_in_slice(r, byte_offset, rendered.len());
+        let shown_para = chapter
+            .paragraphs
+            .get(idx)
+            .filter(|p| p.get(byte_offset..byte_offset + text.len()) == Some(text));
+        let highlights: Vec<Range<usize>> = active_lookup
             .as_ref()
-            .filter(|a| a.chapter_idx == ch_idx && a.para_idx == idx && a.text_start == byte_offset)
-            .map(|a| a.highlight_byte_ranges.clone())
+            .filter(|a| a.chapter_idx == ch_idx && a.para_idx == idx)
+            .map(|a| {
+                a.highlight_byte_ranges
+                    .iter()
+                    .filter_map(on_slice)
+                    .collect()
+            })
             .unwrap_or_default();
         let search_ranges = if search_norm_q.is_empty() {
             Vec::new()
         } else {
-            find_search_byte_ranges_for_lang(&rendered, &search_raw_q, &search_norm_q, open.lang)
+            let find = |t: &str| {
+                find_search_byte_ranges_for_lang(t, &search_raw_q, &search_norm_q, open.lang)
+            };
+            match shown_para {
+                Some(whole) => find(whole).iter().filter_map(on_slice).collect(),
+                None => find(text),
+            }
         };
         let review_sent_range = app
             .review
@@ -99,15 +116,18 @@ pub(super) fn render_stage(
             })
             .and_then(|r| {
                 let needle = r.sentence.trim();
-                rendered
-                    .find(needle)
-                    .map(|s| s..s + needle.len())
-                    .or_else(|| {
+                let find = |t: &str| {
+                    t.find(needle).map(|s| s..s + needle.len()).or_else(|| {
                         let short: String = needle.chars().take(18).collect();
                         (!short.is_empty())
-                            .then(|| rendered.find(&short).map(|s| s..s + short.len()))
+                            .then(|| t.find(&short).map(|s| s..s + short.len()))
                             .flatten()
                     })
+                };
+                match shown_para {
+                    Some(whole) => find(whole).as_ref().and_then(on_slice),
+                    None => find(text),
+                }
             });
         let search_active_range = active_search_hit
             .as_ref()
@@ -131,14 +151,10 @@ pub(super) fn render_stage(
             .map(ReaderSelection::byte_range)
             .filter(|r| r.start < r.end);
         let word_marks = if let Some(k) = &marked {
-            compute_word_marks(
-                chapter.original_text(idx, byte_offset, &rendered),
-                k,
-                user_names,
-                highlight_mode,
-                open.lang,
-                match_forms,
-            )
+            let (whole, start) = chapter.whole_text(idx, byte_offset, text);
+            let marks =
+                compute_word_marks(whole, k, user_names, highlight_mode, open.lang, match_forms);
+            marks_in_slice(marks, byte_offset - start, text.len())
         } else {
             Arc::new(Vec::new())
         };

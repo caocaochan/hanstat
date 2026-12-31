@@ -999,6 +999,8 @@ impl YeduApp {
 
     /// Trigger a Reader hover lookup: instant O(1) synchronous on cache hit, or
     /// coalesced off-thread lookup on cache miss so hovering never blocks the UI thread.
+    /// `text` is the part of the paragraph on the page, from its byte `byte_offset` on, and
+    /// `byte_idx` counts in it. The word itself may go on over the page.
     #[allow(clippy::too_many_arguments)]
     pub fn trigger_reader_hover_lookup(
         &mut self,
@@ -1023,15 +1025,38 @@ impl YeduApp {
         }
         let book_lang = self.popup_lang(Lang::Zh);
         self.dict_engine.note_book_lang(book_lang);
-        // Look up the book's own text while the 简/繁 switch shows it converted (same byte offsets).
-        let original = self
+        let shown = byte_offset..byte_offset + text.len();
+        let on_page = move |ranges: &[std::ops::Range<usize>]| -> Vec<std::ops::Range<usize>> {
+            ranges
+                .iter()
+                .filter_map(|r| crate::reader_state::range_in_slice(r, shown.start, shown.len()))
+                .collect()
+        };
+        // Look up the book's own text while the 简/繁 switch shows it converted (same byte offsets),
+        // and the whole paragraph, as a page can end inside a word.
+        let whole = self
             .store
             .open_book
             .as_ref()
             .filter(|_| !self.no_book_shown())
             .and_then(|b| b.chapters.get(chapter_idx))
-            .map(|c| c.original_text(para_idx, byte_offset, text).to_owned());
-        let text = original.as_deref().unwrap_or(text);
+            .map(|c| {
+                let (whole, start) = c.whole_text(para_idx, byte_offset, text);
+                (whole.to_owned(), start)
+            });
+        // From here on `byte_idx` counts in `text`, which starts at `text_start` of the paragraph.
+        let (text, text_start) = whole
+            .as_ref()
+            .map_or((text, byte_offset), |(whole, start)| {
+                (whole.as_str(), *start)
+            });
+        let byte_idx = byte_offset + byte_idx - text_start;
+        let in_para = move |ranges: Vec<std::ops::Range<usize>>| -> Vec<std::ops::Range<usize>> {
+            ranges
+                .into_iter()
+                .map(|r| r.start + text_start..r.end + text_start)
+                .collect()
+        };
         // Japanese and Latin: no CJK book word (ranked by Sudachi / Latin context instead).
         let (word_len, ko_lemma) = if self.no_book_shown() {
             let cutter = self.comic_cutter().or_else(|| self.web_cutter());
@@ -1049,10 +1074,12 @@ impl YeduApp {
             self.popup_lookup_latest
                 .store(self.popup_lookup_seq, std::sync::atomic::Ordering::Release);
             if let Some((ranges, groups)) = hit {
+                let ranges = in_para(ranges);
                 let (word_bounds, anchor_origin, vertical) = anchor
                     .as_ref()
                     .map(|a| {
-                        let (wb, orig) = a.resolve_bounds(para_idx, &ranges, fallback_bounds);
+                        let (wb, orig) =
+                            a.resolve_bounds(para_idx, &on_page(&ranges), fallback_bounds);
                         (wb, orig, a.is_vertical())
                     })
                     .unwrap_or((fallback_bounds, fallback_bounds.origin, false));
@@ -1060,8 +1087,7 @@ impl YeduApp {
                     ActiveLookup {
                         chapter_idx,
                         para_idx,
-                        byte_start: byte_offset + byte_idx,
-                        text_start: byte_offset,
+                        byte_start: text_start + byte_idx,
                         highlight_byte_ranges: ranges,
                         word_bounds,
                         anchor_origin,
@@ -1111,12 +1137,13 @@ impl YeduApp {
                         return;
                     }
                     if let Some((ranges, groups_arc)) = abs_hit {
-                        let first_start = ranges.first().map_or(byte_idx, |r| r.start);
+                        let ranges = in_para(ranges);
+                        let first_start = ranges.first().map_or(text_start + byte_idx, |r| r.start);
                         let (word_bounds, anchor_origin, vertical) = anchor
                             .as_ref()
                             .map(|a| {
                                 let (wb, orig) =
-                                    a.resolve_bounds(para_idx, &ranges, fallback_bounds);
+                                    a.resolve_bounds(para_idx, &on_page(&ranges), fallback_bounds);
                                 (wb, orig, a.is_vertical())
                             })
                             .unwrap_or((fallback_bounds, fallback_bounds.origin, false));
@@ -1124,8 +1151,7 @@ impl YeduApp {
                             ActiveLookup {
                                 chapter_idx,
                                 para_idx,
-                                byte_start: byte_offset + first_start,
-                                text_start: byte_offset,
+                                byte_start: first_start,
                                 highlight_byte_ranges: ranges,
                                 word_bounds,
                                 anchor_origin,
@@ -1198,10 +1224,12 @@ impl YeduApp {
                         .into_iter()
                         .map(|r| (r.start + byte_idx)..(r.end + byte_idx))
                         .collect();
+                    let ranges = in_para(ranges);
                     let (word_bounds, anchor_origin, vertical) = anchor
                         .as_ref()
                         .map(|a| {
-                            let (wb, orig) = a.resolve_bounds(para_idx, &ranges, fallback_bounds);
+                            let (wb, orig) =
+                                a.resolve_bounds(para_idx, &on_page(&ranges), fallback_bounds);
                             (wb, orig, a.is_vertical())
                         })
                         .unwrap_or((fallback_bounds, fallback_bounds.origin, false));
@@ -1209,8 +1237,7 @@ impl YeduApp {
                         ActiveLookup {
                             chapter_idx,
                             para_idx,
-                            byte_start: byte_offset + byte_idx,
-                            text_start: byte_offset,
+                            byte_start: text_start + byte_idx,
                             highlight_byte_ranges: ranges,
                             word_bounds,
                             anchor_origin,
@@ -1611,7 +1638,6 @@ impl YeduApp {
             chapter_idx: parent_level + 1,
             para_idx: source_len,
             byte_start,
-            text_start: 0,
             highlight_byte_ranges: ranges,
             word_bounds: child_bounds,
             anchor_origin: anchor_pos,
