@@ -282,10 +282,7 @@ impl Sheet {
         let is_zhuyin = attrs
             .iter()
             .any(|(k, v)| k.as_ref() == "reading-tag" && *v == "zhuyin");
-        if is_zhuyin && !self.is_hidden(tag, &[(Cow::Borrowed("reading-tag"), "pinyin")]) {
-            return false;
-        }
-        true
+        !is_zhuyin || self.is_hidden(tag, &[(Cow::Borrowed("reading-tag"), "pinyin")])
     }
 
     fn for_each_matching<'a>(
@@ -1729,6 +1726,7 @@ fn same_look(a: &GlossSpan, b: &GlossSpan) -> bool {
 /// Extract a clickable link target from a Yomitan `<a>` `href`:
 /// - Internal cross-reference (`?query=%E8%AF%B4&wildcards=off`) -> decoded query term
 /// - External `http://` / `https://` URL -> URL (with literal spaces percent-encoded)
+///
 /// Unsafe schemes (`javascript:`, `file:`, etc.) return `None`.
 fn parse_yomitan_href(href: &str) -> Option<String> {
     let trimmed = href.trim();

@@ -197,6 +197,8 @@ browse|Browse online catalogues|Browse available reading services and choose mat
 -|Slow Chinese|Choose episodes and transcripts to import.|Sentence sync aligns the text with available audio.
 -|두루책방|Choose Korean books by level and edition.|Select shown chooses matching books. Download selected imports them.|duru.or.kr Korean Publisher 두루책방 (Korean)
 -|JJWXC · 晋江文学城|Open a novel page and select chapters to import.|Select free or VIP chooses a chapter group. Include the author’s notes adds 作者有话说. Blank lines keeps the ones the author left between groups of paragraphs; turned on for a book from an earlier version, it downloads the chapters again. Repair chapters downloads VIP chapters again that an earlier version saved without some pieces of their sentences; your place and highlights stay on the same words. Cancel import stops remaining work.|Select VIP 晋江文学城 (JJWXC) cancel sign-in
+-|Gongzicp · 长佩文学|Look up a Gongzicp novel by link or CP number and choose chapters to import.|Select free or Select owned VIP chooses a chapter group. Include the author’s notes adds 作者有话说, and Blank lines keeps the ones between groups of paragraphs. Cancel verification closes an interrupted check.|Gongzicp (长佩文学)… 长佩 Gongzicp
+-|Myrics · 米國度|Look up a Myrics novel by link or number and choose chapters to import.|Select free or Select owned paid chooses a chapter group; unbought paid chapters are never fetched. Sign in with your email and password for owned or 18+ chapters.|Myrics (米國度)… 米國度 Myrics
 D:-|Open WebView login|Open the site’s sign-in form.|Use cookie applies the supplied session. Cancel sign-in leaves it unchanged.
 A:-|Finish signing in|Return from the login page to the importer.|Open JJWXC page visits the source novel.
 #Status & series

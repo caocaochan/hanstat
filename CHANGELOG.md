@@ -1,5 +1,18 @@
 # Changelog
 
+## [2026.12.31.01] - 2026-12-31
+
+### Added
+
+- **Gongzicp (长佩文学) catalogue,** on the computer and Android. Sign in with WeChat QR, the Changpei app or your account password, look up a novel by link or CP number, browse its volumes and chapters with Free, VIP and Owned labels, and download free and owned VIP chapters as an EPUB with optional author's notes and blank lines. Updating a novel you already have keeps your place, notes and statistics.
+- **Myrics (米國度) catalogue,** on the computer and Android. Sign in with your email and password, look up a novel by link (including mirror domains) or number, browse chapters with Free, Owned, Paid and 18+ labels, and download free and owned chapters as an EPUB. Unbought paid chapters are never fetched or auto-purchased, and updating an existing novel keeps your place, notes and statistics.
+- **Export most widespread unknown words,** on the computer and Android. Under *Library → Statistics*, save the list as `.csv` (rank, word, levels, books and count) or `.txt` (one word per line).
+
+### Fixed
+
+- **Flashcards and Anki exports no longer repeat the headword** or include hidden dictionary elements and internal `non-lemma` tags in the definition, and a single-dictionary main definition leaves out the dictionary title.
+- **External links in dictionary entries stay clickable** in the reader popup and on review cards on the computer and Android, opening in your browser instead of starting a word lookup.
+
 ## [2026.12.31.00] - 2026-12-31
 
 ### Added
