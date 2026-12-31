@@ -22,6 +22,43 @@ pub struct BookState {
     /// The book carries the author's notes (作者有话说).
     #[serde(default)]
     pub notes: bool,
+    /// The book shows the author's blank lines. Books of earlier versions
+    /// don't have them.
+    #[serde(default)]
+    pub blank_lines: bool,
+}
+
+impl BookState {
+    /// The `incomplete` chapters of the book ([`Store::incomplete`]) to fetch
+    /// again: all for the author's blank lines, otherwise those of VIP
+    /// chapters, which miss text. Not when only adding chapters or changing
+    /// what the book shows; that needn't wait for them.
+    pub fn fetch_again(
+        &self,
+        incomplete: &[u32],
+        novel: &super::client::Novel,
+        adding: bool,
+        notes: bool,
+        blank_lines: bool,
+    ) -> Vec<u32> {
+        let changed = notes != self.notes || blank_lines != self.blank_lines;
+        let for_blank_lines = blank_lines && !self.blank_lines;
+        if !for_blank_lines && (adding || changed) {
+            return Vec::new();
+        }
+        let vip = |n: &u32| novel.chapters.iter().any(|c| c.number == *n && c.vip);
+        let mut again = incomplete.to_vec();
+        again.retain(|n| blank_lines || vip(n));
+        again
+    }
+}
+
+/// `ch_<n>.json`: an empty line is a blank line of the author's. Files of
+/// earlier versions hold the bare list of lines, without blank ones and, in
+/// VIP chapters, without the text JJWXC keeps in the page's styles.
+#[derive(Serialize, Deserialize)]
+struct SavedChapter {
+    lines: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -47,17 +84,43 @@ impl Store {
         self.root.join(id)
     }
 
+    fn chapter_file(&self, id: &str, number: u32) -> Option<String> {
+        std::fs::read_to_string(self.dir(id).join(format!("ch_{number}.json"))).ok()
+    }
+
     pub fn chapter(&self, id: &str, number: u32) -> Option<Vec<String>> {
-        let text = std::fs::read_to_string(self.dir(id).join(format!("ch_{number}.json"))).ok()?;
-        serde_json::from_str(&text).ok()
+        let text = self.chapter_file(id, number)?;
+        serde_json::from_str::<SavedChapter>(&text)
+            .map(|c| c.lines)
+            .or_else(|_| serde_json::from_str(&text))
+            .ok()
+    }
+
+    /// Whether a chapter was fetched with all its text and blank lines.
+    pub fn is_complete(&self, id: &str, number: u32) -> bool {
+        self.chapter_file(id, number)
+            .is_some_and(|t| serde_json::from_str::<SavedChapter>(&t).is_ok())
+    }
+
+    /// The chapters of `book` that an earlier version saved incomplete and that
+    /// JJWXC still offers.
+    pub fn incomplete(&self, book: &BookState, novel: &super::client::Novel) -> Vec<u32> {
+        book.chapters
+            .iter()
+            .copied()
+            .filter(|n| novel.chapters.iter().any(|c| c.number == *n && c.available))
+            .filter(|n| !self.is_complete(&book.novel_id, *n))
+            .collect()
     }
 
     pub fn save_chapter(&self, id: &str, number: u32, paragraphs: &[String]) -> Result<(), String> {
         write_atomically(
             &self.dir(id).join(format!("ch_{number}.json")),
-            serde_json::to_string(paragraphs)
-                .map_err(|e| e.to_string())?
-                .as_bytes(),
+            serde_json::to_string(&SavedChapter {
+                lines: paragraphs.to_vec(),
+            })
+            .map_err(|e| e.to_string())?
+            .as_bytes(),
         )
     }
 
@@ -157,8 +220,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let s = Store::at(dir.path().to_owned());
         assert!(s.chapter("5", 1).is_none());
-        s.save_chapter("5", 1, &["一".into(), "二".into()]).unwrap();
-        assert_eq!(s.chapter("5", 1).unwrap(), ["一", "二"]);
+        s.save_chapter("5", 1, &["一".into(), "".into(), "二".into()])
+            .unwrap();
+        assert_eq!(s.chapter("5", 1).unwrap(), ["一", "", "二"]);
+        assert!(s.is_complete("5", 1));
+        // A chapter saved by an earlier version.
+        std::fs::write(s.dir("5").join("ch_2.json"), r#"["一","二"]"#).unwrap();
+        assert_eq!(s.chapter("5", 2).unwrap(), ["一", "二"]);
+        assert!(!s.is_complete("5", 2) && !s.is_complete("5", 3));
         assert!(s.note("5", 1).is_none());
         s.save_note("5", 1, &[]).unwrap();
         assert_eq!(s.note("5", 1), Some(vec![]));
@@ -168,10 +237,51 @@ mod tests {
             author: String::new(),
             path: dir.path().join("书.epub"),
             book_id: "abc".into(),
-            chapters: vec![1],
+            chapters: vec![1, 2, 3],
             spine: vec!["titlepage".into(), "ch0001".into()],
             notes: true,
+            blank_lines: true,
         };
+        let listed = |number, available| super::super::client::ChapterInfo {
+            number,
+            name: String::new(),
+            summary: String::new(),
+            words: 0,
+            vip: false,
+            available,
+            ordinal: number,
+        };
+        let mut novel = super::super::client::Novel {
+            id: "5".into(),
+            title: "书".into(),
+            author: String::new(),
+            cover_url: None,
+            tagline: String::new(),
+            intro: Vec::new(),
+            tags: Vec::new(),
+            status: String::new(),
+            chapters: vec![listed(1, true), listed(2, true), listed(3, false)],
+        };
+        assert_eq!(s.incomplete(&st, &novel), [2]);
+        novel.chapters[1].vip = true;
+        let again = |book: &BookState, adding, notes, blank_lines| {
+            book.fetch_again(&[1, 2], &novel, adding, notes, blank_lines)
+        };
+        let without = BookState {
+            blank_lines: false,
+            ..st.clone()
+        };
+        // Turning blank lines on needs every chapter, a repair the VIP ones.
+        assert_eq!(again(&without, true, true, true), [1, 2]);
+        assert_eq!(again(&without, false, true, false), [2]);
+        assert_eq!(again(&st, false, true, true), [1, 2]);
+        for (adding, notes, blank_lines) in [
+            (true, true, true),
+            (false, false, true),
+            (false, true, false),
+        ] {
+            assert!(again(&st, adding, notes, blank_lines).is_empty());
+        }
         s.save_state(&st).unwrap();
         assert_eq!(s.state("5").unwrap(), st);
         assert_eq!(s.all_states(), [st]);

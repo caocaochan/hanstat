@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- **JJWXC: VIP chapters no longer miss pieces of sentences,** on the computer and Android. JJWXC keeps some of a VIP chapter's text in the page's styles instead of its text, so a few clauses in each chapter were gone. 夜读 now puts them back in their place. It could also miss the author's note of a VIP chapter when the page was slow. **For books you already have,** look the novel up in the JJWXC window and choose *Repair … chapters*: the VIP chapters are downloaded again, and your place and highlights stay on the same words. Free chapters were never affected.
+- **JJWXC: the author's blank lines are kept,** on the computer and Android. Many authors write in groups of short lines with a blank line between them; 夜读 dropped it, and the groups ran together. Author's notes keep theirs too. In chapters with a blank line after every paragraph they are only spacing and stay out. If you prefer the text without them, turn off *Blank lines* (*Keep the author's blank lines* on Android) in the JJWXC window; each book keeps its own choice. A book you already have stays as it is until you turn them on: its chapters are then downloaded again, and your place, notes and statistics stay. On the computer the pages show the gaps; *Scroll* and *Vertical* do not yet.
 - **Words cut by the end of a page.** On the computer, a word that began on one page and ended on the next was taken for two, as 지금 for 지 and 금: the popup did not find it, and *Highlight words* marked the pieces. Lookups, word marks and search now see the whole word, in every language and also in visual novel mode.
 
 ## [2026.12.30.03] - 2026-12-30

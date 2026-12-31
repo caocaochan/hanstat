@@ -1651,6 +1651,42 @@ impl YeduStore {
     }
 }
 
+/// Move the place and the saved passages of book `id` along with text put back
+/// in its chapters (by spine index).
+pub fn move_with_text(
+    id: &str,
+    moves: &std::collections::BTreeMap<u32, hanstat_media::catalogues::jjwxc::TextMoves>,
+) {
+    use hanstat_media::catalogues::jjwxc::{moved, moved_end};
+    if moves.values().all(Vec::is_empty) {
+        return;
+    }
+    if let Some(p) = rs::left_at(id)
+        && let Some(m) = moves.get(&p.spine)
+    {
+        let to = moved(m, p.offset.try_into().unwrap_or(u32::MAX));
+        rs::set_left_at(id, p.spine as usize, to as usize, None);
+        let _ = rs::save();
+    }
+    let mut items = hanstat::android_lan_core::saved::load_book(id);
+    let mut changed = false;
+    for item in &mut items {
+        let Some(m) = moves.get(&item.spine) else {
+            continue;
+        };
+        let (start, end) = (moved(m, item.start), moved_end(m, item.start, item.end));
+        // Without a range, a passage is found by its text.
+        if (start, end) != (item.start, item.end) && (item.end > 0 || item.passage.is_none()) {
+            (item.start, item.end) = (start, end);
+            item.updated_at = hanstat::android_lan_core::tombstones::now_unix_ms();
+            changed = true;
+        }
+    }
+    if changed && let Err(e) = hanstat::android_lan_core::saved::write_book(id, &items) {
+        eprintln!("Saved passages not moved: {e}");
+    }
+}
+
 /// Compute a book's displayed reading progress (`0.0..=1.0`):
 /// 1. Completed (`finished` in reader or explicitly `marked_read`) -> `1.0`.
 /// 2. Saved reader position (`LeftAt.progress`) -> clamped to `0.0..=0.99`.

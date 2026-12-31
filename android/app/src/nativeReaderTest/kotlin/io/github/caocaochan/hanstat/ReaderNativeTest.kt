@@ -638,6 +638,55 @@ class ReaderNativeTest {
         }
     }
 
+    /** A JJWXC author's blank line is room before the next paragraph: no text, no counts, none at a page's top. */
+    @Test
+    fun jjwxcBlankLinesSpaceGroupsOfParagraphs() {
+        val info = io.github.caocaochan.hanstat.jjwxc.JjwxcChapterInfo(2, "初遇", "", 3000, false, true)
+        val novel = io.github.caocaochan.hanstat.jjwxc.JjwxcNovel("1", "书", "作者", null, "", emptyList(), emptyList(), "", listOf(info))
+        val grouped = (1..60).flatMap { listOf("第${it}组第一行。", "第${it}组第二行。", "") }.dropLast(1)
+        val dir = Files.createTempDirectory(cacheDir.toPath(), "jjwxc-blank").toFile()
+        fun chapterOf(name: String, paragraphs: List<String>): ReaderChapter {
+            val epub = io.github.caocaochan.hanstat.jjwxc.JjwxcEpub.write(
+                File(dir, name), novel, null, listOf(io.github.caocaochan.hanstat.jjwxc.JjwxcEpubChapter(info, paragraphs)), 0L,
+            )
+            return ReaderBook.open(epub.file.path, TextEncoding.AUTO, TextLanguage.AUTO).use { reader ->
+                NativeBookSession(reader).chapter("第一章", epub.spine.indexOf("ch0002"))
+            }
+        }
+        try {
+            val chapter = chapterOf("gaps.epub", grouped)
+            val plain = chapterOf("plain.epub", grouped.filter { it.isNotEmpty() })
+            assertEquals(plain.paragraphs, chapter.paragraphs)
+            assertEquals(plain.source!!.raw, chapter.source!!.raw)
+            for (vertical in listOf(false, true)) {
+                val body = 20f
+                val laid = NativeReaderLayoutEngine.layout(
+                    language = BookLanguage.Simplified, chapter = chapter, fullPageBitmap = null,
+                    widthPx = 1000, heightPx = 1400, density = 1f, fontScale = 1f,
+                    layout = ReaderLayout(fontSize = body, vertical = vertical),
+                )
+                assertTrue("several pages", laid.pages.size > 1)
+                if (vertical) continue
+                val within = ArrayList<Float>()
+                val between = ArrayList<Float>()
+                laid.pages.forEach { page ->
+                    page.lines.zipWithNext().forEach { (a, b) ->
+                        if (a.text.endsWith("第一行。") && b.text.endsWith("第二行。")) within += b.baseline - a.baseline
+                        if (a.text.endsWith("第二行。") && b.text.endsWith("第一行。")) between += b.baseline - a.baseline
+                    }
+                }
+                assertTrue(within.isNotEmpty() && between.isNotEmpty())
+                val extra = between.min() - within.max()
+                assertTrue("a line more between groups: $extra", extra in body * 1.2f..body * 2.4f)
+                // The groups cut by a page end start at its top like any other text.
+                val tops = laid.pages.drop(1).mapNotNull { it.lines.firstOrNull()?.baseline }
+                assertEquals(tops.min(), tops.max(), 1f)
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     /** Author's notes are set apart (quote bar, smaller, softer) and never counted; split words are joined. */
     @Test
     fun jjwxcAuthorNoteIsShownButNeverCounted() {
@@ -647,7 +696,8 @@ class ReaderNativeTest {
         assertEquals(listOf(1, 1), numbered.map { it.ordinal })
         assertEquals("第一章　初遇", io.github.caocaochan.hanstat.jjwxc.ChapterHeading.of(numbered[1]).tocLabel)
         assertEquals("他们做爱了，共产党，他/她，男/女", io.github.caocaochan.hanstat.jjwxc.uncensorJjwxc("他们做/爱了，共 / 产｜党，他/她，男/女"))
-        val split = io.github.caocaochan.hanstat.jjwxc.splitJjwxcNote(listOf("正文", "作者有话要说：谢谢", "再见"), listOf("新的"))
+        val split = io.github.caocaochan.hanstat.jjwxc.JjwxcFontDecoder(InstrumentationRegistry.getInstrumentation().targetContext)
+            .cleanChapter("正\uE001<br><br>作者有话要说：谢谢<br>再见", "新的", mapOf('\uE001' to '文'))
         assertEquals(listOf("正文"), split.paragraphs)
         assertEquals(listOf("谢谢", "再见", "新的"), split.note)
         val page = """<ul class="content_ul"><li>x</li></ul><div id="note_str" style="display: none">一<br>二<br></div><div>"""
@@ -4042,6 +4092,37 @@ class ReaderNativeTest {
             assertTrue(jjwxcStore.lastIncludeNotes())
             jjwxcStore.saveLastIncludeNotes(false)
             assertFalse(jjwxcStore.lastIncludeNotes())
+            // The author's blank lines are kept unless the user says otherwise.
+            assertTrue(jjwxcStore.lastBlankLines())
+            jjwxcStore.saveLastBlankLines(false)
+            assertFalse(jjwxcStore.lastBlankLines())
+            // Chapters with the author's blank lines, and one saved by an earlier version.
+            val novelId = "blank$suffix"
+            try {
+                jjwxcStore.saveChapter(novelId, 1, listOf("一", "", "二"))
+                File(jjwxcStore.dir(novelId), "ch_2.json").writeText("[\"一\",\"二\"]")
+                assertEquals(listOf("一", "", "二"), jjwxcStore.chapter(novelId, 1))
+                assertEquals(listOf("一", "二"), jjwxcStore.chapter(novelId, 2))
+                assertEquals(listOf(true, false, false), (1..3).map { jjwxcStore.isComplete(novelId, it) })
+                val saved = io.github.caocaochan.hanstat.jjwxc.JjwxcBookState(novelId, "书", "", "id", listOf(1, 2, 3), emptyList(), blankLines = true)
+                jjwxcStore.saveState(saved)
+                assertEquals(saved, jjwxcStore.state(novelId))
+                val listed = (1..3).map { io.github.caocaochan.hanstat.jjwxc.JjwxcChapterInfo(it, "", "", 0, false, available = it < 3) }
+                val listing = io.github.caocaochan.hanstat.jjwxc.JjwxcNovel(novelId, "书", "", null, "", emptyList(), emptyList(), "", listed)
+                assertEquals(listOf(2), jjwxcStore.incomplete(saved, listing))
+                fun version(text: String) = io.github.caocaochan.hanstat.jjwxc.JjwxcEpubChapter(listed[0], listOf(text))
+                val moves = io.github.caocaochan.hanstat.jjwxc.JjwxcEpub.textMoves(version("他抬头，走了。"), version("他抬头，笑着走了。"))
+                val at = moves.single().from.toInt()
+                assertEquals(at - 1 to at, io.github.caocaochan.hanstat.jjwxc.JjwxcEpub.moved(moves, at - 1, at))
+                assertEquals(at + 2 to at + 4, io.github.caocaochan.hanstat.jjwxc.JjwxcEpub.moved(moves, at, at + 2))
+                val vip = listing.copy(chapters = listed.map { it.copy(vip = it.number == 2) })
+                val without = saved.copy(blankLines = false)
+                assertEquals(listOf(1, 2), without.fetchAgain(listOf(1, 2), vip, adding = true, notes = false, blankLines = true))
+                assertEquals(listOf(2), without.fetchAgain(listOf(1, 2), vip, adding = false, notes = false, blankLines = false))
+                assertEquals(emptyList<Int>(), saved.fetchAgain(listOf(1, 2), vip, adding = true, notes = false, blankLines = true))
+            } finally {
+                jjwxcStore.dir(novelId).deleteRecursively()
+            }
         } finally {
             baseContext.deleteSharedPreferences(jjwxcPrefsName)
             tempRoot.deleteRecursively()

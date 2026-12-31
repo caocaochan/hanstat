@@ -2100,12 +2100,14 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
      * Add a rebuilt edition of a book (JJWXC: more chapters). The EPUB's content hash is the
      * book ID, so the new edition gets a new ID: everything kept per book moves over to it
      * (place, reading time, saved passages, read mark, series, custom columns) and the old
-     * edition is removed. [remapSpine] maps an old spine index to the new one (null: gone).
+     * edition is removed. [remapSpine] maps an old spine index to the new one (null: gone), and
+     * [moveText] a start and an end in a new spine item's old text to where they are now.
      */
     suspend fun importRebuiltEdition(
         epubFile: File,
         filename: String,
         previousId: String?,
+        moveText: (spine: Int, start: Int, end: Int) -> Pair<Int, Int> = { _, start, end -> start to end },
         remapSpine: (Int) -> Int?,
     ): ImportedBook = withContext(Dispatchers.IO) {
         val book = try {
@@ -2126,8 +2128,10 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 val oldSpine = place.position.spine.toInt()
                 val mapped = remapSpine(oldSpine)
                 val spine = (mapped ?: oldSpine).coerceIn(0, (book.chapterCount - 1).coerceAtLeast(0))
+                val source = place.position.source.toInt()
+                val movedTo = if (mapped != null) moveText(mapped, source, source).first else 0
                 val moved = place.copy(
-                    position = SourcePosition(spine.toUInt(), if (mapped != null) place.position.source else 0u),
+                    position = SourcePosition(spine.toUInt(), movedTo.toUInt()),
                     revision = newPlaceRevision(),
                     base = null,
                 )
@@ -2151,7 +2155,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             if (lastingTales.dataStore.rekey(previous.id, book.id)) {
                 lastingTales.reloadFromSync()
             }
-            moveSavedItems(previous, book, remapSpine)
+            moveSavedItems(previous, book, moveText, remapSpine)
             synchronized(sessionLock) {
                 if (cachedSessionKey == previous.positionKey) {
                     quietly { cachedSession?.reader?.close() }
@@ -2183,9 +2187,14 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     }
 
     /** A failure leaves the old edition's file where it is; the book itself is replaced all the same. */
-    private suspend fun moveSavedItems(old: ImportedBook, new: ImportedBook, remapSpine: (Int) -> Int?) {
+    private suspend fun moveSavedItems(
+        old: ImportedBook,
+        new: ImportedBook,
+        moveText: (Int, Int, Int) -> Pair<Int, Int> = { _, start, end -> start to end },
+        remapSpine: (Int) -> Int?,
+    ) {
         try {
-            ReaderSavedItems.moveBook(appContext, old.positionKey, new.positionKey, remapSpine)
+            ReaderSavedItems.moveBook(appContext, old.positionKey, new.positionKey, moveText, remapSpine)
         } catch (e: IOException) {
             android.util.Log.w("Yedu", "Saved passages not moved", e)
         } catch (e: org.json.JSONException) {

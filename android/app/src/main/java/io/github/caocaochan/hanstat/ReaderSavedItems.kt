@@ -239,15 +239,29 @@ internal class ReaderSavedItems(
 
         /**
          * Takes the saved items of a replaced book over to its new edition. [remapSpine] maps an
-         * old chapter to the new one (null: gone).
+         * old chapter to the new one (null: gone), [moveText] a start and an end in its text.
          */
-        suspend fun moveBook(context: android.content.Context, oldKey: String, newKey: String, remapSpine: (Int) -> Int?) {
+        suspend fun moveBook(
+            context: android.content.Context,
+            oldKey: String,
+            newKey: String,
+            moveText: (Int, Int, Int) -> Pair<Int, Int> = { _, start, end -> start to end },
+            remapSpine: (Int) -> Int?,
+        ) {
             if (oldKey == newKey) return
             withContext(Dispatchers.IO) {
                 fileLock.withLock {
                     val from = savedFile(context, oldKey)
                     val moved = readFrom(from).mapNotNull { item ->
-                        remapSpine(item.position.chapter)?.let { item.copy(position = ReaderPosition(it, item.position.offset)) }
+                        remapSpine(item.position.chapter)?.let {
+                            val (start, end) = moveText(it, item.position.offset, item.endOffset)
+                            val stays = start == item.position.offset && end == item.endOffset
+                            item.copy(
+                                position = ReaderPosition(it, start),
+                                endOffset = end,
+                                updatedAt = if (stays) item.updatedAt else System.currentTimeMillis(),
+                            )
+                        }
                     }
                     if (moved.isNotEmpty()) {
                         val to = savedFile(context, newKey)

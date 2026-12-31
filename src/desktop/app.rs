@@ -644,6 +644,10 @@ pub struct YeduApp {
     pub jj_novel: Option<JjwxcNovelPreview>,
     pub jj_selected_chapters: HashSet<u32>,
     pub jj_include_notes: bool,
+    /// The author's blank lines, in the book shown now.
+    pub jj_blank_lines: bool,
+    /// The user's last choice of them, for books not yet in the Library.
+    pub jj_blank_lines_new: bool,
     pub jj_loading: bool,
     pub jj_signed_in: bool,
     pub jj_session_checked: bool,
@@ -2329,6 +2333,8 @@ impl YeduApp {
             jj_novel: None,
             jj_selected_chapters: HashSet::new(),
             jj_include_notes: catalogue.include_notes.unwrap_or(true),
+            jj_blank_lines: catalogue.blank_lines.unwrap_or(true),
+            jj_blank_lines_new: catalogue.blank_lines.unwrap_or(true),
             jj_loading: false,
             jj_signed_in: false,
             jj_session_checked: false,
@@ -2800,6 +2806,7 @@ mod import_tests {
             sort: super::DuSort::Newest,
             hide_imported: true,
             include_notes: Some(false),
+            blank_lines: Some(false),
             duru_hide_imported: true,
         };
         let saved: super::CataloguePrefs =
@@ -2808,6 +2815,7 @@ mod import_tests {
         assert_eq!(saved.sort, prefs.sort);
         assert_eq!(saved.kind, prefs.kind);
         assert_eq!(saved.include_notes, Some(false));
+        assert_eq!(saved.blank_lines, Some(false));
         assert!(saved.hide_imported && saved.duru_hide_imported);
     }
 

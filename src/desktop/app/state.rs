@@ -565,6 +565,7 @@ pub(super) struct CataloguePrefs {
     pub(super) sort: DuSort,
     pub(super) hide_imported: bool,
     pub(super) include_notes: Option<bool>,
+    pub(super) blank_lines: Option<bool>,
     pub(super) duru_hide_imported: bool,
 }
 

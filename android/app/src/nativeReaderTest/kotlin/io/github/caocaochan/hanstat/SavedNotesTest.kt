@@ -2,6 +2,7 @@ package io.github.caocaochan.hanstat
 
 import android.app.Application
 import androidx.test.platform.app.InstrumentationRegistry
+import io.github.caocaochan.hanstat.readerbridge.SourcePosition
 import java.io.File
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -31,13 +32,20 @@ class SavedNotesTest {
         val passage = ReaderSavedItem(ReaderPosition(1, 4), 9, "江面起雾时", "fog", "p", updatedAt = 10L)
         val gone = ReaderSavedItem(ReaderPosition(2, 0), 0, null, "gone", "g", updatedAt = 10L)
         ReaderSavedItems.mergeBookSavedItems(target, old.positionKey, listOf(passage, gone))
-        // A chapter was put in front, and the last one was taken out.
-        val new = library.importRebuiltEdition(text("new.txt", 4), "rebuilt.txt", old.id) { if (it == 2) null else it + 1 }
+        PrivateLibrary(target).savePlace(old, ImportedPlace(SourcePosition(1u, 6u), 40, 10L, "r", null), commit = true)
+        // A chapter was put in front, the last one was taken out, and text was put back before the passage.
+        val new = library.importRebuiltEdition(
+            text("new.txt", 4), "rebuilt.txt", old.id,
+            moveText = { spine, start, end -> if (spine == 2) start + 3 to end + 3 else start to end },
+        ) { if (it == 2) null else it + 1 }
         try {
             assertTrue(old.id != new.id)
             val (found, failed) = ReaderSavedItems.readAll(target, listOf(old.positionKey, new.positionKey))
             assertEquals(0, failed)
-            assertEquals(mapOf(new.positionKey to listOf(passage.copy(position = ReaderPosition(2, 4)))), found)
+            val moved = found.getValue(new.positionKey).single()
+            assertTrue(moved.updatedAt > 10L)
+            assertEquals(passage.copy(position = ReaderPosition(2, 7), endOffset = 12, updatedAt = moved.updatedAt), moved)
+            assertEquals(SourcePosition(2u, 9u), PrivateLibrary(target).place(new)?.position)
 
             assertTrue(ReaderSavedItems.setNote(target, new.positionKey, "p", "lamp"))
             val edited = ReaderSavedItems.readBookSavedItems(target, new.positionKey).single()

@@ -616,23 +616,8 @@ pub fn jjwxc_decode_font_exact(
 }
 
 #[uniffi::export]
-pub fn jjwxc_decode_text(raw: String, keys: Vec<u32>, values: Vec<u32>) -> String {
-    let map: HashMap<char, char> = keys
-        .into_iter()
-        .zip(values)
-        .filter_map(|(k, v)| Some((char::from_u32(k)?, char::from_u32(v)?)))
-        .collect();
-    jjwxc::decode_text(&raw, &map)
-}
-
-#[uniffi::export]
 pub fn jjwxc_uncensor(line: String) -> String {
     jjwxc::uncensor(&line)
-}
-
-#[uniffi::export]
-pub fn jjwxc_tidy_line(line: String) -> String {
-    jjwxc::tidy_line(&line)
 }
 
 #[uniffi::export]
@@ -640,13 +625,28 @@ pub fn jjwxc_note_html(page: String) -> String {
     jjwxc::note_html(&page)
 }
 
+/// A chapter's text and note from its HTML. An empty line is a blank line the
+/// author left. `keys` and `values`: the font's code points and what they show.
 #[uniffi::export]
-pub fn jjwxc_split_note(lines: Vec<String>, note: Vec<String>) -> JjwxcCleanChapterResult {
-    let t = jjwxc::split_note(lines, note);
-    JjwxcCleanChapterResult {
+pub fn jjwxc_clean_chapter(
+    story_html: String,
+    note_html: String,
+    keys: Vec<u32>,
+    values: Vec<u32>,
+) -> Result<JjwxcCleanChapterResult, ReaderError> {
+    let t = jjwxc::clean_chapter_html(&story_html, &note_html, &glyph_map(keys, values))
+        .map_err(|detail| ReaderError::Open { detail })?;
+    Ok(JjwxcCleanChapterResult {
         lines: t.lines,
         note: t.note,
-    }
+    })
+}
+
+fn glyph_map(keys: Vec<u32>, values: Vec<u32>) -> HashMap<char, char> {
+    keys.into_iter()
+        .zip(values)
+        .filter_map(|(k, v)| Some((char::from_u32(k)?, char::from_u32(v)?)))
+        .collect()
 }
 
 #[uniffi::export]
@@ -674,18 +674,59 @@ pub fn jjwxc_chinese_numeral(n: u32) -> String {
     jjwxc::chinese_numeral(n)
 }
 
+impl From<JjwxcChapterRecord> for jjwxc::ChapterInfo {
+    fn from(info: JjwxcChapterRecord) -> Self {
+        Self {
+            number: info.number,
+            name: info.name,
+            summary: info.summary,
+            words: info.words,
+            vip: info.vip,
+            available: info.available,
+            ordinal: info.ordinal,
+        }
+    }
+}
+
+/// See [`jjwxc::text_moves`]: from `from` on, up to the next, the text of a
+/// chapter fetched again is `by` characters further on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct JjwxcTextMove {
+    pub from: u32,
+    pub by: i32,
+}
+
+/// `old` and `new`: the chapter as it was and is, with the note shown with it.
+#[uniffi::export]
+pub fn jjwxc_text_moves(
+    old: JjwxcEpubChapterInput,
+    new: JjwxcEpubChapterInput,
+) -> Vec<JjwxcTextMove> {
+    let moves = jjwxc::text_moves(
+        &new.info.into(),
+        (&old.paragraphs, &old.note),
+        (&new.paragraphs, &new.note),
+    );
+    moves
+        .into_iter()
+        .map(|(from, by)| JjwxcTextMove { from, by })
+        .collect()
+}
+
+/// The start and the end of a passage after `moves`; a place is one with both
+/// the same.
+#[uniffi::export]
+pub fn jjwxc_moved(moves: Vec<JjwxcTextMove>, start: u32, end: u32) -> Vec<u32> {
+    let moves: Vec<_> = moves.into_iter().map(|m| (m.from, m.by)).collect();
+    vec![
+        jjwxc::moved(&moves, start),
+        jjwxc::moved_end(&moves, start, end),
+    ]
+}
+
 #[uniffi::export]
 pub fn jjwxc_heading(info: JjwxcChapterRecord) -> JjwxcHeadingRecord {
-    let ci = jjwxc::ChapterInfo {
-        number: info.number,
-        name: info.name,
-        summary: info.summary,
-        words: info.words,
-        vip: info.vip,
-        available: info.available,
-        ordinal: info.ordinal,
-    };
-    let h = jjwxc::Heading::of(&ci);
+    let h = jjwxc::Heading::of(&info.into());
     let toc_label = h.toc_label();
     JjwxcHeadingRecord {
         label: h.label,
@@ -712,37 +753,11 @@ pub fn jjwxc_build_epub(
         intro: novel.intro,
         tags: novel.tags,
         status: novel.status,
-        chapters: novel
-            .chapters
-            .into_iter()
-            .map(|c| jjwxc::ChapterInfo {
-                number: c.number,
-                name: c.name,
-                summary: c.summary,
-                words: c.words,
-                vip: c.vip,
-                available: c.available,
-                ordinal: c.ordinal,
-            })
-            .collect(),
+        chapters: novel.chapters.into_iter().map(Into::into).collect(),
     };
     let owned: Vec<(jjwxc::ChapterInfo, Vec<String>, Vec<String>)> = chapters
         .into_iter()
-        .map(|ch| {
-            (
-                jjwxc::ChapterInfo {
-                    number: ch.info.number,
-                    name: ch.info.name,
-                    summary: ch.info.summary,
-                    words: ch.info.words,
-                    vip: ch.info.vip,
-                    available: ch.info.available,
-                    ordinal: ch.info.ordinal,
-                },
-                ch.paragraphs,
-                ch.note,
-            )
-        })
+        .map(|ch| (jjwxc::ChapterInfo::from(ch.info), ch.paragraphs, ch.note))
         .collect();
     let mut borrowed: Vec<jjwxc::Chapter<'_>> = owned
         .iter()

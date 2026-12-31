@@ -1,5 +1,6 @@
 package io.github.caocaochan.hanstat.jjwxc
 
+import io.github.caocaochan.hanstat.readerbridge.JjwxcTextMove
 import io.github.caocaochan.hanstat.PagedLazyColumn
 import io.github.caocaochan.hanstat.PagedColumn
 import android.graphics.BitmapFactory
@@ -927,8 +928,11 @@ private fun ChapterScreen(
     val libraryIds = offlineLibrary.books.map { it.id }.toSet()
     var state by remember { mutableStateOf<JjwxcBookState?>(null) }
     var cover by remember { mutableStateOf<ImageBitmap?>(null) }
+    var incomplete by remember { mutableStateOf(emptyList<Int>()) }
     LaunchedEffect(novel.id) {
-        state = withContext(Dispatchers.IO) { store.state(novel.id) }
+        val saved = withContext(Dispatchers.IO) { store.state(novel.id)?.let { it to store.incomplete(it, novel) } }
+        incomplete = saved?.second.orEmpty()
+        state = saved?.first
         cover = withContext(Dispatchers.IO) {
             val bytes = store.cover(novel.id) ?: novel.coverUrl?.let(client::fetchCover)?.also { store.saveCover(novel.id, it) }
             bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
@@ -943,15 +947,19 @@ private fun ChapterScreen(
     // The book's own choice when it's in the library, otherwise the user's last persisted preference.
     var notes by remember(novel.id, inLibrary?.notes) { mutableStateOf(inLibrary?.notes ?: store.lastIncludeNotes()) }
     val notesChanged = inLibrary != null && inLibrary.notes != notes
+    var blankLines by remember(novel.id, inLibrary?.blankLines) { mutableStateOf(inLibrary?.blankLines ?: store.lastBlankLines()) }
+    val blankLinesChanged = inLibrary != null && inLibrary.blankLines != blankLines
+    val again = inLibrary?.fetchAgain(incomplete, novel, adding = selected.isNotEmpty(), notes, blankLines).orEmpty()
+    val bookChanges = notesChanged || blankLinesChanged || again.isNotEmpty()
 
     fun start() {
         val chosen = novel.chapters.filter { it.number in selected }
-        if (chosen.isEmpty() && !notesChanged) return
+        if (chosen.isEmpty() && !bookChanges) return
         stopRequested = false
         onStart()
         scope.launch {
             val result = runCatching {
-                download(novel, chosen, inLibrary, client, store, web, offlineLibrary, notes,
+                download(novel, chosen, inLibrary, client, store, web, offlineLibrary, notes, blankLines, again,
                     onProgress = { progress = it }, shouldStop = { stopRequested })
             }
             progress = null
@@ -1105,10 +1113,44 @@ private fun ChapterScreen(
                 )
             }
         }
+        Row(
+            Modifier.fillMaxWidth()
+                .clickable {
+                    val next = !blankLines
+                    blankLines = next
+                    store.saveLastBlankLines(next)
+                }
+                .padding(start = 8.dp, end = 20.dp, top = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Checkbox(checked = blankLines, onCheckedChange = null, modifier = Modifier.padding(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text("Keep the author’s blank lines", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    if (again.isEmpty() || !blankLinesChanged) "The blank lines between groups of paragraphs."
+                    else "Downloads ${chapters(again.size)} in the book again. Your place, notes and statistics stay.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = p.muted,
+                )
+            }
+        }
+        if (again.isNotEmpty() && !blankLinesChanged) {
+            Text(
+                "${chapters(again.size)} in the book can miss pieces of sentences that earlier versions of 夜读 did not see. " +
+                    "Downloading again puts them back. Your place, notes and statistics stay.",
+                style = MaterialTheme.typography.bodySmall,
+                color = p.muted,
+                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 4.dp),
+            )
+        }
         Box(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 12.dp)) {
-            Button(enabled = selected.isNotEmpty() || notesChanged, onClick = ::start, modifier = Modifier.fillMaxWidth()) {
+            Button(enabled = selected.isNotEmpty() || bookChanges, onClick = ::start, modifier = Modifier.fillMaxWidth()) {
                 Text(
                     when {
+                        selected.isEmpty() && notesChanged && blankLinesChanged -> "Update the book"
+                        selected.isEmpty() && blankLinesChanged ->
+                            if (blankLines) "Add blank lines to the book" else "Take blank lines out of the book"
+                        selected.isEmpty() && again.isNotEmpty() -> "Repair ${chapters(again.size)}"
                         selected.isEmpty() && notesChanged ->
                             if (notes) "Add the author’s notes to the book" else "Take the author’s notes out of the book"
                         selected.isEmpty() && selectable.isEmpty() -> "Every chapter is in the book"
@@ -1122,6 +1164,8 @@ private fun ChapterScreen(
     }
 }
 
+private fun chapters(count: Int) = "$count chapter${if (count == 1) "" else "s"}"
+
 private data class DownloadResult(val bookId: String?, val message: String, val problem: Boolean, val signInNeeded: Boolean)
 
 private suspend fun download(
@@ -1133,19 +1177,24 @@ private suspend fun download(
     web: WebView,
     offlineLibrary: OfflineLibraryModel,
     notes: Boolean,
+    blankLines: Boolean,
+    again: List<Int>,
     onProgress: (Progress) -> Unit,
     shouldStop: () -> Boolean,
 ): DownloadResult {
     val inBook = previous?.chapters.orEmpty().toSet()
     val byNumber = novel.chapters.associateBy { it.number }
     // Chapters already in the book whose saved text is gone are fetched again so the rebuild keeps
-    // them; with notes, so are those saved before notes were kept.
-    fun missing(n: Int) = store.chapter(novel.id, n) == null || (notes && store.note(novel.id, n) == null)
+    // them; with notes, so are those saved before notes were kept, and [again] to get
+    // what an earlier version left out.
+    fun missing(n: Int) = store.chapter(novel.id, n) == null || (notes && store.note(novel.id, n) == null) ||
+        (n in again && !store.isComplete(novel.id, n))
     val refetch = withContext(Dispatchers.IO) { inBook.filter(::missing) }
     val targets = (chosen.map { it.number } + refetch).distinct().sorted().mapNotNull { byNumber[it] }
     val added = ArrayList<Int>()
     val notBought = ArrayList<Int>()
     val failed = ArrayList<Int>()
+    val moves = HashMap<Int, List<JjwxcTextMove>>()
     var signInNeeded = false
     var rateLimited = false
     var lastNetwork = 0L
@@ -1175,6 +1224,15 @@ private suspend fun download(
             when (result) {
                 is JjwxcFetch.Ok -> {
                     withContext(Dispatchers.IO) {
+                        if (previous != null && chapter.number in inBook) {
+                            store.chapter(novel.id, chapter.number)?.let { old ->
+                                val oldNote = if (previous.notes) store.note(novel.id, chapter.number).orEmpty() else emptyList()
+                                moves[chapter.number] = JjwxcEpub.textMoves(
+                                    JjwxcEpubChapter(chapter, old, oldNote),
+                                    JjwxcEpubChapter(chapter, result.paragraphs, if (notes) result.note else emptyList()),
+                                )
+                            }
+                        }
                         store.saveChapter(novel.id, chapter.number, result.paragraphs)
                         store.saveNote(novel.id, chapter.number, result.note)
                     }
@@ -1214,11 +1272,17 @@ private suspend fun download(
     val newOnes = finalNumbers.filter { it !in inBook }
     var bookId = previous?.bookId
     val notesChanged = previous != null && previous.notes != notes
-    if (newOnes.isNotEmpty() || notesChanged || (previous == null && finalNumbers.isNotEmpty())) {
+    // Turning them on changes nothing while no chapter could be fetched again.
+    val blankLinesChanged = previous != null && withContext(Dispatchers.IO) {
+        previous.blankLines != blankLines && (!blankLines || inBook.any { store.isComplete(novel.id, it) })
+    }
+    val repaired = withContext(Dispatchers.IO) { again.count { store.isComplete(novel.id, it) } }
+    if (newOnes.isNotEmpty() || notesChanged || blankLinesChanged || repaired > 0 || (previous == null && finalNumbers.isNotEmpty())) {
         val built = withContext(Dispatchers.IO) {
+            fun shown(lines: List<String>) = if (blankLines) lines else lines.filter { it.isNotEmpty() }
             val chapters = finalNumbers.mapNotNull { n ->
                 store.chapter(novel.id, n)?.let {
-                    JjwxcEpubChapter(byNumber.getValue(n), it, if (notes) store.note(novel.id, n).orEmpty() else emptyList())
+                    JjwxcEpubChapter(byNumber.getValue(n), shown(it), if (notes) shown(store.note(novel.id, n).orEmpty()) else emptyList())
                 }
             }
             val cover = store.cover(novel.id) ?: novel.coverUrl?.let(client::fetchCover)?.also { store.saveCover(novel.id, it) }
@@ -1227,15 +1291,17 @@ private suspend fun download(
         }
         val (epub, numbers) = built
         val oldSpine = previous?.spine.orEmpty()
+        val spineMoves = moves.mapKeys { (number, _) -> epub.spine.indexOf(JjwxcEpub.chapterId(number)) }
         val book = offlineLibrary.importRebuiltEdition(
             epubFile = epub.file,
             filename = novel.title.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().ifEmpty { "jjwxc-${novel.id}" } + ".epub",
             previousId = previous?.bookId,
             remapSpine = { old -> oldSpine.getOrNull(old)?.let { id -> epub.spine.indexOf(id).takeIf { it >= 0 } } },
+            moveText = { spine, start, end -> spineMoves[spine]?.let { JjwxcEpub.moved(it, start, end) } ?: (start to end) },
         )
         bookId = book.id
         withContext(Dispatchers.IO) {
-            store.saveState(JjwxcBookState(novel.id, novel.title, novel.author, book.id, numbers, epub.spine, notes))
+            store.saveState(JjwxcBookState(novel.id, novel.title, novel.author, book.id, numbers, epub.spine, notes, blankLines))
         }
     }
 
@@ -1244,8 +1310,11 @@ private suspend fun download(
         when {
             newOnes.isNotEmpty() && inBook.isEmpty() -> add("Added 《${novel.title}》 to your library with ${newOnes.size} chapter${if (newOnes.size == 1) "" else "s"}.")
             newOnes.isNotEmpty() -> add("Added ${newOnes.size} chapter${if (newOnes.size == 1) "" else "s"} to 《${novel.title}》.")
-            notesChanged && notes -> add("Added the author’s notes to the book.")
-            notesChanged -> add("Took the author’s notes out of the book.")
+            notesChanged || blankLinesChanged -> {
+                if (notesChanged) add(if (notes) "Added the author’s notes to the book." else "Took the author’s notes out of the book.")
+                if (blankLinesChanged) add(if (blankLines) "Added the author’s blank lines to the book." else "Took the author’s blank lines out of the book.")
+            }
+            repaired > 0 -> add("Repaired ${chapters(repaired)} of the book.")
             else -> add("No new chapters were added.")
         }
         if (notBought.isNotEmpty()) add("Not bought on JJWXC: ${list(notBought)}.")
@@ -1257,7 +1326,7 @@ private suspend fun download(
     return DownloadResult(
         bookId = bookId,
         message = lines.joinToString("\n"),
-        problem = (newOnes.isEmpty() && !notesChanged) || notBought.isNotEmpty() || failed.isNotEmpty() || rateLimited || signInNeeded,
+        problem = (newOnes.isEmpty() && !notesChanged && !blankLinesChanged && repaired == 0) || notBought.isNotEmpty() || failed.isNotEmpty() || rateLimited || signInNeeded,
         signInNeeded = signInNeeded && newOnes.isEmpty(),
     )
 }

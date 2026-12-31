@@ -69,9 +69,42 @@ pub const VIP_PROBE_JS: &str = r#"(() => {
   const t = (li.textContent || '').trim();
   if (!t || t.includes('vip内容加载中') || t.length < 40) return { status: 'waiting' };
   if (t.includes('vip内容加载失败') || t.includes('vip内容解码错误')) return { status: 'error', detail: t.slice(0, 80) };
+  // The text comes before the author's note, which is further down the page.
+  if (document.readyState === 'loading') return { status: 'waiting' };
   const m = (document.documentElement.innerHTML || '').match(/jjwxcfont_[a-zA-Z0-9_]+/);
+  // Some of the text is not in the page but in its styles, as what `::before`
+  // and `::after` of a few <span>s show. Which pieces changes over time.
+  let found = false;
+  const shownBy = (e, which) => {
+    const s = getComputedStyle(e, which);
+    if (s.display === 'none' || s.visibility === 'hidden') return '';
+    let out = '';
+    for (const m of s.content.matchAll(/"((?:[^"\\]|\\[\s\S])*)"|attr\(\s*([\w-]+)\s*\)/g)) {
+      out += m[2] ? e.getAttribute(m[2]) || '' : m[1].replace(/\\(?:([0-9a-fA-F]{1,6})\s?|([\s\S]))/g,
+        (_, hex, c) => hex ? String.fromCodePoint(parseInt(hex, 16)) : c);
+    }
+    if (out) found = true;
+    return out;
+  };
+  const whole = (root) => {
+    const copy = root.cloneNode(true);
+    const to = copy.querySelectorAll('*');
+    root.querySelectorAll('*').forEach((e, i) => {
+      if (getComputedStyle(e).display === 'none') return;
+      const before = shownBy(e, '::before'), after = shownBy(e, '::after');
+      if (before) to[i].prepend(before);
+      if (after) to[i].append(after);
+    });
+    return copy.innerHTML || '';
+  };
+  const html = whole(li);
+  if (!found && li.querySelector('span[class^="c_"]')) {
+    // The styles may still be on their way.
+    window.__yeduStyles = window.__yeduStyles || Date.now();
+    if (Date.now() - window.__yeduStyles < 3000) return { status: 'waiting' };
+  }
   const note = document.getElementById('note_str');
-  return { status: 'ok', html: li.innerHTML, note: note ? note.innerHTML || '' : '', font: m ? m[0] : '' };
+  return { status: 'ok', html, note: note ? whole(note) : '', font: m ? m[0] : '' };
 })()"#;
 
 /// Bundled `glyf` SHA-256 prefix -> character map (200 glyphs, shared by desktop and Android).
@@ -109,6 +142,8 @@ pub struct Novel {
     pub chapters: Vec<ChapterInfo>,
 }
 
+/// A chapter's text and author's note, one paragraph per line. An empty line
+/// is a blank line the author left: never two in a row, first or last.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Text {
     pub lines: Vec<String>,
@@ -261,11 +296,24 @@ pub fn split_note(mut lines: Vec<String>, note: Vec<String>) -> Text {
         }
         inline.extend(tail.into_iter().skip(1));
     }
+    trim_blank(&mut lines);
+    trim_blank(&mut inline);
     inline.extend(note);
     Text {
         lines,
         note: inline,
     }
+}
+
+/// Drop the blank lines a text starts and ends with.
+fn trim_blank(lines: &mut Vec<String>) {
+    let end = lines
+        .iter()
+        .rposition(|l| !l.is_empty())
+        .map_or(0, |i| i + 1);
+    lines.truncate(end);
+    let start = lines.iter().position(|l| !l.is_empty()).unwrap_or(0);
+    lines.drain(..start);
 }
 
 pub fn is_watermark(line: &str) -> bool {
@@ -281,25 +329,47 @@ pub fn decode_text(raw: &str, map: &HashMap<char, char>) -> String {
 }
 
 /// Apply `map`, clean watermarks/commas/censorship, and split inline author's notes.
+/// The author's blank lines stay, as empty lines (see [`Text`]).
 pub fn clean_chapter_html(
     story_html: &str,
     note_html_str: &str,
     map: &HashMap<char, char>,
 ) -> Result<Text, String> {
-    let raw = html_lines(story_html);
-    if raw.is_empty() {
+    let raw = lines_with_blanks(story_html);
+    if raw.iter().all(String::is_empty) {
         return Err("empty chapter".to_owned());
     }
-    let raw_note = html_lines(note_html_str);
-    let clean = |lines: &[String]| -> Vec<String> {
-        lines
-            .iter()
-            .map(|l| decode_text(l, map))
-            .map(|l| tidy_line(l.trim_matches([' ', '\t', '\u{a0}', '\u{3000}'])))
-            .filter(|l| !l.is_empty() && !is_watermark(l))
-            .collect()
-    };
-    Ok(split_note(clean(&raw), clean(&raw_note)))
+    let raw_note = lines_with_blanks(note_html_str);
+    Ok(split_note(
+        clean_lines(&raw, map),
+        clean_lines(&raw_note, map),
+    ))
+}
+
+/// Decoded and tidied lines without watermarks. Blank lines in a row become
+/// one; those around a watermark go with it, as do the first and last.
+fn clean_lines(raw: &[String], map: &HashMap<char, char>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(raw.len());
+    let mut after_watermark = false;
+    for l in raw {
+        let l = decode_text(l, map);
+        let l = tidy_line(l.trim_matches([' ', '\t', '\u{a0}', '\u{3000}']));
+        if l.is_empty() {
+            if !after_watermark && out.last().is_some_and(|p| !p.is_empty()) {
+                out.push(l);
+            }
+        } else if is_watermark(&l) {
+            if out.last().is_some_and(String::is_empty) {
+                out.pop();
+            }
+            after_watermark = true;
+        } else {
+            out.push(l);
+            after_watermark = false;
+        }
+    }
+    trim_blank(&mut out);
+    out
 }
 
 /// Decode all exact `glyf` SHA-256 matches from a JJWXC TTF font and return
@@ -691,18 +761,46 @@ pub fn tidy_line(line: &str) -> String {
 
 /// Lines of an HTML fragment split at `<br>`/`</p>`/`</div>`, tags dropped, entities decoded.
 pub fn html_lines(html: &str) -> Vec<String> {
+    let mut lines = lines_with_blanks(html);
+    lines.retain(|l| !l.is_empty());
+    lines
+}
+
+/// [`html_lines`] with an empty line for each blank line a browser shows: an
+/// empty line ended by `<br>`, or a block holding only spaces. Line breaks in
+/// the HTML source and the end of a block add none.
+fn lines_with_blanks(html: &str) -> Vec<String> {
     static SCRIPT: LazyLock<Regex> = LazyLock::new(|| re(r"(?is)<script[^>]*>.*?</script>"));
     static STYLE: LazyLock<Regex> = LazyLock::new(|| re(r"(?is)<style[^>]*>.*?</style>"));
     static BREAK: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)<br\s*/?>|</p\s*>|</div\s*>"));
+    fn push(out: &mut Vec<String>, html: &str, ended_by_br: bool) {
+        let text = decode_entities(&strip_tags(html));
+        let before = out.len();
+        out.extend(
+            text.split('\n')
+                .map(|l| l.trim_matches([' ', '\t', '\r', '\u{a0}', '\u{3000}']))
+                .filter(|l| !l.is_empty())
+                .map(str::to_owned),
+        );
+        let spaces = || html.contains("&nbsp;") || text.contains(['\u{a0}', '\u{3000}']);
+        if out.len() == before && (ended_by_br || spaces()) {
+            out.push(String::new());
+        }
+    }
     let cleaned = SCRIPT.replace_all(html, "");
     let cleaned = STYLE.replace_all(&cleaned, "");
-    let cleaned = BREAK.replace_all(&cleaned, "\n");
-    decode_entities(&strip_tags(&cleaned))
-        .split('\n')
-        .map(|l| l.trim_matches([' ', '\t', '\r', '\u{a0}', '\u{3000}']))
-        .filter(|l| !l.is_empty())
-        .map(str::to_owned)
-        .collect()
+    let mut out = Vec::new();
+    let mut at = 0;
+    for m in BREAK.find_iter(&cleaned) {
+        push(
+            &mut out,
+            &cleaned[at..m.start()],
+            !m.as_str().starts_with("</"),
+        );
+        at = m.end();
+    }
+    push(&mut out, &cleaned[at..], false);
+    out
 }
 
 pub fn plain_text(html: &str) -> String {
@@ -1094,36 +1192,246 @@ fn chapter_page(h: &Heading, paragraphs: &[String], note: &[String]) -> String {
         b.push_str(&format!("<p class=\"chapter-summary\">{}</p>\n", x(s)));
     }
     b.push_str("<hr class=\"rule\"/>\n</header>\n");
+    let spaced = blank_lines_are_spacing(paragraphs, MIN_SPACED_BREAKS);
+    let mut gap = Gap::default();
     for line in paragraphs {
+        if line.is_empty() {
+            gap.blank();
+            continue;
+        }
         match banner(line) {
-            None => b.push_str(&format!("<p>{}</p>\n", x(&tidy_line(line)))),
-            Some(t) if t.is_empty() => b.push_str("<p class=\"break\">※</p>\n"),
-            Some(t) => b.push_str(&format!("<p class=\"banner\">{}</p>\n", x(&t))),
+            None => {
+                b.push_str(&gap.paragraph(!spaced, &tidy_line(line)));
+            }
+            Some(t) => {
+                gap.ornament();
+                b.push_str(&if t.is_empty() {
+                    "<p class=\"break\">※</p>\n".to_owned()
+                } else {
+                    format!("<p class=\"banner\">{}</p>\n", x(&t))
+                });
+            }
         }
     }
-    b.push_str(&note_block(note));
+    b.push_str(&note_block(note, spaced));
     b.push_str("</section>\n");
     xhtml(&h.toc_label(), "chapter", &b, "../styles/book.css")
 }
 
-fn note_block(note: &[String]) -> String {
+/// How a chapter's text moved when it was fetched again: from each position
+/// on, up to the next, the text is so many characters further on.
+pub type TextMoves = Vec<(u32, i32)>;
+
+/// The [`TextMoves`] between two versions of a chapter, each its lines and the
+/// author's note shown with it. None if they have too little in common.
+pub fn text_moves(
+    info: &ChapterInfo,
+    old: (&[String], &[String]),
+    new: (&[String], &[String]),
+) -> TextMoves {
+    let mut out = TextMoves::new();
+    let (mut start, mut by) = (0, 0);
+    // The note on its own: it may be all new or gone.
+    for (old, new) in [
+        (text_chars(info, old.0), text_chars(info, new.0)),
+        (note_chars(old.1), note_chars(new.1)),
+    ] {
+        let before = by;
+        let mut moved = |from: u32, by: i32| match out.last_mut() {
+            Some(last) if last.0 == from => last.1 = by,
+            _ => out.push((from, by)),
+        };
+        for (at, change) in edits(&old, &new) {
+            by += change;
+            // What was taken out moves only the text behind it.
+            moved(start + at as u32 + u32::from(change < 0), by);
+        }
+        start += old.len() as u32;
+        let end = before + new.len() as i32 - old.len() as i32;
+        if by != end {
+            by = end;
+            moved(start, by);
+        }
+    }
+    out
+}
+
+/// Where a position in the old text is in the new one.
+pub fn moved(moves: &[(u32, i32)], at: u32) -> u32 {
+    let next = moves.partition_point(|m| m.0 <= at);
+    let by = next.checked_sub(1).map_or(0, |i| moves[i].1);
+    at.saturating_add_signed(by)
+}
+
+/// [`moved`] for the end of a passage: text put in right behind it stays out.
+pub fn moved_end(moves: &[(u32, i32)], start: u32, end: u32) -> u32 {
+    if end > start {
+        moved(moves, end - 1) + 1
+    } else {
+        moved(moves, end)
+    }
+}
+
+/// The headings and text of a [`chapter_page`] as the readers count them.
+fn text_chars(info: &ChapterInfo, lines: &[String]) -> Vec<char> {
+    let h = Heading::of(info);
+    let mut blocks: Vec<String> = h.label.into_iter().collect();
+    blocks.push(h.title);
+    blocks.extend(h.subtitle);
+    blocks.extend(
+        lines
+            .iter()
+            .filter(|l| !l.is_empty())
+            .map(|line| match banner(line) {
+                None => tidy_line(line),
+                Some(t) if t.is_empty() => "※".to_owned(),
+                Some(t) => t,
+            }),
+    );
+    counted(&blocks)
+}
+
+/// The author's note of a [`chapter_page`], which stands after its text.
+fn note_chars(note: &[String]) -> Vec<char> {
+    let lines = note.iter().filter(|l| !l.is_empty());
+    let mut blocks: Vec<String> = lines.cloned().collect();
+    if !blocks.is_empty() {
+        blocks.insert(0, "作者有话说".to_owned());
+    }
+    counted(&blocks)
+}
+
+/// The readers put a `'\0'` after each block.
+fn counted(blocks: &[String]) -> Vec<char> {
+    blocks
+        .iter()
+        .flat_map(|b| b.chars().chain(['\0']))
+        .collect()
+}
+
+/// The characters to put in (1) before a position of `a` or to take out (-1)
+/// at it to get `b`, in order: the shortest such list (Myers, "An O(ND)
+/// Difference Algorithm", 1986). Empty beyond [`MAX_EDITS`].
+fn edits(a: &[char], b: &[char]) -> Vec<(usize, i32)> {
+    const MAX_EDITS: i32 = 2000;
+    let (n, m) = (a.len() as i32, b.len() as i32);
+    let max = MAX_EDITS.min(n + m);
+    let mid = max + 1;
+    let mut far = vec![0i32; 2 * mid as usize + 1];
+    // `far` around its middle before each round, to walk back through.
+    let mut rounds: Vec<Vec<i32>> = Vec::new();
+    let down =
+        |far: &dyn Fn(i32) -> i32, k: i32, d: i32| k == -d || (k != d && far(k - 1) < far(k + 1));
+    for d in 0..=max {
+        rounds.push(far[(mid - d - 1) as usize..=(mid + d + 1) as usize].to_vec());
+        for k in (-d..=d).step_by(2) {
+            let at = |k: i32| far[(mid + k) as usize];
+            let mut x = if down(&at, k, d) {
+                at(k + 1)
+            } else {
+                at(k - 1) + 1
+            };
+            while x < n && x - k < m && x >= 0 && x >= k && a[x as usize] == b[(x - k) as usize] {
+                x += 1;
+            }
+            far[(mid + k) as usize] = x;
+            if x < n || x - k < m {
+                continue;
+            }
+            let mut out = Vec::with_capacity(d as usize);
+            let mut k = k;
+            for d in (1..=d).rev() {
+                let round = &rounds[d as usize];
+                let at = |k: i32| round[(k + d + 1) as usize];
+                if down(&at, k, d) {
+                    k += 1;
+                    out.push((at(k) as usize, 1));
+                } else {
+                    k -= 1;
+                    out.push((at(k) as usize, -1));
+                }
+            }
+            out.reverse();
+            return out;
+        }
+    }
+    Vec::new()
+}
+
+/// The breaks a text needs before blank lines at nearly all of them can be
+/// told from a few that happen to be everywhere.
+const MIN_SPACED_BREAKS: usize = 10;
+
+/// Whether the blank lines only space the paragraphs out: they stand at 90%
+/// or more of its breaks. In chapters of 13 novels they stood either at all
+/// breaks (4 novels) or at 29 to 72% of them, between groups of paragraphs.
+fn blank_lines_are_spacing(lines: &[String], min_breaks: usize) -> bool {
+    let blank = lines.iter().filter(|l| l.is_empty()).count();
+    let breaks = (lines.len() - blank).saturating_sub(1);
+    breaks >= min_breaks && blank * 10 >= breaks * 9
+}
+
+/// Where the author's blank lines go: the paragraph after one is in a block
+/// with a margin in [`CSS`]. The readers put their paragraph spacing in place
+/// of a paragraph's own margin, so it has to be a block around it. An empty
+/// paragraph would add text to the chapter and move the places saved in it.
+/// Next to a ※ or a banner, which part the text already, a blank line adds
+/// nothing.
+#[derive(Default)]
+struct Gap {
+    after_text: bool,
+    blank: bool,
+}
+
+impl Gap {
+    fn blank(&mut self) {
+        self.blank = true;
+    }
+
+    fn ornament(&mut self) {
+        *self = Gap::default();
+    }
+
+    /// The next paragraph's HTML.
+    fn paragraph(&mut self, keep: bool, text: &str) -> String {
+        let gap = keep && self.blank && self.after_text;
+        *self = Gap {
+            after_text: true,
+            blank: false,
+        };
+        let p = format!("<p>{}</p>", x(text));
+        if gap {
+            format!("<div class=\"gap\">{p}</div>\n")
+        } else {
+            format!("{p}\n")
+        }
+    }
+}
+
+/// `spaced`: the blank lines of the chapter's text only space it out.
+fn note_block(note: &[String], spaced: bool) -> String {
     let lines: Vec<String> = note
         .iter()
-        .map(|l| tidy_line(l))
-        .filter(|l| !l.trim().is_empty())
+        .map(|l| tidy_line(l).trim().to_owned())
         .collect();
-    if lines.is_empty() {
+    if lines.iter().all(String::is_empty) {
         return String::new();
     }
+    // Notes are short: one spaced out like its chapter is only spaced too.
+    let spaced = blank_lines_are_spacing(&lines, if spaced { 1 } else { MIN_SPACED_BREAKS });
     let mut b = format!(
         "<aside class=\"author-note\" {}=\"true\">\n<p class=\"author-note-label\">作者有话说</p>\n",
         hanstat_reading_core::tree::UNCOUNTED_ATTR
     );
+    let mut gap = Gap::default();
     for line in &lines {
-        if banner(line).is_some_and(|t| t.is_empty()) {
+        if line.is_empty() {
+            gap.blank();
+        } else if banner(line).is_some_and(|t| t.is_empty()) {
+            gap.ornament();
             b.push_str("<p class=\"break\">※</p>\n");
         } else {
-            b.push_str(&format!("<p>{}</p>\n", x(line)));
+            b.push_str(&gap.paragraph(!spaced, line));
         }
     }
     b.push_str("</aside>\n");
@@ -1205,6 +1513,8 @@ h2.chapter-title { margin: 0 1em; font-size: 1.4em; font-weight: bold; line-heig
 p.chapter-summary { margin: 0.9em 2em 0; font-size: 0.85em; line-height: 1.6; opacity: 0.6; text-indent: 0; text-align: center; }
 p.banner { margin: 1.2em 0; font-size: 0.9em; letter-spacing: 0.05em; opacity: 0.7; text-indent: 0; text-align: center; }
 section.chapter p.break { margin: 1em 0; text-indent: 0; text-align: center; font-size: 0.8em; opacity: 0.45; }
+/* After a blank line the author left: a line and the space between paragraphs */
+div.gap { margin: 2.4em 0 0; }
 hr.rule { width: 2.4em; margin: 1.5em auto 0; border: 0; border-top: 1px solid currentColor; opacity: 0.3; height: 0; }
 
 /* 作者有话说: the author's note after the text, never counted */
@@ -1411,5 +1721,232 @@ mod tests {
         assert_eq!(format_utc_iso(1_765_000_000), "2025-12-06T05:46:40Z");
         assert_eq!(chinese_numeral(105), "一百零五");
         assert_eq!(gb2312_level1().len(), 3755);
+    }
+
+    fn clean(story: &str, note: &str) -> Text {
+        clean_chapter_html(story, note, &HashMap::new()).unwrap()
+    }
+
+    #[test]
+    fn blank_lines_of_the_author_stay() {
+        // As m.jjwxc.net sends it: a line break in the source, then `<br>`s.
+        let t = clean(
+            "\n      　　第一行。<br>　　第二行。<br><br>　　“第三行。”<br>　　<br><br>&nbsp;<br>第四行。<br><br>",
+            "谢谢<br><br>再见<br>",
+        );
+        assert_eq!(
+            t.lines,
+            ["第一行。", "第二行。", "", "“第三行。”", "", "第四行。"]
+        );
+        assert_eq!(t.note, ["谢谢", "", "再见"]);
+        // The end of a block and line breaks in the source are no blank lines.
+        let t = clean(
+            "<div>\n<p>一<br></p>\n<p>二</p>\n</div><p><br/></p><p>三</p><p>　</p><p>四</p>",
+            "",
+        );
+        assert_eq!(t.lines, ["一", "二", "", "三", "", "四"]);
+        assert_eq!(html_lines("一<br><br>二\n三"), ["一", "二", "三"]);
+        assert!(clean_chapter_html("<br><br>　", "", &HashMap::new()).is_err());
+    }
+
+    #[test]
+    fn watermarks_and_inline_notes_leave_no_blank_lines() {
+        let t = clean(
+            "<br>一<br><br>本文内容尽在晋江文学城<br><br>二<br><br>三<br><br>晋江文学城",
+            "",
+        );
+        assert_eq!(t.lines, ["一", "二", "", "三"]);
+        let t = clean(
+            "一<br><br>作者有话要说：<br><br>谢谢<br><br>再见<br><br>",
+            "新的",
+        );
+        assert_eq!(t.lines, ["一"]);
+        assert_eq!(t.note, ["谢谢", "", "再见", "新的"]);
+    }
+
+    fn owned(lines: &[&str]) -> Vec<String> {
+        lines.iter().map(|l| (*l).to_owned()).collect()
+    }
+
+    fn chapter_info() -> ChapterInfo {
+        ChapterInfo {
+            number: 1,
+            name: "初遇".into(),
+            summary: String::new(),
+            words: 0,
+            vip: false,
+            available: true,
+            ordinal: 1,
+        }
+    }
+
+    fn built(paragraphs: &[String], note: &[String]) -> Built {
+        let info = chapter_info();
+        let novel = Novel {
+            id: "1".into(),
+            title: "书".into(),
+            author: "作者".into(),
+            cover_url: None,
+            tagline: String::new(),
+            intro: Vec::new(),
+            tags: Vec::new(),
+            status: String::new(),
+            chapters: vec![info.clone()],
+        };
+        let mut chapters = [Chapter {
+            info: &info,
+            paragraphs,
+            note,
+        }];
+        write_epub(&novel, None, &mut chapters, 0).unwrap()
+    }
+
+    /// The paragraphs of the chapter as both readers get them: the text and
+    /// the room before it, with the chapter's whole text and its length.
+    fn read(name: &str, book: &Built) -> (Vec<(String, f32)>, Vec<char>, u32) {
+        use hanstat_reading_core::{
+            chapter::ChapterDetails, epub::Epub, position::ChapterOffsets, tree,
+        };
+        let dir = std::env::temp_dir().join(format!("hanstat-jjwxc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{name}.epub"));
+        std::fs::write(&path, &book.bytes).unwrap();
+        let epub = Epub::open(&path, Default::default(), Default::default()).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let _ = std::fs::remove_dir(&dir);
+        let doc = epub
+            .spine
+            .iter()
+            .find(|p| p.ends_with("ch0001.xhtml"))
+            .unwrap();
+        let chapter = tree::build(&epub, doc, &mut Default::default());
+        let offsets = ChapterOffsets::new(&chapter.chars);
+        let details = ChapterDetails::build(&chapter, &offsets, &epub.spine);
+        let paragraphs = details
+            .paragraphs
+            .iter()
+            .map(|p| {
+                let from = offsets.to_source(p.start).unwrap() as usize;
+                let text = chapter.chars[from..]
+                    .iter()
+                    .take_while(|c| **c != '\0')
+                    .collect();
+                (text, p.space_before)
+            })
+            .collect();
+        let units = chapter.unit_count();
+        (paragraphs, chapter.chars, units)
+    }
+
+    /// Which pieces of a VIP chapter JJWXC leaves out of its page changes.
+    #[test]
+    fn positions_follow_text_put_back() {
+        let old = owned(&["谷”", "", "花城又抬头，", "他说他是雨师下属。", "随你。"]);
+        let new = owned(&[
+            "谷子道：“怎么办啊！”",
+            "",
+            "花城又抬头，对谢怜笑了。",
+            "他说是下属。",
+            "随你。",
+        ]);
+        let note = owned(&["谢谢"]);
+        let info = chapter_info();
+        let moves = text_moves(&info, (&old, &[]), (&new, &note));
+        let texts = [(&old, &[][..]), (&new, &note[..])].map(|(lines, note)| {
+            let chars = read("moves", &built(lines, note)).1;
+            let mut ours = text_chars(&info, lines);
+            ours.extend(note_chars(note));
+            assert!(ours.starts_with(&chars));
+            chars
+        });
+        let find = |i: usize, s: &str| {
+            let s: Vec<char> = s.chars().collect();
+            texts[i].windows(s.len()).position(|w| w == s).unwrap() as u32
+        };
+        for s in ["初遇", "谷", "”", "花城又抬头，", "他说", "随你。"] {
+            let (was, is, len) = (find(0, s), find(1, s), s.chars().count() as u32);
+            assert_eq!(moved(&moves, was), is, "{s}");
+            assert_eq!(moved_end(&moves, was, was + len), is + len, "{s}");
+        }
+        assert!(text_moves(&info, (&new, &note), (&new, &note)).is_empty());
+        // A long note that is new or gone leaves the text's moves alone.
+        let long = owned(&["后记".repeat(1500).as_str()]);
+        let added = text_moves(&info, (&old, &[]), (&new, &long));
+        let gone = text_moves(&info, (&old, &long), (&new, &[]));
+        for at in 0..text_chars(&info, &old).len() as u32 {
+            let to = moved(&moves, at);
+            assert_eq!((moved(&added, at), moved(&gone, at)), (to, to), "{at}");
+        }
+        assert_eq!(moved(&[], 7), 7);
+    }
+
+    #[test]
+    fn blank_lines_are_room_and_no_text() {
+        let text = owned(&[
+            "一。",
+            "二。",
+            "",
+            "三。",
+            "",
+            "——————",
+            "",
+            "四。",
+            "",
+            "五。",
+        ]);
+        let note = owned(&["谢谢。", "", "再见。"]);
+        let without =
+            |l: &[String]| -> Vec<String> { l.iter().filter(|l| !l.is_empty()).cloned().collect() };
+        let (gaps, chars, units) = read("gaps", &built(&text, &note));
+        let (plain, plain_chars, plain_units) =
+            read("plain", &built(&without(&text), &without(&note)));
+        // Places, highlights and counts are offsets in this text.
+        assert_eq!((chars, units), (plain_chars, plain_units));
+        // So is what the Library analyses.
+        let analysed = |b: Built| -> Vec<Vec<String>> {
+            let book = hanstat_reading_core::extract::epub::load(b.bytes).unwrap();
+            book.sections.into_iter().map(|s| s.paragraphs).collect()
+        };
+        assert_eq!(
+            analysed(built(&text, &note)),
+            analysed(built(&without(&text), &without(&note)))
+        );
+        let room = |of: &[(String, f32)], t: &str| of.iter().find(|p| p.0 == t).unwrap().1;
+        for t in ["三。", "五。"] {
+            assert!((room(&gaps, t) - 2.4).abs() < 0.01, "{t} {gaps:?}");
+        }
+        assert!(
+            (room(&gaps, "再见。") - 2.4 * 0.92).abs() < 0.01,
+            "{gaps:?}"
+        );
+        for t in ["一。", "二。", "※", "四。", "谢谢。"] {
+            assert_eq!(room(&gaps, t), room(&plain, t), "{t}");
+        }
+    }
+
+    #[test]
+    fn blank_lines_everywhere_are_only_spacing() {
+        let page = |lines: &[String], note: &[String]| {
+            let b = built(lines, note);
+            let mut zip = zip::ZipArchive::new(std::io::Cursor::new(b.bytes)).unwrap();
+            let mut s = String::new();
+            std::io::Read::read_to_string(
+                &mut zip.by_name("OEBPS/text/ch0001.xhtml").unwrap(),
+                &mut s,
+            )
+            .unwrap();
+            s.matches("class=\"gap\"").count()
+        };
+        let spaced: Vec<String> = (0..12)
+            .flat_map(|i| [format!("第{i}段。"), String::new()])
+            .collect();
+        assert_eq!(page(&spaced[..23], &owned(&["一", "", "二"])), 0);
+        // Few paragraphs tell nothing, and seven groups of ten are groups.
+        assert_eq!(page(&spaced[..5], &[]), 2);
+        let mut grouped = spaced[..23].to_vec();
+        for i in [15, 9, 3] {
+            grouped.remove(i);
+        }
+        assert_eq!(page(&grouped, &owned(&["一", "", "二"])), 9);
     }
 }

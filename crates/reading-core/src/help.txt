@@ -196,7 +196,7 @@ browse|Browse online catalogues|Browse available reading services and choose mat
 -|DuChinese|Choose a course or readings to download.|Filter by level, hide imported items or require audio. Resume continues an interrupted import.|All levels
 -|Slow Chinese|Choose episodes and transcripts to import.|Sentence sync aligns the text with available audio.
 -|두루책방|Choose Korean books by level and edition.|Select shown chooses matching books. Download selected imports them.|duru.or.kr Korean Publisher 두루책방 (Korean)
--|JJWXC · 晋江文学城|Open a novel page and select chapters to import.|Select free or VIP chooses a chapter group. Include the author’s notes adds 作者有话说. Cancel import stops remaining work.|Select VIP 晋江文学城 (JJWXC) cancel sign-in
+-|JJWXC · 晋江文学城|Open a novel page and select chapters to import.|Select free or VIP chooses a chapter group. Include the author’s notes adds 作者有话说. Blank lines keeps the ones the author left between groups of paragraphs; turned on for a book from an earlier version, it downloads the chapters again. Repair chapters downloads VIP chapters again that an earlier version saved without some pieces of their sentences; your place and highlights stay on the same words. Cancel import stops remaining work.|Select VIP 晋江文学城 (JJWXC) cancel sign-in
 D:-|Open WebView login|Open the site’s sign-in form.|Use cookie applies the supplied session. Cancel sign-in leaves it unchanged.
 A:-|Finish signing in|Return from the login page to the importer.|Open JJWXC page visits the source novel.
 #Status & series

@@ -10,6 +10,7 @@ impl YeduApp {
             sort: self.du_sort,
             hide_imported: self.du_hide_imported,
             include_notes: Some(self.jj_include_notes),
+            blank_lines: Some(self.jj_blank_lines_new),
             duru_hide_imported: self.duru_hide_imported,
         };
         if let Ok(bytes) = serde_json::to_vec(&prefs) {
@@ -1014,10 +1015,16 @@ impl YeduApp {
             let _ = this.update(cx, |app, cx| {
                 app.jj_loading = false;
                 match res {
-                    Ok(novel) => {
+                    Ok(mut novel) => {
                         app.jj_selected_chapters.clear();
-                        if let Some(saved_notes) = novel.saved_notes {
-                            app.jj_include_notes = saved_notes;
+                        if app.jjwxc_library_state(&novel.id).is_none() {
+                            novel.saved = None;
+                            novel.incomplete.clear();
+                        }
+                        app.jj_blank_lines = app.jj_blank_lines_new;
+                        if let Some(saved) = &novel.saved {
+                            app.jj_include_notes = saved.notes;
+                            app.jj_blank_lines = saved.blank_lines;
                         }
                         app.push_toast(format!("Found “{}”", novel.title), cx);
                         app.jj_novel = Some(novel);
@@ -1030,6 +1037,18 @@ impl YeduApp {
         .detach();
     }
 
+    /// What was downloaded of a JJWXC novel, if its book is in the Library.
+    fn jjwxc_library_state(&self, id: &str) -> Option<hanstat::jjwxc_core::store::BookState> {
+        hanstat::jjwxc_core::store::Store::new()
+            .state(id)
+            .filter(|st| {
+                self.store.books.iter().any(|b| {
+                    b.id == st.book_id
+                        || hanstat::duchinese_core::store::same_file(&b.path, &st.path)
+                })
+            })
+    }
+
     pub fn download_jjwxc_selected(&mut self, cx: &mut Context<Self>) {
         if self.jj_downloading || self.jj_signing_in {
             return;
@@ -1039,20 +1058,27 @@ impl YeduApp {
         };
         let selected: Vec<u32> = self.jj_selected_chapters.iter().copied().collect();
         let notes = self.jj_include_notes;
-        let previous = hanstat::jjwxc_core::store::Store::new()
-            .state(&preview.id)
-            .filter(|st| {
-                self.store.books.iter().any(|b| {
-                    b.id == st.book_id
-                        || hanstat::duchinese_core::store::same_file(&b.path, &st.path)
-                })
-            });
+        let blank_lines = self.jj_blank_lines;
+        let previous = self.jjwxc_library_state(&preview.id);
         let notes_changed = previous.as_ref().is_some_and(|p| p.notes != notes);
-        if selected.is_empty() && !notes_changed {
+        let blank_lines_changed = previous
+            .as_ref()
+            .is_some_and(|p| p.blank_lines != blank_lines);
+        let again = previous.as_ref().map_or_else(Vec::new, |p| {
+            let adding = !selected.is_empty();
+            p.fetch_again(
+                &preview.incomplete,
+                &preview.novel,
+                adding,
+                notes,
+                blank_lines,
+            )
+        });
+        if selected.is_empty() && !notes_changed && !blank_lines_changed && again.is_empty() {
             self.push_toast("Select at least one chapter to download", cx);
             return;
         }
-        let needs_vip = selected.iter().any(|num| {
+        let needs_vip = selected.iter().chain(&again).any(|num| {
             preview
                 .novel
                 .chapters
@@ -1068,7 +1094,8 @@ impl YeduApp {
         stop.store(false, std::sync::atomic::Ordering::Relaxed);
         self.jj_downloading = true;
         self.jj_status_message = None;
-        self.jj_download_progress = Some((0, selected.len(), "Preparing download…".to_owned()));
+        let total = selected.len() + again.len();
+        self.jj_download_progress = Some((0, total, "Preparing download…".to_owned()));
         cx.notify();
 
         enum JjDlMsg {
@@ -1088,6 +1115,7 @@ impl YeduApp {
                     &selected,
                     previous.as_ref(),
                     notes,
+                    blank_lines,
                     &stop,
                     |done, total, label| {
                         let _ = tx.send(JjDlMsg::Progress(done, total, label));
@@ -1132,26 +1160,29 @@ impl YeduApp {
                         if outcome.signed_out {
                             app.jj_signed_in = false;
                         }
-                        if let Some(st) = hanstat::jjwxc_core::store::Store::new().state(&novel_id)
-                        {
+                        let store = hanstat::jjwxc_core::store::Store::new();
+                        if let Some(st) = store.state(&novel_id) {
                             for ch in &st.chapters {
                                 app.jj_selected_chapters.remove(ch);
                             }
                             if let Some(cur) = app.jj_novel.as_mut()
                                 && cur.id == novel_id
                             {
-                                cur.saved_chapters = st.chapters;
-                                cur.saved_notes = Some(st.notes);
+                                cur.incomplete = store.incomplete(&st, &cur.novel);
+                                cur.saved_chapters = st.chapters.clone();
+                                cur.saved = Some(st);
                             }
                         }
                         app.jj_status_message = Some((outcome.message.clone(), outcome.problem));
                         app.push_toast(outcome.message.clone(), cx);
                         if let Some(path) = outcome.path {
-                            if let (Some(new_id), Some((old_id, spine_map))) =
-                                (outcome.book_id.as_deref(), outcome.before.as_ref())
+                            if let (Some(new_id), Some(before)) =
+                                (outcome.book_id.as_deref(), &outcome.before)
                             {
-                                app.store.rekey_book(old_id, new_id, spine_map);
-                                app.lt_rekey(old_id, new_id);
+                                app.store.rekey_book(&before.id, new_id, &before.spine);
+                                crate::store::move_with_text(new_id, &before.moves);
+                                app.lt_rekey(&before.id, new_id);
+                                app.bookmarks = crate::reader_state::BookmarksStore::load();
                             }
                             let nav = !outcome.problem;
                             match app.open_path_in_reader(&path, Some(&title), nav, cx) {

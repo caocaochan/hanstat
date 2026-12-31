@@ -14,6 +14,7 @@ use hanstat::duru_core;
 use hanstat::jjwxc_core::client as jj_client;
 use hanstat::secret::Slot;
 use hanstat::slow_chinese_core;
+use hanstat_media::catalogues::jjwxc as jj_data;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -911,18 +912,31 @@ pub struct JjwxcNovelPreview {
     pub vip_count: usize,
     pub novel: jj_client::Novel,
     pub saved_chapters: Vec<u32>,
-    pub saved_notes: Option<bool>,
+    /// What was downloaded, if the book is in the Library.
+    pub saved: Option<hanstat::jjwxc_core::store::BookState>,
+    /// Chapters of the book that an earlier version saved without some of their
+    /// text or the author's blank lines.
+    pub incomplete: Vec<u32>,
 }
 
 #[derive(Clone, Debug)]
 pub struct JjwxcDownloadOutcome {
     pub path: Option<PathBuf>,
     pub book_id: Option<String>,
-    /// `(old_book_id, old_spine_to_new_spine)` when an existing Library book was rebuilt.
-    pub before: Option<(String, Vec<u32>)>,
+    pub before: Option<JjwxcReplaced>,
     pub message: String,
     pub problem: bool,
     pub signed_out: bool,
+}
+
+/// The Library book a rebuilt one takes the place of.
+#[derive(Clone, Debug)]
+pub struct JjwxcReplaced {
+    pub id: String,
+    /// The new spine index of each old one.
+    pub spine: Vec<u32>,
+    /// How the text moved in the chapters fetched again, by new spine index.
+    pub moves: std::collections::BTreeMap<u32, jj_data::TextMoves>,
 }
 
 /// Canonical JJWXC encrypted session slot (`jjwxc.session`, matching legacy DPAPI migration).
@@ -1041,7 +1055,10 @@ pub fn fetch_jjwxc_novel(novel_id: &str) -> Result<JjwxcNovelPreview, String> {
         .as_ref()
         .map(|s| s.chapters.clone())
         .unwrap_or_default();
-    let saved_notes = state.as_ref().map(|s| s.notes);
+    let incomplete = state
+        .as_ref()
+        .map(|s| hanstat::jjwxc_core::store::Store::new().incomplete(s, &novel))
+        .unwrap_or_default();
     Ok(JjwxcNovelPreview {
         id: novel.id.clone(),
         title: novel.title.clone(),
@@ -1050,7 +1067,8 @@ pub fn fetch_jjwxc_novel(novel_id: &str) -> Result<JjwxcNovelPreview, String> {
         vip_count,
         novel,
         saved_chapters,
-        saved_notes,
+        saved: state,
+        incomplete,
     })
 }
 
@@ -1543,13 +1561,15 @@ fn jjwxc_free_path(folder: &std::path::Path, name: &str, id: &str) -> PathBuf {
 
 /// Download selected free and/or VIP chapters of a JJWXC novel, preserving any
 /// previously downloaded chapters in `jjwxc_core::store::Store` and rebuilding
-/// the EPUB in place.
+/// the EPUB in place. `blank_lines`: show the author's. Chapters that an earlier
+/// version saved incomplete may be fetched again: see `BookState::fetch_again`.
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub fn download_jjwxc_chapters(
     novel: &jj_client::Novel,
     selected_nums: &[u32],
     previous: Option<&hanstat::jjwxc_core::store::BookState>,
     include_notes: bool,
+    blank_lines: bool,
     stop: &std::sync::atomic::AtomicBool,
     mut on_progress: impl FnMut(usize, usize, String),
 ) -> JjwxcDownloadOutcome {
@@ -1565,9 +1585,16 @@ pub fn download_jjwxc_chapters(
     let by_number: BTreeMap<u32, &jj_client::ChapterInfo> =
         novel.chapters.iter().map(|c| (c.number, c)).collect();
 
+    let again = previous.map_or_else(Vec::new, |p| {
+        let adding = !selected_nums.is_empty();
+        let incomplete = store.incomplete(p, novel);
+        p.fetch_again(&incomplete, novel, adding, include_notes, blank_lines)
+    });
+
     let missing = |n: u32| {
         store.chapter(&novel.id, n).is_none()
             || (include_notes && store.note(&novel.id, n).is_none())
+            || (again.contains(&n) && !store.is_complete(&novel.id, n))
     };
     let mut targets: Vec<u32> = selected_nums
         .iter()
@@ -1613,6 +1640,7 @@ pub fn download_jjwxc_chapters(
     }
 
     let (mut added, mut not_bought, mut failed) = (Vec::new(), Vec::new(), Vec::new());
+    let mut moves: BTreeMap<u32, jj_data::TextMoves> = BTreeMap::new();
     let (mut sign_in, mut rate_limited) = (false, false);
     let mut last_network: Option<std::time::Instant> = None;
     let total = targets.len();
@@ -1648,6 +1676,17 @@ pub fn download_jjwxc_chapters(
             last_network = Some(std::time::Instant::now());
             match result {
                 jj_client::Fetch::Ok(text) => {
+                    if let Some(p) = previous.filter(|_| in_book.contains(&number))
+                        && let Some(old) = store.chapter(&novel.id, number)
+                    {
+                        let shown = |on: bool, note| if on { note } else { Vec::new() };
+                        let old_note = store.note(&novel.id, number).unwrap_or_default();
+                        let old_note = shown(p.notes, old_note);
+                        let note = shown(include_notes, text.note.clone());
+                        let new = (&text.lines[..], &note[..]);
+                        let moved = jj_data::text_moves(chapter, (&old, &old_note), new);
+                        moves.insert(number, moved);
+                    }
                     let saved = store
                         .save_chapter(&novel.id, number, &text.lines)
                         .and_then(|_| store.save_note(&novel.id, number, &text.note));
@@ -1724,23 +1763,34 @@ pub fn download_jjwxc_chapters(
         .filter(|n| !in_book.contains(n))
         .collect();
     let notes_changed = previous.is_some_and(|p| p.notes != include_notes);
+    // Turning them on changes nothing while no chapter could be fetched again.
+    let is_complete = |n: &&u32| store.is_complete(&novel.id, **n);
+    let blank_lines_changed = previous.is_some_and(|p| {
+        p.blank_lines != blank_lines && (!blank_lines || in_book.iter().any(|n| is_complete(&n)))
+    });
+    let repaired = again.iter().filter(is_complete).count();
 
     let mut built_path: Option<PathBuf> = None;
     let mut built_id: Option<String> = None;
-    let mut built_before: Option<(String, Vec<u32>)> = None;
+    let mut built_before: Option<JjwxcReplaced> = None;
     let mut build_error: Option<String> = None;
 
-    if !new_ones.is_empty() || notes_changed {
+    if !new_ones.is_empty() || notes_changed || blank_lines_changed || repaired > 0 {
         let texts: Vec<(&jj_client::ChapterInfo, Vec<String>, Vec<String>)> = final_numbers
             .iter()
             .filter_map(|n| {
                 let info = novel.chapters.iter().find(|c| c.number == *n)?;
-                let note = if include_notes {
+                let mut note = if include_notes {
                     store.note(&novel.id, *n).unwrap_or_default()
                 } else {
                     Vec::new()
                 };
-                Some((info, store.chapter(&novel.id, *n)?, note))
+                let mut text = store.chapter(&novel.id, *n)?;
+                if !blank_lines {
+                    text.retain(|l| !l.is_empty());
+                    note.retain(|l| !l.is_empty());
+                }
+                Some((info, text, note))
             })
             .collect();
         let mut ch_items: Vec<epub::Chapter<'_>> = texts
@@ -1781,7 +1831,17 @@ pub fn download_jjwxc_chapters(
                                     built.spine.iter().position(|x| x == sid).unwrap_or(i) as u32
                                 })
                                 .collect();
-                            (p.book_id.clone(), map)
+                            let moves = std::mem::take(&mut moves).into_iter();
+                            let moves = moves.filter_map(|(number, moved)| {
+                                let id = jj_data::chapter_id(number);
+                                let spine = built.spine.iter().position(|x| *x == id)?;
+                                Some((spine as u32, moved))
+                            });
+                            JjwxcReplaced {
+                                id: p.book_id.clone(),
+                                spine: map,
+                                moves: moves.collect(),
+                            }
                         });
                         let state = BookState {
                             novel_id: novel.id.clone(),
@@ -1792,6 +1852,7 @@ pub fn download_jjwxc_chapters(
                             chapters: ch_items.iter().map(|c| c.info.number).collect(),
                             spine: built.spine,
                             notes: include_notes,
+                            blank_lines,
                         };
                         if let Err(e) = store.save_state(&state) {
                             build_error = Some(e);
@@ -1821,11 +1882,26 @@ pub fn download_jjwxc_chapters(
     let mut lines = Vec::new();
     match (&build_error, new_ones.len(), in_book.is_empty()) {
         (Some(e), _, _) => lines.push(format!("Couldn’t write the book: {e}")),
-        (None, 0, _) if notes_changed => lines.push(if include_notes {
-            "Added the author’s notes to the book.".to_owned()
-        } else {
-            "Took the author’s notes out of the book.".to_owned()
-        }),
+        (None, 0, _) if notes_changed || blank_lines_changed || repaired > 0 => {
+            for (changed, on, what) in [
+                (notes_changed, include_notes, "notes"),
+                (blank_lines_changed, blank_lines, "blank lines"),
+            ] {
+                match (changed, on) {
+                    (true, true) => lines.push(format!("Added the author’s {what} to the book.")),
+                    (true, false) => {
+                        lines.push(format!("Took the author’s {what} out of the book."));
+                    }
+                    (false, _) => {}
+                }
+            }
+            if lines.is_empty() {
+                lines.push(format!(
+                    "Repaired {repaired} chapter{} of the book.",
+                    plural(repaired)
+                ));
+            }
+        }
         (None, 0, _) => lines.push("No new chapters were added.".to_owned()),
         (None, n, true) => lines.push(format!(
             "Downloaded 《{}》 ({n} chapter{}).",
@@ -1952,5 +2028,74 @@ mod tests {
             (pct_all - 100.0).abs() < 0.01,
             "expected 100%, got {pct_all}"
         );
+    }
+
+    /// A book from before blank lines were kept gets them back, and keeps its
+    /// text and spine. Free chapters only, without a sign-in.
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    #[test]
+    #[ignore = "needs JJWXC and a scratch HANSTAT_DATA_DIR"]
+    fn jjwxc_restores_blank_lines_live() {
+        use hanstat::jjwxc_core::store::Store;
+        assert!(std::env::var_os("HANSTAT_DATA_DIR").is_some());
+        let store = Store::new();
+        let novel = fetch_jjwxc_novel("5555568").unwrap().novel;
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let run = |chosen: &[u32], blank_lines| {
+            let previous = store.state(&novel.id).filter(|_| chosen.is_empty());
+            download_jjwxc_chapters(
+                &novel,
+                chosen,
+                previous.as_ref(),
+                false,
+                blank_lines,
+                &stop,
+                |done, total, label| println!("{done}/{total} {label}"),
+            )
+        };
+        let first = run(&[1, 2], true);
+        assert!(!first.problem, "{}", first.message);
+        let kept = [1, 2].map(|n| store.chapter(&novel.id, n).unwrap());
+        assert!(kept.iter().all(|c| c.iter().any(String::is_empty)));
+
+        // The book as an earlier version saved it.
+        let dir = hanstat::models::app_dir()
+            .join("jjwxc/novels")
+            .join(&novel.id);
+        for (n, lines) in (1..).zip(&kept) {
+            let old: Vec<&String> = lines.iter().filter(|l| !l.is_empty()).collect();
+            let file = dir.join(format!("ch_{n}.json"));
+            std::fs::write(file, serde_json::to_string(&old).unwrap()).unwrap();
+        }
+        let mut state = store.state(&novel.id).unwrap();
+        assert!(state.blank_lines);
+        state.blank_lines = false;
+        store.save_state(&state).unwrap();
+        assert_eq!(store.incomplete(&state, &novel), [1, 2]);
+        // Left out, they need no download.
+        assert!(run(&[], false).path.is_none());
+        assert!(!store.is_complete(&novel.id, 1));
+
+        let again = run(&[], true);
+        println!("{}", again.message);
+        assert!(!again.problem, "{}", again.message);
+        assert_eq!([1, 2].map(|n| store.chapter(&novel.id, n).unwrap()), kept);
+        let before = again.before.unwrap();
+        assert_eq!(before.id, state.book_id);
+        assert!(before.moves.values().all(Vec::is_empty));
+        assert!(before.spine.iter().copied().eq(0..state.spine.len() as u32));
+        let with = std::fs::read(again.path.unwrap()).unwrap();
+        assert!(store.state(&novel.id).unwrap().blank_lines);
+        // Nothing is left to restore.
+        assert!(run(&[], true).path.is_none());
+
+        // Taken out and put back, from the saved text.
+        let out = run(&[], false);
+        assert!(!out.problem, "{}", out.message);
+        assert!(!store.state(&novel.id).unwrap().blank_lines);
+        assert!(std::fs::read(out.path.unwrap()).unwrap().len() < with.len());
+        assert_eq!([1, 2].map(|n| store.chapter(&novel.id, n).unwrap()), kept);
+        assert!(!run(&[], true).problem);
+        assert!(store.state(&novel.id).unwrap().blank_lines);
     }
 }

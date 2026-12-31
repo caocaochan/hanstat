@@ -2232,6 +2232,32 @@ pub fn render_catalogues_modal(
                                                 })),
                                         ),
                                 )
+                                .child(
+                                    div()
+                                        .id("jj-blank-lines-row")
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(5.0))
+                                        .text_size(gpui::rems(11.5 / 16.0))
+                                        .text_color(th.subtext1)
+                                        .tooltip(tip(
+                                            "Keep the blank lines the author left between groups of paragraphs",
+                                            th.dark,
+                                        ))
+                                        .child("Blank lines")
+                                        .child(
+                                            toggle_switch("jj-blank-lines", app.jj_blank_lines, th)
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    if !this.jj_downloading {
+                                                        this.jj_blank_lines = !this.jj_blank_lines;
+                                                        this.jj_blank_lines_new =
+                                                            this.jj_blank_lines;
+                                                        this.save_catalogue_prefs();
+                                                        cx.notify();
+                                                    }
+                                                })),
+                                        ),
+                                )
                                 .child(pill_badge(
                                     if checking {
                                         "Checking…"
@@ -2576,7 +2602,21 @@ pub fn render_catalogues_modal(
                     .iter()
                     .filter(|n| selectable_all.contains(n))
                     .count();
-                let notes_changed = novel.saved_notes.is_some_and(|n| n != app.jj_include_notes);
+                let saved = novel.saved.as_ref();
+                let notes_changed = saved.is_some_and(|s| s.notes != app.jj_include_notes);
+                let blank_lines_changed =
+                    saved.is_some_and(|s| s.blank_lines != app.jj_blank_lines);
+                let again = saved.map_or_else(Vec::new, |s| {
+                    s.fetch_again(
+                        &novel.incomplete,
+                        &novel.novel,
+                        sel_count > 0,
+                        app.jj_include_notes,
+                        app.jj_blank_lines,
+                    )
+                });
+                let again_plural = if again.len() == 1 { "" } else { "s" };
+                let book_changes = notes_changed || blank_lines_changed || !again.is_empty();
 
                 let mut ch_list = div()
                     .id("jj-chapter-list")
@@ -2726,7 +2766,17 @@ pub fn render_catalogues_modal(
                 }
 
                 let plural = if sel_count == 1 { "" } else { "s" };
-                let dl_label = if sel_count == 0 && notes_changed {
+                let dl_label = if sel_count == 0 && notes_changed && blank_lines_changed {
+                    "Update book".to_owned()
+                } else if sel_count == 0 && blank_lines_changed {
+                    if app.jj_blank_lines {
+                        "Add blank lines to book".to_owned()
+                    } else {
+                        "Remove blank lines from book".to_owned()
+                    }
+                } else if sel_count == 0 && !again.is_empty() {
+                    format!("Repair {} chapter{again_plural}", again.len())
+                } else if sel_count == 0 && notes_changed {
                     if app.jj_include_notes {
                         "Add author notes to book".to_owned()
                     } else {
@@ -2907,6 +2957,25 @@ pub fn render_catalogues_modal(
                         .child(ch_list);
                 }
 
+                if !again.is_empty() {
+                    let count = again.len();
+                    let why = if blank_lines_changed {
+                        format!(
+                            "To show the blank lines, {count} chapter{again_plural} in the book will be downloaded again."
+                        )
+                    } else {
+                        format!(
+                            "{count} chapter{again_plural} in the book can miss pieces of sentences that earlier versions of 夜读 did not see. Downloading again puts them back."
+                        )
+                    };
+                    novel_box = novel_box.child(
+                        div()
+                            .text_size(gpui::rems(10.5 / 16.0))
+                            .text_color(th.muted)
+                            .child(format!("{why} Your place, notes and statistics stay.")),
+                    );
+                }
+
                 if let Some((done, total, ref label)) = app.jj_download_progress {
                     let frac = if total > 0 {
                         (done as f32 / total as f32).clamp(0.0, 1.0)
@@ -2973,17 +3042,14 @@ pub fn render_catalogues_modal(
                                 dl_label,
                                 Some(Icon::Download),
                                 ButtonVariant::Primary,
-                                sel_count == 0 && !notes_changed,
+                                sel_count == 0 && !book_changes,
                                 th,
                             )
-                            .when(
-                                sel_count > 0 || notes_changed,
-                                |b| {
-                                    b.on_click(cx.listener(|this, _, _, cx| {
-                                        this.download_jjwxc_selected(cx);
-                                    }))
-                                },
-                            ),
+                            .when(sel_count > 0 || book_changes, |b| {
+                                b.on_click(cx.listener(|this, _, _, cx| {
+                                    this.download_jjwxc_selected(cx);
+                                }))
+                            }),
                         ),
                     );
                 }

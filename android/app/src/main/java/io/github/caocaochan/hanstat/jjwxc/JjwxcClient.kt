@@ -55,7 +55,7 @@ internal data class JjwxcNovel(
 )
 
 internal sealed interface JjwxcFetch {
-    /** The chapter text and its author's note (作者有话说). */
+    /** The chapter text and its author's note (作者有话说); an empty paragraph is a blank line the author left. */
     data class Ok(val paragraphs: List<String>, val note: List<String> = emptyList()) : JjwxcFetch
     /** Not bought, or JJWXC wants a sign-in first. */
     data class Locked(val signInNeeded: Boolean) : JjwxcFetch
@@ -162,17 +162,11 @@ internal class JjwxcClient(private val context: Context, val session: JjwxcSessi
         val rawNote = htmlLines(noteHtml)
         val pua = (raw + rawNote).flatMapTo(HashSet()) { line -> line.filter { it in '\uE000'..'\uF8FF' }.toList() }
         val map = if (fontName != null && pua.isNotEmpty()) decoder.decodeFont(fontName, pua, userAgent).map else emptyMap()
-        fun clean(lines: List<String>) = lines.map { decoder.decodeText(it, map) }
-            .map { tidyJjwxcLine(it.trim(' ', '\t', '\u00A0', '\u3000')) }
-            .filter { it.isNotEmpty() && !isWatermark(it) }
-        val fetched = splitJjwxcNote(clean(raw), clean(rawNote))
+        val fetched = decoder.cleanChapter(storyHtml, noteHtml, map)
         val left = (fetched.paragraphs + fetched.note).sumOf { line -> line.count { it in '\uE000'..'\uF8FF' } }
         if (left > 0) Log.w(Tag, "chapter kept $left undecoded glyphs ($fontName)")
         return fetched
     }
-
-    private fun isWatermark(line: String) =
-        line.contains("尽在晋江文学城") || line == "晋江文学城" || line.startsWith("@无限好文")
 
     private fun fetchText(url: String, agent: String, cookies: Boolean): String {
         var target = url
@@ -253,19 +247,11 @@ private val VipProbeScript: String by lazy {
     io.github.caocaochan.hanstat.readerbridge.jjwxcVipProbeScript()
 }
 
-internal fun tidyJjwxcLine(line: String): String =
-    io.github.caocaochan.hanstat.readerbridge.jjwxcTidyLine(line)
-
 internal fun uncensorJjwxc(line: String): String =
     io.github.caocaochan.hanstat.readerbridge.jjwxcUncensor(line)
 
 internal fun jjwxcNoteHtml(page: String): String =
     io.github.caocaochan.hanstat.readerbridge.jjwxcNoteHtml(page)
-
-internal fun splitJjwxcNote(lines: List<String>, note: List<String>): JjwxcFetch.Ok {
-    val split = io.github.caocaochan.hanstat.readerbridge.jjwxcSplitNote(lines, note)
-    return JjwxcFetch.Ok(split.lines, split.note)
-}
 
 /** Each chapter's [JjwxcChapterInfo.ordinal]: its place among the chapters that aren't extras. */
 internal fun numberChapters(chapters: List<JjwxcChapterInfo>): List<JjwxcChapterInfo> {
@@ -299,16 +285,42 @@ internal class JjwxcNovelStore(context: Context) {
         prefs.edit().putBoolean("last_include_notes", include).apply()
     }
 
+    /** The author's blank lines, for books not yet in the library. */
+    fun lastBlankLines(): Boolean = prefs.getBoolean("last_blank_lines", true)
+
+    fun saveLastBlankLines(keep: Boolean) {
+        prefs.edit().putBoolean("last_blank_lines", keep).apply()
+    }
+
     fun stateModifiedMillis(id: String): Long =
         runCatching { File(dir(id), "state.json").lastModified() }.getOrDefault(0L)
 
+    private fun chapterText(id: String, number: Int): String? =
+        runCatching { File(dir(id), "ch_$number.json").readText() }.getOrNull()
+
+    /**
+     * A saved chapter; an empty paragraph is a blank line the author left. Files of earlier versions
+     * hold the bare list of paragraphs, without blank ones and, in VIP chapters, without the text
+     * JJWXC keeps in the page's styles.
+     */
     fun chapter(id: String, number: Int): List<String>? = runCatching {
-        val arr = JSONArray(File(dir(id), "ch_$number.json").readText())
+        val text = chapterText(id, number) ?: return null
+        val arr = if (text.startsWith("{")) JSONObject(text).getJSONArray("lines") else JSONArray(text)
         List(arr.length()) { arr.getString(it) }
     }.getOrNull()
 
+    /** Whether a chapter was fetched with all its text and blank lines. */
+    fun isComplete(id: String, number: Int): Boolean =
+        chapterText(id, number)?.startsWith("{") == true && chapter(id, number) != null
+
+    /** The chapters of [book] that an earlier version saved incomplete and that JJWXC still offers. */
+    fun incomplete(book: JjwxcBookState, novel: JjwxcNovel): List<Int> {
+        val offered = novel.chapters.filter { it.available }.map { it.number }.toSet()
+        return book.chapters.filter { it in offered && !isComplete(book.novelId, it) }
+    }
+
     fun saveChapter(id: String, number: Int, paragraphs: List<String>) {
-        writeAtomically(File(dir(id), "ch_$number.json"), JSONArray(paragraphs).toString())
+        writeAtomically(File(dir(id), "ch_$number.json"), JSONObject().put("lines", JSONArray(paragraphs)).toString())
     }
 
     /** A chapter's author's note: null when never fetched (saved before notes were kept), empty when it has none. */
@@ -337,6 +349,7 @@ internal class JjwxcNovelStore(context: Context) {
             chapters = List(chapters.length()) { chapters.getInt(it) },
             spine = List(spine.length()) { spine.getString(it) },
             notes = json.optBoolean("notes", false),
+            blankLines = json.optBoolean("blank_lines", false),
         )
     }.getOrNull()
 
@@ -350,6 +363,7 @@ internal class JjwxcNovelStore(context: Context) {
                 .put("chapters", JSONArray(state.chapters))
                 .put("spine", JSONArray(state.spine))
                 .put("notes", state.notes)
+                .put("blank_lines", state.blankLines)
                 .toString(),
         )
     }
@@ -379,4 +393,19 @@ internal data class JjwxcBookState(
     val spine: List<String>,
     /** The book carries the author's notes (作者有话说). */
     val notes: Boolean = false,
-)
+    /** The book shows the author's blank lines; books of earlier versions don't have them. */
+    val blankLines: Boolean = false,
+) {
+    /**
+     * The [incomplete] chapters of the book ([JjwxcNovelStore.incomplete]) to fetch again: all for the
+     * author's blank lines, otherwise those of VIP chapters, which miss text. Not when only adding
+     * chapters or changing what the book shows; that needn't wait for them.
+     */
+    fun fetchAgain(incomplete: List<Int>, novel: JjwxcNovel, adding: Boolean, notes: Boolean, blankLines: Boolean): List<Int> {
+        val changed = notes != this.notes || blankLines != this.blankLines
+        val forBlankLines = blankLines && !this.blankLines
+        if (!forBlankLines && (adding || changed)) return emptyList()
+        val vip = novel.chapters.filter { it.vip }.map { it.number }.toSet()
+        return incomplete.filter { blankLines || it in vip }
+    }
+}

@@ -8,7 +8,7 @@ import android.graphics.Paint
 import android.graphics.Typeface
 import io.github.caocaochan.hanstat.quietly
 import io.github.caocaochan.hanstat.readerbridge.jjwxcDecodeFontExact
-import io.github.caocaochan.hanstat.readerbridge.jjwxcDecodeText
+import io.github.caocaochan.hanstat.readerbridge.jjwxcCleanChapter
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
@@ -37,15 +37,16 @@ internal class JjwxcFontDecoder(private val context: Context) {
     @Volatile
     private var tier1Ref: List<Pair<Char, FloatArray>>? = null
 
-    fun decodeText(raw: String, map: Map<Char, Char>): String {
-        if (raw.isEmpty()) return raw
+    /** The chapter's text and note, cleaned by the shared Rust code; [map]: what the font's glyphs show. */
+    fun cleanChapter(storyHtml: String, noteHtml: String, map: Map<Char, Char>): JjwxcFetch.Ok {
         val keys = ArrayList<UInt>(map.size)
         val values = ArrayList<UInt>(map.size)
         for ((k, v) in map) {
             keys.add(k.code.toUInt())
             values.add(v.code.toUInt())
         }
-        return jjwxcDecodeText(raw, keys, values)
+        val text = jjwxcCleanChapter(storyHtml, noteHtml, keys, values)
+        return JjwxcFetch.Ok(text.lines, text.note)
     }
 
     fun decodeFont(fontName: String, neededPua: Set<Char>, userAgent: String): FontDecodeResult {
