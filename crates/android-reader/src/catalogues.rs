@@ -4,7 +4,7 @@
 use crate::ReaderError;
 use crate::vocab::VocabMatcher;
 use hanstat_media::catalogues::{
-    duchinese, duchinese_epub, duru, gongzicp, jjwxc, slow_chinese, slow_chinese_epub,
+    duchinese, duchinese_epub, duru, gongzicp, jjwxc, myrics, slow_chinese, slow_chinese_epub,
 };
 use hanstat_reading_core::extract::{EncodingChoice, LanguageChoice};
 use hanstat_reading_core::lang::Lang;
@@ -1036,6 +1036,283 @@ pub fn gongzicp_build_epub(
     }
     std::fs::write(dest, built.bytes).map_err(|e| ReaderError::Open {
         detail: format!("Could not write Gongzicp EPUB: {e}"),
+    })?;
+    Ok(built.spine)
+}
+
+// ---------------------------------------------------------------------------
+// Myrics (米國度) JSON/HTML parser & deterministic EPUB 3 builder
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct MyricsChapterRecord {
+    pub cid: u64,
+    pub order: u32,
+    pub ordinal: u32,
+    pub part: u32,
+    pub name: String,
+    pub words: u32,
+    pub coin_type: u32,
+    pub coin: u32,
+    pub vip: bool,
+    pub owned: bool,
+    pub adult: bool,
+    pub available: bool,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct MyricsNovelMetaRecord {
+    pub id: String,
+    pub title: String,
+    pub author: String,
+    pub cover_url: Option<String>,
+    pub tagline: String,
+    pub intro: Vec<String>,
+    pub tags: Vec<String>,
+    pub status: String,
+    pub has_coin_chapter: bool,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct MyricsNovelRecord {
+    pub id: String,
+    pub title: String,
+    pub author: String,
+    pub cover_url: Option<String>,
+    pub tagline: String,
+    pub intro: Vec<String>,
+    pub tags: Vec<String>,
+    pub status: String,
+    pub has_coin_chapter: bool,
+    pub chapters: Vec<MyricsChapterRecord>,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct MyricsMenuPageRecord {
+    pub page: u32,
+    pub total_page: u32,
+    pub chapters: Vec<MyricsChapterRecord>,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct MyricsEpubChapterInput {
+    pub info: MyricsChapterRecord,
+    pub paragraphs: Vec<String>,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct MyricsChapterParsed {
+    /// One of `"ok"`, `"unbought"`, `"need_sign_in"`, `"adult_restricted"`, `"failed"`.
+    pub kind: String,
+    pub lines: Vec<String>,
+    pub error: String,
+}
+
+impl From<myrics::ChapterInfo> for MyricsChapterRecord {
+    fn from(c: myrics::ChapterInfo) -> Self {
+        Self {
+            cid: c.cid,
+            order: c.order,
+            ordinal: c.ordinal,
+            part: c.part,
+            name: c.name,
+            words: c.words,
+            coin_type: c.coin_type,
+            coin: c.coin,
+            vip: c.vip,
+            owned: c.owned,
+            adult: c.adult,
+            available: c.available,
+        }
+    }
+}
+
+impl From<MyricsChapterRecord> for myrics::ChapterInfo {
+    fn from(c: MyricsChapterRecord) -> Self {
+        Self {
+            cid: c.cid,
+            order: c.order,
+            ordinal: c.ordinal,
+            part: c.part,
+            name: c.name,
+            words: c.words,
+            coin_type: c.coin_type,
+            coin: c.coin,
+            vip: c.vip,
+            owned: c.owned,
+            adult: c.adult,
+            available: c.available,
+        }
+    }
+}
+
+fn myrics_response_to_record(resp: myrics::ChapterResponse) -> MyricsChapterParsed {
+    match resp {
+        myrics::ChapterResponse::Ok(t) => MyricsChapterParsed {
+            kind: "ok".into(),
+            lines: t.lines,
+            error: String::new(),
+        },
+        myrics::ChapterResponse::Unbought => MyricsChapterParsed {
+            kind: "unbought".into(),
+            lines: Vec::new(),
+            error: String::new(),
+        },
+        myrics::ChapterResponse::NeedSignIn => MyricsChapterParsed {
+            kind: "need_sign_in".into(),
+            lines: Vec::new(),
+            error: String::new(),
+        },
+        myrics::ChapterResponse::AdultRestricted => MyricsChapterParsed {
+            kind: "adult_restricted".into(),
+            lines: Vec::new(),
+            error: String::new(),
+        },
+        myrics::ChapterResponse::Failed(error) => MyricsChapterParsed {
+            kind: "failed".into(),
+            lines: Vec::new(),
+            error,
+        },
+    }
+}
+
+#[uniffi::export]
+pub fn myrics_parse_novel_id(input: String) -> Option<String> {
+    myrics::parse_novel_id(&input)
+}
+
+#[uniffi::export]
+pub fn myrics_extract_csrf_token(html: String) -> Option<String> {
+    myrics::extract_csrf_token(&html)
+}
+
+#[uniffi::export]
+pub fn myrics_parse_login_error(html: String) -> Option<String> {
+    myrics::parse_login_error(&html)
+}
+
+#[uniffi::export]
+pub fn myrics_is_login_page(final_url: String, html: String) -> bool {
+    myrics::is_login_page(&final_url, &html)
+}
+
+#[uniffi::export]
+pub fn myrics_page_looks_signed_in(html: String) -> bool {
+    myrics::page_looks_signed_in(&html)
+}
+
+#[uniffi::export]
+pub fn myrics_parse_pasted_cookies(raw: String) -> HashMap<String, String> {
+    myrics::parse_pasted_cookies(&raw).into_iter().collect()
+}
+
+#[uniffi::export]
+pub fn myrics_parse_novel_detail(
+    id: String,
+    novel_json: String,
+    author_json: Option<String>,
+) -> Result<MyricsNovelMetaRecord, ReaderError> {
+    let m = myrics::parse_novel_detail(&id, &novel_json, author_json.as_deref())
+        .map_err(|detail| ReaderError::Open { detail })?;
+    Ok(MyricsNovelMetaRecord {
+        id: m.id,
+        title: m.title,
+        author: m.author,
+        cover_url: m.cover_url,
+        tagline: m.tagline,
+        intro: m.intro,
+        tags: m.tags,
+        status: m.status,
+        has_coin_chapter: m.has_coin_chapter,
+    })
+}
+
+#[uniffi::export]
+pub fn myrics_parse_menu_page(json: String) -> Result<MyricsMenuPageRecord, ReaderError> {
+    let p = myrics::parse_menu_page(&json).map_err(|detail| ReaderError::Open { detail })?;
+    Ok(MyricsMenuPageRecord {
+        page: p.page,
+        total_page: p.total_page,
+        chapters: p.chapters.into_iter().map(Into::into).collect(),
+    })
+}
+
+#[uniffi::export]
+pub fn myrics_finalize_chapters(
+    raw: Vec<MyricsChapterRecord>,
+) -> Result<Vec<MyricsChapterRecord>, ReaderError> {
+    let list = myrics::finalize_chapters(raw.into_iter().map(Into::into).collect())
+        .map_err(|detail| ReaderError::Open { detail })?;
+    Ok(list.into_iter().map(Into::into).collect())
+}
+
+#[uniffi::export]
+pub fn myrics_parse_mobile_chapter(json: String, adult_chapter: bool) -> MyricsChapterParsed {
+    myrics_response_to_record(myrics::parse_mobile_chapter_json(&json, adult_chapter))
+}
+
+#[uniffi::export]
+pub fn myrics_parse_chapter_html(
+    final_url: String,
+    html: String,
+    adult_chapter: bool,
+) -> MyricsChapterParsed {
+    myrics_response_to_record(myrics::parse_chapter_html(&final_url, &html, adult_chapter))
+}
+
+#[uniffi::export]
+pub fn myrics_heading(info: MyricsChapterRecord) -> JjwxcHeadingRecord {
+    let h = myrics::heading_of(&info.into());
+    let toc_label = h.toc_label();
+    JjwxcHeadingRecord {
+        label: h.label,
+        title: h.title,
+        subtitle: h.subtitle,
+        toc_label,
+    }
+}
+
+#[uniffi::export]
+pub fn myrics_file_name(title: String, id: String) -> String {
+    myrics::file_name(&title, &id)
+}
+
+#[uniffi::export]
+pub fn myrics_build_epub(
+    novel: MyricsNovelRecord,
+    cover: Option<Vec<u8>>,
+    chapters: Vec<MyricsEpubChapterInput>,
+    modified_secs: i64,
+    dest_path: String,
+) -> Result<Vec<String>, ReaderError> {
+    let core_novel = myrics::Novel {
+        id: novel.id,
+        title: novel.title,
+        author: novel.author,
+        cover_url: novel.cover_url,
+        tagline: novel.tagline,
+        intro: novel.intro,
+        tags: novel.tags,
+        status: novel.status,
+        has_coin_chapter: novel.has_coin_chapter,
+        chapters: novel.chapters.into_iter().map(Into::into).collect(),
+    };
+    let owned: Vec<(myrics::ChapterInfo, Vec<String>)> = chapters
+        .into_iter()
+        .map(|ch| (myrics::ChapterInfo::from(ch.info), ch.paragraphs))
+        .collect();
+    let borrowed: Vec<myrics::Chapter<'_>> = owned
+        .iter()
+        .map(|(info, paragraphs)| myrics::Chapter { info, paragraphs })
+        .collect();
+    let built = myrics::write_epub(&core_novel, cover.as_deref(), &borrowed, modified_secs)
+        .map_err(|detail| ReaderError::Open { detail })?;
+    let dest = Path::new(&dest_path);
+    if let Some(parent) = dest.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    std::fs::write(dest, built.bytes).map_err(|e| ReaderError::Open {
+        detail: format!("Could not write Myrics EPUB: {e}"),
     })?;
     Ok(built.spine)
 }

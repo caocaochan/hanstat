@@ -39,6 +39,8 @@ mod firewall;
 mod fonts;
 #[path = "desktop/gongzicp_backend.rs"]
 mod gongzicp_backend;
+#[path = "desktop/myrics_backend.rs"]
+mod myrics_backend;
 #[path = "desktop/replace.rs"]
 mod replace;
 #[cfg(test)]

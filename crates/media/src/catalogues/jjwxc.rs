@@ -769,7 +769,7 @@ pub fn html_lines(html: &str) -> Vec<String> {
 /// [`html_lines`] with an empty line for each blank line a browser shows: an
 /// empty line ended by `<br>`, or a block holding only spaces. Line breaks in
 /// the HTML source and the end of a block add none.
-fn lines_with_blanks(html: &str) -> Vec<String> {
+pub(crate) fn lines_with_blanks(html: &str) -> Vec<String> {
     static SCRIPT: LazyLock<Regex> = LazyLock::new(|| re(r"(?is)<script[^>]*>.*?</script>"));
     static STYLE: LazyLock<Regex> = LazyLock::new(|| re(r"(?is)<style[^>]*>.*?</style>"));
     static BREAK: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)<br\s*/?>|</p\s*>|</div\s*>"));
@@ -816,27 +816,26 @@ fn strip_tags(s: &str) -> String {
 }
 
 pub fn decode_entities(s: &str) -> String {
-    static HEX: LazyLock<Regex> = LazyLock::new(|| re(r"&#x([0-9a-fA-F]+);"));
-    static DEC: LazyLock<Regex> = LazyLock::new(|| re(r"&#(\d+);"));
-    let s = s
-        .replace("&nbsp;", " ")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'");
-    let s = HEX.replace_all(&s, |c: &regex::Captures| {
-        u32::from_str_radix(&c[1], 16)
-            .ok()
-            .and_then(char::from_u32)
-            .map_or_else(|| c[0].to_owned(), String::from)
-    });
-    let s = DEC.replace_all(&s, |c: &regex::Captures| {
-        c[1].parse::<u32>()
-            .ok()
-            .and_then(char::from_u32)
-            .map_or_else(|| c[0].to_owned(), String::from)
-    });
-    s.replace("&amp;", "&")
+    if !s.contains('&') {
+        return s.to_owned();
+    }
+    static ENTITY: LazyLock<Regex> =
+        LazyLock::new(|| re(r"&(?:#[xX][0-9a-fA-F]+|#\d+|[a-zA-Z][a-zA-Z0-9]+);"));
+    ENTITY
+        .replace_all(s, |c: &regex::Captures| {
+            let m = &c[0];
+            if m.eq_ignore_ascii_case("&nbsp;") {
+                return " ".to_owned();
+            }
+            let frag = scraper::Html::parse_fragment(m);
+            let decoded: String = frag.root_element().text().collect();
+            if decoded.is_empty() {
+                m.to_owned()
+            } else {
+                decoded
+            }
+        })
+        .into_owned()
 }
 
 // ---------------------------------------------------------------------------

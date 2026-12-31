@@ -553,6 +553,7 @@ pub enum CatalogueTab {
     DuChinese,
     Jjwxc,
     Gongzicp,
+    Myrics,
     SlowChinese,
     Duru,
 }
@@ -568,6 +569,7 @@ pub(super) struct CataloguePrefs {
     pub(super) blank_lines: Option<bool>,
     pub(super) cp_include_notes: Option<bool>,
     pub(super) cp_blank_lines: Option<bool>,
+    pub(super) my_blank_lines: Option<bool>,
     pub(super) duru_hide_imported: bool,
 }
 

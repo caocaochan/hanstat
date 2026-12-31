@@ -4016,6 +4016,948 @@ pub fn render_catalogues_modal(
             }
             c
         }
+        CatalogueTab::Myrics => {
+            let input_el = app.my_input.update(cx, |inp, cx| {
+                inp.render_with_theme(th, window, cx).into_any_element()
+            });
+            let saved_my = hanstat::myrics_core::store::Store::new().all_states();
+            let signed_in = app.my_signed_in;
+            let checking = app.my_checking_session;
+            let signing_in = app.my_signing_in;
+            let downloading = app.my_downloading;
+            let badge_label = if checking {
+                "Checking…".to_owned()
+            } else if signed_in {
+                if app.my_email.is_empty() {
+                    "Signed in".to_owned()
+                } else {
+                    format!("Signed in · {}", app.my_email)
+                }
+            } else {
+                "Free chapters only".to_owned()
+            };
+            let fetch_label = if let Some((p, t)) = app.my_loading_page {
+                if t > 1 {
+                    format!("Fetching ({p}/{t})…")
+                } else {
+                    "Fetching…".to_owned()
+                }
+            } else if app.my_loading {
+                "Fetching…".to_owned()
+            } else {
+                "Look up".to_owned()
+            };
+            let mut c = card(th)
+                .p(px(18.0))
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(kicker("Myrics (米國度)", th.mauve_ink))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .id("my-blank-lines-row")
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(5.0))
+                                        .text_size(gpui::rems(11.5 / 16.0))
+                                        .text_color(th.subtext1)
+                                        .tooltip(tip(
+                                            "Keep the blank lines the author left between groups of paragraphs",
+                                            th.dark,
+                                        ))
+                                        .child("Blank lines")
+                                        .child(
+                                            toggle_switch("my-blank-lines", app.my_blank_lines, th)
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    if !this.my_downloading {
+                                                        this.my_blank_lines = !this.my_blank_lines;
+                                                        this.my_blank_lines_new =
+                                                            this.my_blank_lines;
+                                                        this.save_catalogue_prefs();
+                                                        cx.notify();
+                                                    }
+                                                })),
+                                        ),
+                                )
+                                .child(pill_badge(
+                                    badge_label,
+                                    if signed_in { th.green } else { th.surface2 },
+                                    if signed_in { th.green_ink } else { th.muted },
+                                    th.dark,
+                                ))
+                                .when(!signed_in, |d| {
+                                    d.child(
+                                        button(
+                                            "my-signin-toggle",
+                                            if app.my_show_signin {
+                                                "Close sign in"
+                                            } else {
+                                                "Sign in"
+                                            },
+                                            Some(Icon::Account),
+                                            if app.my_show_signin {
+                                                ButtonVariant::Secondary
+                                            } else {
+                                                ButtonVariant::Primary
+                                            },
+                                            signing_in || downloading,
+                                            th,
+                                        )
+                                        .h(th.sz(25.0))
+                                        .px(px(10.0))
+                                        .text_size(gpui::rems(11.0 / 16.0))
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.my_show_signin = !this.my_show_signin;
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    )
+                                })
+                                .when(signed_in, |d| {
+                                    d.child(
+                                        button(
+                                            "my-signout",
+                                            if signing_in {
+                                                "Signing out…"
+                                            } else {
+                                                "Sign out"
+                                            },
+                                            Some(Icon::SignOut),
+                                            ButtonVariant::Secondary,
+                                            signing_in || downloading,
+                                            th,
+                                        )
+                                        .h(th.sz(25.0))
+                                        .px(px(9.0))
+                                        .text_size(gpui::rems(11.0 / 16.0))
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.sign_out_myrics_account(cx);
+                                            }),
+                                        ),
+                                    )
+                                }),
+                        ),
+                );
+
+            if app.my_show_signin && !signed_in {
+                let email_el = app.my_email_input.update(cx, |inp, cx| {
+                    inp.render_with_theme(th, window, cx).into_any_element()
+                });
+                let pass_el = app.my_password_input.update(cx, |inp, cx| {
+                    inp.render_with_theme(th, window, cx).into_any_element()
+                });
+                let cookie_el = app.my_cookie_input.update(cx, |inp, cx| {
+                    inp.render_with_theme(th, window, cx).into_any_element()
+                });
+                c = c.child(
+                    div()
+                        .p(px(12.0))
+                        .rounded(px(9.0))
+                        .bg(th.mantle)
+                        .border_1()
+                        .border_color(th.hairline)
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .child(kicker("SIGN IN TO MYRICS", th.muted))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(div().flex_1().child(email_el))
+                                .child(div().flex_1().child(pass_el))
+                                .child(
+                                    button(
+                                        "my-do-signin",
+                                        if signing_in {
+                                            "Signing in…"
+                                        } else {
+                                            "Sign in"
+                                        },
+                                        Some(Icon::Account),
+                                        ButtonVariant::Primary,
+                                        signing_in || downloading,
+                                        th,
+                                    )
+                                    .h(th.sz(30.0))
+                                    .px(px(12.0))
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.sign_in_myrics_email_action(cx);
+                                        },
+                                    )),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .text_size(gpui::rems(11.0 / 16.0))
+                                        .text_color(th.muted)
+                                        .child("Sent once to myrics.com over HTTPS; your password is never stored."),
+                                )
+                                .child(
+                                    button(
+                                        "my-toggle-cookie",
+                                        if app.my_cookie_open {
+                                            "Hide cookie sign-in"
+                                        } else {
+                                            "Browser cookie…"
+                                        },
+                                        None,
+                                        ButtonVariant::Ghost,
+                                        signing_in,
+                                        th,
+                                    )
+                                    .h(th.sz(24.0))
+                                    .px(px(6.0))
+                                    .text_size(gpui::rems(11.0 / 16.0))
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.my_cookie_open = !this.my_cookie_open;
+                                            cx.notify();
+                                        },
+                                    )),
+                                ),
+                        )
+                        .when(app.my_cookie_open, |d| {
+                            d.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(div().flex_1().child(cookie_el))
+                                    .child(
+                                        button(
+                                            "my-do-cookie-signin",
+                                            if signing_in {
+                                                "Verifying…"
+                                            } else {
+                                                "Use cookie"
+                                            },
+                                            Some(Icon::Confirm),
+                                            ButtonVariant::Secondary,
+                                            signing_in || downloading,
+                                            th,
+                                        )
+                                        .h(th.sz(30.0))
+                                        .px(px(12.0))
+                                        .on_click(cx.listener(
+                                            |this, _, _, cx| {
+                                                this.sign_in_myrics_cookie_action(cx);
+                                            },
+                                        )),
+                                    ),
+                            )
+                        }),
+                );
+            }
+
+            c = c.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(div().flex_1().child(input_el))
+                    .child(
+                        button(
+                            "my-fetch-btn",
+                            fetch_label,
+                            Some(Icon::Find),
+                            ButtonVariant::Primary,
+                            app.my_loading || downloading,
+                            th,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.lookup_myrics_input(cx);
+                        })),
+                    ),
+            );
+
+            if let Some(novel) = &app.my_novel {
+                let in_book: HashSet<u64> = novel.saved_chapters.iter().copied().collect();
+                let selectable_free: Vec<u64> = novel
+                    .novel
+                    .chapters
+                    .iter()
+                    .filter(|ch| {
+                        ch.available
+                            && !ch.vip
+                            && (!ch.adult || signed_in)
+                            && !in_book.contains(&ch.cid)
+                    })
+                    .map(|ch| ch.cid)
+                    .collect();
+                let selectable_owned_vip: Vec<u64> = novel
+                    .novel
+                    .chapters
+                    .iter()
+                    .filter(|ch| {
+                        ch.available
+                            && ch.vip
+                            && ch.owned
+                            && signed_in
+                            && !in_book.contains(&ch.cid)
+                    })
+                    .map(|ch| ch.cid)
+                    .collect();
+                let selectable_all: Vec<u64> = novel
+                    .novel
+                    .chapters
+                    .iter()
+                    .filter(|ch| {
+                        ch.available
+                            && !in_book.contains(&ch.cid)
+                            && (!ch.adult || signed_in)
+                            && (!ch.vip || (signed_in && ch.owned))
+                    })
+                    .map(|ch| ch.cid)
+                    .collect();
+                let sel_count = app
+                    .my_selected_chapters
+                    .iter()
+                    .filter(|cid| selectable_all.contains(cid))
+                    .count();
+                let saved = novel.saved.as_ref();
+                let blank_lines_changed =
+                    saved.is_some_and(|s| s.blank_lines != app.my_blank_lines);
+
+                let mut ch_list = div()
+                    .id("my-chapter-list")
+                    .max_h(px(260.0))
+                    .overflow_y_scroll()
+                    .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.0))
+                    .pr(px(4.0));
+                let distinct_parts: HashSet<u32> =
+                    novel.novel.chapters.iter().map(|ch| ch.part).collect();
+                let show_parts = distinct_parts.len() > 1;
+                let mut last_part: Option<u32> = None;
+
+                for (ci, ch) in novel.novel.chapters.iter().enumerate() {
+                    if show_parts && last_part != Some(ch.part) {
+                        last_part = Some(ch.part);
+                        let part_label = format!(
+                            "第{}卷",
+                            hanstat_media::catalogues::myrics::chinese_numeral(ch.part.max(1))
+                        );
+                        ch_list = ch_list.child(
+                            div()
+                                .pt(px(if ci == 0 { 0.0 } else { 6.0 }))
+                                .pb(px(2.0))
+                                .px(px(6.0))
+                                .text_size(gpui::rems(10.5 / 16.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(th.mauve_ink)
+                                .child(part_label),
+                        );
+                    }
+                    let cid = ch.cid;
+                    let saved_here = in_book.contains(&cid);
+                    let blocked = !ch.available
+                        || (ch.adult && !signed_in)
+                        || (ch.vip && (!signed_in || !ch.owned));
+                    let enabled = !saved_here && !blocked && !downloading;
+                    let checked = saved_here || app.my_selected_chapters.contains(&cid);
+                    let h = hanstat_media::catalogues::myrics::heading_of(ch);
+                    let title = h.toc_label();
+                    let meta = if ch.words > 0 {
+                        format!("{} 字", ch.words)
+                    } else {
+                        String::new()
+                    };
+
+                    let row = div()
+                        .id(("my-ch-row", ci))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .px(px(8.0))
+                        .py(px(5.0))
+                        .rounded(px(6.0))
+                        .bg(if checked && !saved_here {
+                            with_alpha(th.mauve, 0.14)
+                        } else {
+                            th.surface0
+                        })
+                        .when(enabled, |d| {
+                            d.cursor(CursorStyle::PointingHand)
+                                .hover(|s| s.bg(with_alpha(th.mauve, 0.2)))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if !this.my_selected_chapters.remove(&cid) {
+                                        this.my_selected_chapters.insert(cid);
+                                    }
+                                    cx.notify();
+                                }))
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .w(px(15.0))
+                                        .h(px(15.0))
+                                        .rounded(px(4.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .border_1()
+                                        .border_color(if checked {
+                                            if saved_here { th.green } else { th.mauve }
+                                        } else {
+                                            th.surface2
+                                        })
+                                        .bg(if checked {
+                                            if saved_here {
+                                                with_alpha(th.green, 0.25)
+                                            } else {
+                                                th.mauve
+                                            }
+                                        } else {
+                                            th.mantle
+                                        })
+                                        .when(checked, |d| {
+                                            d.child(icon(
+                                                Icon::Confirm,
+                                                10.0,
+                                                false,
+                                                if saved_here {
+                                                    th.green_ink
+                                                } else {
+                                                    th.on_accent
+                                                },
+                                            ))
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .child(
+                                            div()
+                                                .text_size(gpui::rems(12.0 / 16.0))
+                                                .text_color(if enabled {
+                                                    th.text
+                                                } else {
+                                                    th.muted
+                                                })
+                                                .truncate()
+                                                .child(title),
+                                        )
+                                        .when(!meta.is_empty(), |d| {
+                                            d.child(
+                                                div()
+                                                    .text_size(gpui::rems(10.5 / 16.0))
+                                                    .text_color(th.muted)
+                                                    .truncate()
+                                                    .child(meta),
+                                            )
+                                        }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .when(ch.adult, |d| {
+                                    d.child(pill_badge(
+                                        if signed_in || ch.vip {
+                                            "18+"
+                                        } else {
+                                            "18+ · sign in"
+                                        },
+                                        if signed_in { th.peach } else { th.surface2 },
+                                        if signed_in { th.peach_ink } else { th.muted },
+                                        th.dark,
+                                    ))
+                                })
+                                .when(saved_here, |d| {
+                                    d.child(pill_badge("In book", th.green, th.green_ink, th.dark))
+                                })
+                                .when(!saved_here && !ch.available, |d| {
+                                    d.child(
+                                        pill_shell(th.surface2, th.muted, th.dark)
+                                            .gap(px(4.0))
+                                            .child(icon(Icon::Locked, 11.0, false, th.muted))
+                                            .child("Locked"),
+                                    )
+                                })
+                                .when(!saved_here && ch.available && ch.vip, |d| {
+                                    let (lbl, bg, fg) = if !signed_in {
+                                        (
+                                            format!("{} 米幣 · sign in", ch.coin),
+                                            th.surface2,
+                                            th.muted,
+                                        )
+                                    } else if ch.owned {
+                                        ("Owned".to_owned(), th.green, th.green_ink)
+                                    } else {
+                                        (
+                                            format!("{} 米幣 · unbought", ch.coin),
+                                            th.peach,
+                                            th.peach_ink,
+                                        )
+                                    };
+                                    d.child(pill_badge(lbl, bg, fg, th.dark))
+                                }),
+                        );
+                    ch_list = ch_list.child(row);
+                }
+
+                let total_vip = novel.owned_vip_count + novel.unbought_vip_count;
+                let plural = if sel_count == 1 { "" } else { "s" };
+                let dl_label = if sel_count == 0 && blank_lines_changed {
+                    if app.my_blank_lines {
+                        "Add blank lines to book".to_owned()
+                    } else {
+                        "Remove blank lines from book".to_owned()
+                    }
+                } else if sel_count == 0 && selectable_all.is_empty() {
+                    if !signed_in && (total_vip > 0 || novel.adult_count > 0) {
+                        "Sign in for paid / 18+ chapters".to_owned()
+                    } else {
+                        "All available chapters saved".to_owned()
+                    }
+                } else if sel_count == 0 {
+                    "Select chapters to download".to_owned()
+                } else if in_book.is_empty() {
+                    format!("Download {sel_count} chapter{plural} & Read")
+                } else {
+                    format!("Add {sel_count} chapter{plural} to book")
+                };
+
+                let mut summary = if signed_in && total_vip > 0 {
+                    format!(
+                        "Author: {} · {} free · {} owned / {} paid",
+                        novel.author, novel.free_count, novel.owned_vip_count, total_vip
+                    )
+                } else {
+                    format!(
+                        "Author: {} · {} free · {} paid",
+                        novel.author, novel.free_count, total_vip
+                    )
+                };
+                if novel.adult_count > 0 {
+                    summary.push_str(&format!(" · {} 18+", novel.adult_count));
+                }
+                if !in_book.is_empty() {
+                    summary.push_str(&format!(" · {} in book", in_book.len()));
+                }
+
+                let mut novel_box = div()
+                    .p(px(12.0))
+                    .rounded(px(9.0))
+                    .bg(th.mantle)
+                    .border_1()
+                    .border_color(th.hairline)
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .text_size(gpui::rems(14.5 / 16.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(th.text)
+                                    .child(novel.title.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(gpui::rems(11.0 / 16.0))
+                                    .text_color(th.muted)
+                                    .child(format!("{sel_count} selected")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(gpui::rems(12.0 / 16.0))
+                            .text_color(th.subtext1)
+                            .child(summary),
+                    );
+
+                if !signed_in && (total_vip > 0 || novel.adult_count > 0) {
+                    novel_box = novel_box.child(
+                        div()
+                            .px(px(10.0))
+                            .py(px(6.0))
+                            .rounded(px(6.0))
+                            .bg(with_alpha(th.peach, 0.12))
+                            .text_size(gpui::rems(11.5 / 16.0))
+                            .text_color(th.peach_ink)
+                            .child(
+                                "Sign in above with your Myrics email & password to unlock owned paid and 18+ chapters.",
+                            ),
+                    );
+                }
+
+                if !novel.novel.chapters.is_empty() {
+                    novel_box = novel_box
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .flex_wrap()
+                                .gap(px(6.0))
+                                .when(!selectable_free.is_empty(), |d| {
+                                    let free_cids = selectable_free.clone();
+                                    d.child(
+                                        button(
+                                            "my-sel-free",
+                                            "Select free",
+                                            None,
+                                            ButtonVariant::Secondary,
+                                            downloading,
+                                            th,
+                                        )
+                                        .h(th.sz(24.0))
+                                        .px(px(9.0))
+                                        .text_size(gpui::rems(11.0 / 16.0))
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.my_selected_chapters
+                                                    .extend(free_cids.iter().copied());
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    )
+                                })
+                                .when(signed_in && !selectable_owned_vip.is_empty(), |d| {
+                                    let vip_cids = selectable_owned_vip.clone();
+                                    d.child(
+                                        button(
+                                            "my-sel-vip",
+                                            "Select owned paid",
+                                            None,
+                                            ButtonVariant::Secondary,
+                                            downloading,
+                                            th,
+                                        )
+                                        .h(th.sz(24.0))
+                                        .px(px(9.0))
+                                        .text_size(gpui::rems(11.0 / 16.0))
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.my_selected_chapters
+                                                    .extend(vip_cids.iter().copied());
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    )
+                                })
+                                .when(!selectable_all.is_empty(), |d| {
+                                    let all_cids = selectable_all.clone();
+                                    d.child(
+                                        button(
+                                            "my-sel-all",
+                                            "Select all",
+                                            None,
+                                            ButtonVariant::Secondary,
+                                            downloading,
+                                            th,
+                                        )
+                                        .h(th.sz(24.0))
+                                        .px(px(9.0))
+                                        .text_size(gpui::rems(11.0 / 16.0))
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.my_selected_chapters =
+                                                    all_cids.iter().copied().collect();
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    )
+                                })
+                                .when(sel_count > 0, |d| {
+                                    d.child(
+                                        button(
+                                            "my-sel-clear",
+                                            "Clear",
+                                            None,
+                                            ButtonVariant::Secondary,
+                                            downloading,
+                                            th,
+                                        )
+                                        .h(th.sz(24.0))
+                                        .px(px(9.0))
+                                        .text_size(gpui::rems(11.0 / 16.0))
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.my_selected_chapters.clear();
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    )
+                                }),
+                        )
+                        .child(ch_list);
+                }
+
+                if let Some((done, total, ref label)) = app.my_download_progress {
+                    let frac = if total > 0 {
+                        (done as f32 / total as f32).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let progress_text = if total > 0 {
+                        format!("{done}/{total} · {label}")
+                    } else {
+                        label.clone()
+                    };
+                    novel_box = novel_box.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(4.0))
+                                    .child(
+                                        div()
+                                            .text_size(gpui::rems(11.5 / 16.0))
+                                            .text_color(th.subtext1)
+                                            .truncate()
+                                            .child(progress_text),
+                                    )
+                                    .child(
+                                        div()
+                                            .h(px(5.0))
+                                            .rounded(px(3.0))
+                                            .bg(th.surface1)
+                                            .overflow_hidden()
+                                            .child(
+                                                div().h_full().w(gpui::relative(frac)).bg(th.mauve),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                button(
+                                    "my-dl-stop",
+                                    "Stop",
+                                    Some(Icon::Stop),
+                                    ButtonVariant::Secondary,
+                                    false,
+                                    th,
+                                )
+                                .h(th.sz(28.0))
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.cancel_myrics_download(cx);
+                                    },
+                                )),
+                            ),
+                    );
+                } else {
+                    novel_box = novel_box.child(
+                        div().flex().items_center().gap(px(8.0)).child(
+                            button(
+                                "my-dl-selected",
+                                dl_label,
+                                Some(Icon::Download),
+                                ButtonVariant::Primary,
+                                sel_count == 0 && !blank_lines_changed,
+                                th,
+                            )
+                            .when(
+                                sel_count > 0 || blank_lines_changed,
+                                |b| {
+                                    b.on_click(cx.listener(|this, _, _, cx| {
+                                        this.download_myrics_selected(cx);
+                                    }))
+                                },
+                            ),
+                        ),
+                    );
+                }
+
+                if let Some((ref msg, problem)) = app.my_status_message {
+                    novel_box = novel_box.child(
+                        div()
+                            .px(px(10.0))
+                            .py(px(7.0))
+                            .rounded(px(6.0))
+                            .bg(with_alpha(if problem { th.peach } else { th.green }, 0.14))
+                            .text_size(gpui::rems(11.5 / 16.0))
+                            .text_color(if problem { th.peach_ink } else { th.green_ink })
+                            .child(msg.clone()),
+                    );
+                }
+
+                c = c.child(novel_box);
+            } else if let Some((ref msg, problem)) = app.my_status_message {
+                c = c.child(
+                    div()
+                        .px(px(10.0))
+                        .py(px(7.0))
+                        .rounded(px(6.0))
+                        .bg(with_alpha(if problem { th.peach } else { th.green }, 0.14))
+                        .text_size(gpui::rems(11.5 / 16.0))
+                        .text_color(if problem { th.peach_ink } else { th.green_ink })
+                        .child(msg.clone()),
+                );
+            }
+
+            if !saved_my.is_empty() {
+                let mut shelf = div()
+                    .pt(px(8.0))
+                    .border_t_1()
+                    .border_color(th.hairline)
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(kicker(
+                        format!("YOUR MYRICS BOOKS ({})", saved_my.len()),
+                        th.muted,
+                    ));
+                let mut grid = div().flex().flex_wrap().gap(px(8.));
+                for (si, st) in saved_my.into_iter().enumerate() {
+                    let p_open = st.path.clone();
+                    let t_open = st.title.clone();
+                    let nid = st.novel_id.clone();
+                    let cover = app.store.cover_for(&st.book_id);
+                    grid = grid.child(
+                        div()
+                            .id(("my-shelf", si))
+                            .w(px(224.))
+                            .flex_col()
+                            .child(crate::components::book_cover(
+                                &st.title,
+                                cover.map(|c| c.image.clone()),
+                                cover.map_or(th.mauve, |c| c.aura),
+                                84.,
+                                118.,
+                                true,
+                                th,
+                            ))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(10.0))
+                            .px(px(10.0))
+                            .py(px(7.0))
+                            .rounded(px(7.0))
+                            .bg(th.mantle)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .text_size(gpui::rems(12.5 / 16.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(th.text)
+                                            .truncate()
+                                            .child(st.title),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(gpui::rems(11.0 / 16.0))
+                                            .text_color(th.muted)
+                                            .child(format!(
+                                                "{} · {} chapters saved",
+                                                st.author,
+                                                st.chapters.len()
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(
+                                        button(
+                                            ("my-more", si),
+                                            "Chapters",
+                                            Some(Icon::Contents),
+                                            ButtonVariant::Secondary,
+                                            app.my_loading || downloading,
+                                            th,
+                                        )
+                                        .h(th.sz(24.0))
+                                        .px(px(9.0))
+                                        .text_size(gpui::rems(11.0 / 16.0))
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.lookup_myrics_novel_id(nid.clone(), cx);
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        button(
+                                            ("my-open", si),
+                                            "Open",
+                                            Some(Icon::Reader),
+                                            ButtonVariant::Secondary,
+                                            !p_open.is_file(),
+                                            th,
+                                        )
+                                        .h(th.sz(24.0))
+                                        .px(px(9.0))
+                                        .text_size(gpui::rems(11.0 / 16.0))
+                                        .when(
+                                            p_open.is_file(),
+                                            |b| {
+                                                b.on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.active_modal = None;
+                                                    if let Err(e) = this.open_path_in_reader(
+                                                        &p_open,
+                                                        Some(&t_open),
+                                                        true,
+                                                        cx,
+                                                    ) {
+                                                        this.push_toast(e, cx);
+                                                    }
+                                                }))
+                                            },
+                                        ),
+                                    ),
+                            ),
+                    );
+                }
+                shelf = shelf.child(grid);
+                c = c.child(shelf);
+            }
+            c
+        }
         CatalogueTab::SlowChinese => {
             let mut list = card(th).p(px(16.0)).flex().flex_col().gap(px(8.0)).child(
                 div()
@@ -4638,6 +5580,17 @@ pub fn render_catalogues_modal(
                                         cx.notify();
                                     },
                                 )),
+                            )
+                            .child(
+                                segmented_item("ct-my", "Myrics", tab == CatalogueTab::Myrics, th)
+                                    .flex_1()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.catalogue_tab = CatalogueTab::Myrics;
+                                        if !this.my_session_checked {
+                                            this.check_myrics_session_status(cx);
+                                        }
+                                        cx.notify();
+                                    })),
                             )
                             .child(
                                 segmented_item(

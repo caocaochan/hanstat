@@ -36,6 +36,18 @@ const ALLOWED: &[(&str, &str)] = &[
         "src/desktop/catalogues_backend.rs",
         "hanstat: JJWXC session",
     ),
+    (
+        "src/desktop/gongzicp_backend.rs",
+        "hanstat gongzicp session",
+    ),
+    ("src/desktop/gongzicp_backend.rs", "hanstat: Gongzicp"),
+    (
+        "src/desktop/gongzicp_backend.rs",
+        "hanstat: Gongzicp session",
+    ),
+    ("src/desktop/myrics_backend.rs", "hanstat myrics session"),
+    ("src/desktop/myrics_backend.rs", "hanstat: Myrics"),
+    ("src/desktop/myrics_backend.rs", "hanstat: Myrics session"),
     ("src/desktop/tts_engine.rs", "hanstat azure speech key"),
     ("src/desktop/tts_engine.rs", "hanstat: Azure Speech"),
     ("src/desktop/tts_engine.rs", "hanstat: Azure Speech key"),

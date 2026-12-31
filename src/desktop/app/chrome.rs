@@ -800,6 +800,18 @@ impl YeduApp {
                         })),
                     )
                     .child(
+                        menu_row(
+                            "m-add-my",
+                            "Myrics (米國度)…",
+                            Some(Icon::Browse),
+                            None,
+                            &th,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_catalogue_modal(CatalogueTab::Myrics, cx);
+                        })),
+                    )
+                    .child(
                         menu_row("m-add-sc", "Slow Chinese…", Some(Icon::Browse), None, &th)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.open_catalogue_modal(CatalogueTab::SlowChinese, cx);

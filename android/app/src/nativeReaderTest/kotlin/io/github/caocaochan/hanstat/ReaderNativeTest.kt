@@ -6191,6 +6191,85 @@ class ReaderNativeTest {
         }
     }
 
+    @Test
+    fun myricsParseStoreAndEpubRoundTrip() {
+        val baseContext = InstrumentationRegistry.getInstrumentation().targetContext
+        assertEquals("5881", io.github.caocaochan.hanstat.myrics.parseMyricsNovelId("https://www.myrics.com/novels/5881"))
+        assertEquals("4384", io.github.caocaochan.hanstat.myrics.parseMyricsNovelId("https://www.myrics.club/novels/4384/menu"))
+        assertNull(io.github.caocaochan.hanstat.myrics.parseMyricsNovelId("https://www.myrics.com/comics/5881"))
+
+        val unbought = io.github.caocaochan.hanstat.readerbridge.myricsParseMobileChapter(
+            """{"isSuccess":true,"message":"","data":{"type":1,"coin":3}}""",
+            false,
+        )
+        assertEquals("unbought", unbought.kind)
+
+        val adultDenied = io.github.caocaochan.hanstat.readerbridge.myricsParseMobileChapter(
+            """{"isSuccess":false,"message":"格式錯誤","data":""}""",
+            true,
+        )
+        assertEquals("adult_restricted", adultDenied.kind)
+
+        val ok = io.github.caocaochan.hanstat.readerbridge.myricsParseMobileChapter(
+            """{"isSuccess":true,"message":"","data":{"type":0,"read_type":"chapter","content":"<h1>1. 觉悟</h1><p>第一段&hellip;&hellip;&mdash;&ldquo;你好&rdquo;</p><p><br/></p><p>第二段。</p>"}}""",
+            false,
+        )
+        assertEquals("ok", ok.kind)
+        assertEquals(listOf("第一段……—“你好”", "", "第二段。"), ok.lines)
+
+        val ch = io.github.caocaochan.hanstat.myrics.MyricsChapterInfo(
+            cid = 110236L,
+            order = 1,
+            ordinal = 1,
+            part = 1,
+            name = "觉悟",
+            words = 619,
+            coinType = 0,
+            coin = 0,
+            vip = false,
+            owned = true,
+            adult = false,
+            available = true,
+        )
+        assertEquals("第一章　觉悟", io.github.caocaochan.hanstat.myrics.MyricsEpub.headingLabel(ch))
+
+        val novel = io.github.caocaochan.hanstat.myrics.MyricsNovel(
+            id = "5881",
+            title = "測試小說",
+            author = "作者",
+            coverUrl = null,
+            tagline = "一句話",
+            intro = listOf("簡介第一行"),
+            tags = listOf("青文學"),
+            status = "連載中",
+            hasCoinChapter = true,
+            chapters = listOf(ch),
+        )
+        val dir = Files.createTempDirectory(baseContext.cacheDir.toPath(), "myrics-epub").toFile()
+        try {
+            val out1 = File(dir, "a.epub")
+            val out2 = File(dir, "b.epub")
+            val epubCh = io.github.caocaochan.hanstat.myrics.MyricsEpubChapter(
+                info = ch,
+                paragraphs = listOf("第一段。", "", "第二段。"),
+            )
+            val r1 = io.github.caocaochan.hanstat.myrics.MyricsEpub.write(out1, novel, null, listOf(epubCh), 1_700_000_000_000L)
+            val r2 = io.github.caocaochan.hanstat.myrics.MyricsEpub.write(out2, novel, null, listOf(epubCh), 1_700_000_000_000L)
+            assertEquals(listOf("titlepage", "intro", "ch_110236"), r1.spine)
+            assertEquals(r1.spine, r2.spine)
+            assertTrue("EPUB bytes must be deterministic across runs", out1.readBytes().contentEquals(out2.readBytes()))
+
+            ReaderBook.open(out1.absolutePath, TextEncoding.AUTO, TextLanguage.AUTO).use { book ->
+                assertEquals("測試小說", book.info().title)
+                val chapterText = book.chapter(2u).text
+                assertTrue("Expected story paragraph in EPUB", "第一段。" in chapterText)
+                assertTrue("Expected second paragraph in EPUB", "第二段。" in chapterText)
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     private fun testIsNoStart(cp: Int): Boolean =
         cp in setOf(
             '，'.code, '。'.code, '、'.code, '；'.code, '：'.code, '？'.code, '！'.code,

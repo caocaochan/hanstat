@@ -68,6 +68,7 @@ internal fun CataloguesScreen(
     onOpenBook: (LibraryBook) -> Unit,
     onOpenJjwxc: (() -> Unit)? = null,
     onOpenGongzicp: (() -> Unit)? = null,
+    onOpenMyrics: (() -> Unit)? = null,
 ) {
     val p = LocalYedu.current
     val scope = rememberCoroutineScope()
@@ -454,6 +455,15 @@ internal fun CataloguesScreen(
                             selected = false,
                             onClick = onOpenGongzicp,
                             label = { Text("长佩 Gongzicp") },
+                            trailingIcon = { Symbol(Glyph.GoToSource, p.muted, 15) },
+                            enabled = activeJob == null,
+                        )
+                    }
+                    if (onOpenMyrics != null) {
+                        FilterChip(
+                            selected = false,
+                            onClick = onOpenMyrics,
+                            label = { Text("米國度 Myrics") },
                             trailingIcon = { Symbol(Glyph.GoToSource, p.muted, 15) },
                             enabled = activeJob == null,
                         )

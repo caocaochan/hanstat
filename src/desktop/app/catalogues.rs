@@ -13,6 +13,7 @@ impl YeduApp {
             blank_lines: Some(self.jj_blank_lines_new),
             cp_include_notes: Some(self.cp_include_notes),
             cp_blank_lines: Some(self.cp_blank_lines_new),
+            my_blank_lines: Some(self.my_blank_lines_new),
             duru_hide_imported: self.duru_hide_imported,
         };
         if let Ok(bytes) = serde_json::to_vec(&prefs) {
@@ -1852,6 +1853,445 @@ impl YeduApp {
                         .retain(|cid| !vip_cids.contains(cid));
                 }
                 app.push_toast("Signed out of Gongzicp", cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn check_myrics_session_status(&mut self, cx: &mut Context<Self>) {
+        if self.my_checking_session || self.my_signing_in || self.my_downloading {
+            return;
+        }
+        self.my_checking_session = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { check_myrics_session() })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.my_checking_session = false;
+                app.my_session_checked = true;
+                if let Ok(email) = res {
+                    app.my_signed_in = email.is_some();
+                    app.my_email = email.unwrap_or_default();
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn lookup_myrics_novel_id(&mut self, novel_id: String, cx: &mut Context<Self>) {
+        self.my_input.update(cx, |inp, cx| {
+            inp.set_value(novel_id);
+            cx.notify();
+        });
+        self.lookup_myrics_input(cx);
+    }
+
+    pub fn lookup_myrics_input(&mut self, cx: &mut Context<Self>) {
+        if self.my_loading || self.my_downloading {
+            return;
+        }
+        let raw = self.my_input.read(cx).value.clone();
+        let Some(id) = parse_myrics_novel_id(&raw) else {
+            self.push_toast(
+                "Enter a Myrics novel URL or ID (e.g. myrics.com/novels/5881)",
+                cx,
+            );
+            return;
+        };
+        if !self.my_session_checked {
+            self.check_myrics_session_status(cx);
+        }
+        self.my_loading = true;
+        self.my_loading_page = None;
+        self.my_status_message = None;
+        cx.notify();
+
+        enum MyLookupMsg {
+            Page(u32, u32),
+            Done(Box<Result<MyricsNovelPreview, String>>),
+        }
+
+        let (tx, rx) = std::sync::mpsc::channel::<MyLookupMsg>();
+        std::thread::Builder::new()
+            .name("myrics-lookup".into())
+            .spawn(move || {
+                let res = fetch_myrics_novel(&id, |page, total| {
+                    let _ = tx.send(MyLookupMsg::Page(page, total));
+                });
+                let _ = tx.send(MyLookupMsg::Done(Box::new(res)));
+            })
+            .expect("spawn myrics lookup thread");
+
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(60))
+                    .await;
+                let mut page_update: Option<(u32, u32)> = None;
+                let mut done: Option<Result<MyricsNovelPreview, String>> = None;
+                let mut disconnected = false;
+                loop {
+                    match rx.try_recv() {
+                        Ok(MyLookupMsg::Page(p, t)) => page_update = Some((p, t)),
+                        Ok(MyLookupMsg::Done(r)) => {
+                            done = Some(*r);
+                            break;
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                            disconnected = true;
+                            break;
+                        }
+                    }
+                }
+                if let Some(p) = page_update {
+                    let _ = this.update(cx, |app, cx| {
+                        app.my_loading_page = Some(p);
+                        cx.notify();
+                    });
+                }
+                if let Some(res) = done {
+                    let _ = this.update(cx, |app, cx| {
+                        app.my_loading = false;
+                        app.my_loading_page = None;
+                        match res {
+                            Ok(mut novel) => {
+                                app.my_selected_chapters.clear();
+                                if app.myrics_library_state(&novel.id).is_none() {
+                                    novel.saved = None;
+                                }
+                                app.my_blank_lines = app.my_blank_lines_new;
+                                if let Some(saved) = &novel.saved {
+                                    app.my_blank_lines = saved.blank_lines;
+                                }
+                                app.push_toast(format!("Found “{}”", novel.title), cx);
+                                app.my_novel = Some(novel);
+                            }
+                            Err(e) => app.push_toast(e, cx),
+                        }
+                        cx.notify();
+                    });
+                    break;
+                }
+                if disconnected {
+                    let _ = this.update(cx, |app, cx| {
+                        app.my_loading = false;
+                        app.my_loading_page = None;
+                        cx.notify();
+                    });
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// What was downloaded of a Myrics novel, if its book is in the Library.
+    fn myrics_library_state(&self, id: &str) -> Option<hanstat::myrics_core::store::BookState> {
+        hanstat::myrics_core::store::Store::new()
+            .state(id)
+            .filter(|st| {
+                self.store.books.iter().any(|b| {
+                    b.id == st.book_id
+                        || hanstat::duchinese_core::store::same_file(&b.path, &st.path)
+                })
+            })
+    }
+
+    pub fn download_myrics_selected(&mut self, cx: &mut Context<Self>) {
+        if self.my_downloading || self.my_signing_in {
+            return;
+        }
+        let Some(preview) = self.my_novel.clone() else {
+            return;
+        };
+        let selected: Vec<u64> = self.my_selected_chapters.iter().copied().collect();
+        let blank_lines = self.my_blank_lines;
+        let previous = self.myrics_library_state(&preview.id);
+        let blank_lines_changed = previous
+            .as_ref()
+            .is_some_and(|p| p.blank_lines != blank_lines);
+        if selected.is_empty() && !blank_lines_changed {
+            self.push_toast("Select at least one chapter to download", cx);
+            return;
+        }
+        let needs_auth = selected.iter().any(|cid| {
+            preview
+                .novel
+                .chapters
+                .iter()
+                .any(|c| c.cid == *cid && (c.vip || c.adult))
+        });
+        if needs_auth && !self.my_signed_in {
+            self.push_toast(
+                "Sign in to Myrics first to download paid or 18+ chapters",
+                cx,
+            );
+            return;
+        }
+
+        let stop = self.my_download_stop.clone();
+        stop.store(false, std::sync::atomic::Ordering::Relaxed);
+        self.my_downloading = true;
+        self.my_status_message = None;
+        let total = selected.len();
+        self.my_download_progress = Some((0, total, "Preparing download…".to_owned()));
+        cx.notify();
+
+        enum MyDlMsg {
+            Progress(usize, usize, String),
+            Done(MyricsDownloadOutcome),
+        }
+
+        let (tx, rx) = std::sync::mpsc::channel::<MyDlMsg>();
+        let novel_for_bg = preview.novel.clone();
+        let novel_id = preview.id.clone();
+        let title = preview.title.clone();
+        std::thread::Builder::new()
+            .name("myrics-dl".into())
+            .spawn(move || {
+                let outcome = download_myrics_chapters(
+                    &novel_for_bg,
+                    &selected,
+                    previous.as_ref(),
+                    blank_lines,
+                    &stop,
+                    |done, total, label| {
+                        let _ = tx.send(MyDlMsg::Progress(done, total, label));
+                    },
+                );
+                let _ = tx.send(MyDlMsg::Done(outcome));
+            })
+            .expect("spawn myrics download thread");
+
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(80))
+                    .await;
+                let mut progress: Option<(usize, usize, String)> = None;
+                let mut done: Option<MyricsDownloadOutcome> = None;
+                let mut disconnected = false;
+                loop {
+                    match rx.try_recv() {
+                        Ok(MyDlMsg::Progress(d, t, l)) => progress = Some((d, t, l)),
+                        Ok(MyDlMsg::Done(o)) => {
+                            done = Some(o);
+                            break;
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                            disconnected = true;
+                            break;
+                        }
+                    }
+                }
+                if let Some(p) = progress {
+                    let _ = this.update(cx, |app, cx| {
+                        app.my_download_progress = Some(p);
+                        cx.notify();
+                    });
+                }
+                if let Some(outcome) = done {
+                    let _ = this.update(cx, |app, cx| {
+                        app.my_downloading = false;
+                        app.my_download_progress = None;
+                        if outcome.signed_out {
+                            app.my_signed_in = false;
+                            app.my_email.clear();
+                        }
+                        let store = hanstat::myrics_core::store::Store::new();
+                        if let Some(st) = store.state(&novel_id) {
+                            for cid in &st.chapters {
+                                app.my_selected_chapters.remove(cid);
+                            }
+                            if let Some(cur) = app.my_novel.as_mut()
+                                && cur.id == novel_id
+                            {
+                                cur.saved_chapters = st.chapters.clone();
+                                cur.saved = Some(st);
+                            }
+                        }
+                        app.my_status_message = Some((outcome.message.clone(), outcome.problem));
+                        app.push_toast(outcome.message.clone(), cx);
+                        if let Some(path) = outcome.path {
+                            if let (Some(new_id), Some(before)) =
+                                (outcome.book_id.as_deref(), &outcome.before)
+                            {
+                                let open = app.store.open_book.as_ref();
+                                if open.is_some_and(|b| b.id == before.id) {
+                                    app.flush_reading_session();
+                                    app.store.open_book = None;
+                                }
+                                let spine = crate::replace::Moved::Chapters(&before.spine);
+                                app.move_book(&before.id, new_id, spine);
+                                crate::store::move_with_text(new_id, &before.moves);
+                                app.bookmarks = crate::reader_state::BookmarksStore::load();
+                            }
+                            let nav = !outcome.problem;
+                            match app.open_path_in_reader(&path, Some(&title), nav, cx) {
+                                Ok(()) => {
+                                    if nav {
+                                        app.active_modal = None;
+                                    }
+                                    app.maybe_prompt_new_languages(&[Lang::Zh], cx);
+                                }
+                                Err(e) => app.push_toast(e, cx),
+                            }
+                        }
+                        cx.notify();
+                    });
+                    break;
+                }
+                if disconnected {
+                    let _ = this.update(cx, |app, cx| {
+                        app.my_downloading = false;
+                        app.my_download_progress = None;
+                        cx.notify();
+                    });
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub fn cancel_myrics_download(&mut self, cx: &mut Context<Self>) {
+        self.my_download_stop
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        cx.notify();
+    }
+
+    pub fn sign_in_myrics_email_action(&mut self, cx: &mut Context<Self>) {
+        if self.my_signing_in || self.my_downloading {
+            return;
+        }
+        let email = self.my_email_input.read(cx).value.trim().to_owned();
+        let password = self.my_password_input.read(cx).value.clone();
+        if email.is_empty() || password.is_empty() {
+            self.push_toast("Enter both your Myrics email and password", cx);
+            return;
+        }
+        self.my_signing_in = true;
+        self.my_status_message = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { sign_in_myrics_email(&email, &password) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.my_signing_in = false;
+                app.my_session_checked = true;
+                match res {
+                    Ok(signed_email) => {
+                        app.my_signed_in = true;
+                        app.my_email = signed_email.clone();
+                        app.my_show_signin = false;
+                        app.my_cookie_open = false;
+                        app.my_password_input.update(cx, |inp, cx| {
+                            inp.set_value(String::new());
+                            cx.notify();
+                        });
+                        app.push_toast(
+                            format!("Signed in to Myrics as {signed_email} — owned paid & 18+ chapters unlocked"),
+                            cx,
+                        );
+                        // Refresh the open novel so `had_paid` ownership badges update immediately.
+                        if let Some(cur) = app.my_novel.as_ref().map(|n| n.id.clone()) {
+                            app.lookup_myrics_novel_id(cur, cx);
+                        }
+                    }
+                    Err(e) => {
+                        app.my_status_message = Some((e.clone(), true));
+                        app.push_toast(format!("Myrics sign-in: {e}"), cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn sign_in_myrics_cookie_action(&mut self, cx: &mut Context<Self>) {
+        if self.my_signing_in || self.my_downloading {
+            return;
+        }
+        let raw = self.my_cookie_input.read(cx).value.trim().to_owned();
+        if raw.is_empty() {
+            self.push_toast("Paste a Myrics sessionid cookie first", cx);
+            return;
+        }
+        self.my_signing_in = true;
+        self.my_status_message = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { sign_in_myrics_cookie(&raw) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.my_signing_in = false;
+                app.my_session_checked = true;
+                match res {
+                    Ok(email) => {
+                        app.my_signed_in = true;
+                        app.my_email = email;
+                        app.my_show_signin = false;
+                        app.my_cookie_open = false;
+                        app.my_cookie_input.update(cx, |inp, cx| {
+                            inp.set_value(String::new());
+                            cx.notify();
+                        });
+                        app.push_toast("Myrics session cookie verified and saved", cx);
+                        if let Some(cur) = app.my_novel.as_ref().map(|n| n.id.clone()) {
+                            app.lookup_myrics_novel_id(cur, cx);
+                        }
+                    }
+                    Err(e) => {
+                        app.my_status_message = Some((e.clone(), true));
+                        app.push_toast(format!("Myrics cookie sign-in: {e}"), cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn sign_out_myrics_account(&mut self, cx: &mut Context<Self>) {
+        if self.my_signing_in || self.my_downloading {
+            return;
+        }
+        self.my_signing_in = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let _ = cx
+                .background_executor()
+                .spawn(async move { sign_out_myrics() })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.my_signing_in = false;
+                app.my_signed_in = false;
+                app.my_email.clear();
+                app.my_session_checked = true;
+                if let Some(novel) = &app.my_novel {
+                    let restricted_cids: HashSet<u64> = novel
+                        .novel
+                        .chapters
+                        .iter()
+                        .filter(|c| c.vip || c.adult)
+                        .map(|c| c.cid)
+                        .collect();
+                    app.my_selected_chapters
+                        .retain(|cid| !restricted_cids.contains(cid));
+                }
+                app.push_toast("Signed out of Myrics", cx);
                 cx.notify();
             });
         })

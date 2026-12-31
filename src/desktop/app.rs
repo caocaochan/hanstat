@@ -37,6 +37,11 @@ use crate::mascot::{
     delete_custom_line, load_custom_lines, play_goal_met_voice,
 };
 use crate::motion;
+use crate::myrics_backend::{
+    MyricsDownloadOutcome, MyricsNovelPreview, check_myrics_session, download_myrics_chapters,
+    fetch_myrics_novel, parse_myrics_novel_id, sign_in_myrics_cookie, sign_in_myrics_email,
+    sign_out_myrics,
+};
 use crate::quote_export::{QuoteAspect, QuoteOptions, rgba_to_render_image, save_quote_card_png};
 use crate::reader_state::{
     BookmarksStore, BottomBarConfig, ContentsTab, FuriganaMode, PageSlice, ReaderSessionTimer,
@@ -681,6 +686,27 @@ pub struct YeduApp {
     pub cp_download_progress: Option<(usize, usize, String)>,
     pub cp_download_stop: Arc<std::sync::atomic::AtomicBool>,
     pub cp_status_message: Option<(String, bool)>,
+    pub my_input: Entity<TextInput>,
+    pub my_email_input: Entity<TextInput>,
+    pub my_password_input: Entity<TextInput>,
+    pub my_cookie_input: Entity<TextInput>,
+    pub my_show_signin: bool,
+    pub my_cookie_open: bool,
+    pub my_novel: Option<MyricsNovelPreview>,
+    pub my_selected_chapters: HashSet<u64>,
+    pub my_blank_lines: bool,
+    pub my_blank_lines_new: bool,
+    pub my_loading: bool,
+    pub my_loading_page: Option<(u32, u32)>,
+    pub my_signed_in: bool,
+    pub my_email: String,
+    pub my_session_checked: bool,
+    pub my_checking_session: bool,
+    pub my_signing_in: bool,
+    pub my_downloading: bool,
+    pub my_download_progress: Option<(usize, usize, String)>,
+    pub my_download_stop: Arc<std::sync::atomic::AtomicBool>,
+    pub my_status_message: Option<(String, bool)>,
     pub quote_text: String,
     pub quote_book_title: String,
     pub quote_chapter_label: String,
@@ -1293,6 +1319,17 @@ impl YeduApp {
                 },
             )
         });
+        let parent_for_my = cx.entity().downgrade();
+        let my_input = cx.new(|cx| {
+            TextInput::new("Paste Myrics novel URL or ID…", Some(Icon::Find), cx).on_change(
+                move |_, _, cx| {
+                    let _ = parent_for_my.update(cx, |_, cx| cx.notify());
+                },
+            )
+        });
+        let my_email_input = cx.new(|cx| TextInput::new("Myrics email…", None, cx));
+        let my_password_input = cx.new(|cx| TextInput::new("Password…", None, cx));
+        let my_cookie_input = cx.new(|cx| TextInput::new("Or paste sessionid cookie…", None, cx));
         let jj_email_input = cx.new(|cx| TextInput::new("JJWXC username or email…", None, cx));
         let jj_password_input = cx.new(|cx| TextInput::new("Password…", None, cx));
         let jj_code_input = cx.new(|cx| TextInput::new("6-digit verification code…", None, cx));
@@ -2393,6 +2430,27 @@ impl YeduApp {
             cp_download_progress: None,
             cp_download_stop: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             cp_status_message: None,
+            my_input,
+            my_email_input,
+            my_password_input,
+            my_cookie_input,
+            my_show_signin: false,
+            my_cookie_open: false,
+            my_novel: None,
+            my_selected_chapters: HashSet::new(),
+            my_blank_lines: catalogue.my_blank_lines.unwrap_or(true),
+            my_blank_lines_new: catalogue.my_blank_lines.unwrap_or(true),
+            my_loading: false,
+            my_loading_page: None,
+            my_signed_in: false,
+            my_email: String::new(),
+            my_session_checked: false,
+            my_checking_session: false,
+            my_signing_in: false,
+            my_downloading: false,
+            my_download_progress: None,
+            my_download_stop: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            my_status_message: None,
             quote_text: String::new(),
             quote_book_title: String::new(),
             quote_chapter_label: String::new(),
@@ -2856,6 +2914,7 @@ mod import_tests {
             blank_lines: Some(false),
             cp_include_notes: Some(true),
             cp_blank_lines: Some(false),
+            my_blank_lines: Some(false),
             duru_hide_imported: true,
         };
         let saved: super::CataloguePrefs =
