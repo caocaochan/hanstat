@@ -4,6 +4,7 @@ use super::*;
 
 impl YeduApp {
     pub fn trigger_library_recompute(&mut self, cx: &mut Context<Self>) {
+        self.follow_replacements(cx);
         self.lib_stats_gen = self.lib_stats_gen.wrapping_add(1);
         let run_gen = self.lib_stats_gen;
         self.lib_stats_loading = true;
@@ -139,6 +140,12 @@ impl YeduApp {
         let known_settings = self.store.known.clone();
 
         let had_cover = self.store.covers.contains_key(&id);
+        let mut replace = replace.map(|old| replace_ui::Replacing {
+            old,
+            text: None,
+            was_at: None,
+        });
+        let replaced_file = replace.as_ref().and_then(|r| self.file_of(&r.old));
         cx.spawn(async move |this, cx| {
             let orig_id = id.clone();
             let orig_id_bg = orig_id.clone();
@@ -155,6 +162,11 @@ impl YeduApp {
                         &settings,
                         &known_settings,
                     );
+                    let text = replaced_file.zip(res.as_ref().ok()).and_then(|(old, new)| {
+                        let input = settings.inputs_for(&new.0.path, Some(&new.0.id));
+                        let both = crate::replace::compare((&old.0, old.1), (&new.0.path, input));
+                        both.ok().map(Arc::new)
+                    });
                     res.map(|(full, entry)| {
                         let need_reload = !had_cover
                             || full.id != orig_id_bg
@@ -163,7 +175,7 @@ impl YeduApp {
                         let cover = need_reload
                             .then(|| crate::store::load_cover_from_disk(&full.id))
                             .flatten();
-                        (full, entry, cover)
+                        (full, entry, cover, text)
                     })
                 })
                 .await;
@@ -172,7 +184,10 @@ impl YeduApp {
                 if app.book_analysis_gen == run_gen {
                     app.book_analyzing = false;
                     match result {
-                        Ok((full, entry, cover)) => {
+                        Ok((full, entry, cover, text)) => {
+                            if let Some(r) = replace.as_mut() {
+                                r.text = text;
+                            }
                             let canonical_id = full.id.clone();
                             let canonical_path = full.path.clone();
                             if let Some(ob) = &mut app.store.open_book
@@ -200,9 +215,9 @@ impl YeduApp {
                                 return;
                             }
                             if let Some(old) = replace
-                                && old != canonical_id
+                                && old.old != canonical_id
                             {
-                                app.replace_edition(&old, &canonical_id, cx);
+                                app.replace_edition(old, &canonical_id, cx);
                             }
                             if was_absent {
                                 record_manual_book_addition(&canonical_id);

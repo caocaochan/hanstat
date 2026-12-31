@@ -1,7 +1,7 @@
 //! Pages, layouts and turning them.
 
 use super::*;
-use crate::reader_state::{PagePlace, page_at_chars, page_of_place, place_of_page};
+use crate::reader_state::{PagePlace, page_of_place, place_of_page};
 
 impl YeduApp {
     /// Recompute paginated slices for the active chapter whenever viewport,
@@ -84,7 +84,7 @@ impl YeduApp {
             && kset == set_key
             && !self.reader_pages_cache.is_empty()
         {
-            self.resolve_pending_layout_para();
+            self.show_pending_page();
             self.resolve_pending_search_jump_for_pages();
             self.keep_page_place();
             return;
@@ -125,20 +125,8 @@ impl YeduApp {
             set_key,
         ));
 
-        // Resolve saved character offset (`LeftAt.offset`) into the exact page index
-        // for paginated layouts (works across font-size changes & pre-GPUI/Android places).
-        if matches!(
-            self.reader_layout,
-            ReaderLayoutMode::SinglePage | ReaderLayoutMode::TwoPageSpread
-        ) && let Some(open) = &mut self.store.open_book
-            && let Some(char_off) = open.pending_restore_offset.take()
-        {
-            open.current_page = page_at_chars(
-                &self.reader_pages_cache,
-                char_off as u64,
-                self.reader_layout,
-            );
-        } else if let Some(open) = &mut self.store.open_book
+        if !self.show_pending_page()
+            && let Some(open) = &mut self.store.open_book
             && let Some(place) = &mut self.page_place
             && matches!(
                 self.reader_layout,
@@ -150,9 +138,33 @@ impl YeduApp {
             place.page = page_of_place(&self.reader_pages_cache, place.at, self.reader_layout);
             open.current_page = place.page;
         }
-        self.resolve_pending_layout_para();
         self.resolve_pending_search_jump_for_pages();
         self.keep_page_place();
+    }
+
+    /// Turn to the page with the place that waits to be shown, if there is one.
+    fn show_pending_page(&mut self) -> bool {
+        let spread = match self.reader_layout {
+            ReaderLayoutMode::SinglePage => false,
+            ReaderLayoutMode::TwoPageSpread => true,
+            _ => return false,
+        };
+        let Some(open) = &mut self.store.open_book else {
+            return false;
+        };
+        let Some(source) = open.take_pending_place() else {
+            return false;
+        };
+        let last = open.chapters.len().saturating_sub(1);
+        let (ch, pages) = (
+            &open.chapters[open.current_chapter.min(last)],
+            &self.reader_pages_cache,
+        );
+        let page = crate::place::showing(source, pages.len(), |page| {
+            crate::place::page_start(ch, pages, page)
+        });
+        open.current_page = if spread { page - page % 2 } else { page };
+        true
     }
 
     /// Remember where the page shown begins, unless it is still the one that
@@ -257,38 +269,6 @@ impl YeduApp {
         turn.is_some()
     }
 
-    pub(super) fn resolve_pending_layout_para(&mut self) {
-        let Some(para) = self.pending_layout_para.take() else {
-            return;
-        };
-        if matches!(
-            self.reader_layout,
-            ReaderLayoutMode::SinglePage | ReaderLayoutMode::TwoPageSpread
-        ) && !self.reader_pages_cache.is_empty()
-        {
-            let target = self
-                .reader_pages_cache
-                .iter()
-                .position(|p| {
-                    p.items.iter().any(|it| {
-                        matches!(
-                            it,
-                            crate::reader_state::PageItem::Paragraph { para_idx, .. }
-                            if *para_idx >= para
-                        )
-                    })
-                })
-                .unwrap_or(0);
-            if let Some(b) = &mut self.store.open_book {
-                b.current_page = if self.reader_layout == ReaderLayoutMode::TwoPageSpread {
-                    target - (target % 2)
-                } else {
-                    target
-                };
-            }
-        }
-    }
-
     pub(super) fn resolve_pending_search_jump_for_pages(&mut self) {
         if !matches!(
             self.reader_layout,
@@ -352,14 +332,12 @@ impl YeduApp {
                 Some((open.id.clone(), ch_idx, vn.grouping, vn.keep_dialogue));
         }
         if let Some(open) = &mut self.store.open_book
-            && let Some(char_off) = open.pending_restore_offset.take()
+            && let Some(source) = open.take_pending_place()
         {
-            let target = self
-                .vn_slides_cache
-                .iter()
-                .rposition(|s| s.chars_before <= char_off as u64)
-                .unwrap_or(0);
-            open.current_page = target;
+            let (ch, slides) = (&open.chapters[ch_idx], &self.vn_slides_cache);
+            open.current_page = crate::place::showing(source, slides.len(), |slide| {
+                crate::place::slide_start(ch, slides, slide)
+            });
         }
         if self.reader_layout == ReaderLayoutMode::VisualNovel
             && let Some(open) = &mut self.store.open_book
@@ -485,7 +463,7 @@ impl YeduApp {
         let target = slide_idx.min(max_idx);
         if let Some(b) = &mut self.store.open_book {
             b.current_page = target;
-            b.pending_restore_offset = None;
+            b.pending_place = None;
         }
         self.save_reading_position();
         self.vn_reveal_start = None;
@@ -587,6 +565,38 @@ impl YeduApp {
     /// Chinese and Korean books share the one they always had.
     /// If the open book has an assigned reader preset, that preset takes precedence.
     pub fn apply_layout_for_open_book(&mut self) {
+        let (before, place) = (self.reader_layout, self.shown_source());
+        self.choose_layout_for_open_book();
+        if self.reader_layout != before {
+            self.stay_at(place)
+        }
+        self.correct_earlier_place()
+    }
+
+    /// The book opened at a place that an earlier version saved. Now that its
+    /// layout is known, so is what the place means.
+    fn correct_earlier_place(&mut self) {
+        let Some(open) = &mut self.store.open_book else {
+            return;
+        };
+        let Some(flowing) = open.earlier_place.take() else {
+            return;
+        };
+        if matches!(
+            self.reader_layout,
+            ReaderLayoutMode::Vertical | ReaderLayoutMode::ContinuousScroll
+        ) {
+            open.pending_place = Some(flowing)
+        }
+        if let (Some(source), Some(ch)) =
+            (open.pending_place, open.chapters.get(open.current_chapter))
+        {
+            let shared = ch.is_shared().then_some(source);
+            hanstat::reading_stats::correct_place(&open.id, ch.counted_before(source), shared)
+        }
+    }
+
+    fn choose_layout_for_open_book(&mut self) {
         if self.apply_book_preset_if_any() {
             return;
         }
@@ -604,7 +614,7 @@ impl YeduApp {
         }
     }
 
-    /// Switch reader layout while preserving approximate paragraph position across modes.
+    /// Switch reader layout and stay at the same words.
     pub fn set_reader_layout(&mut self, next: ReaderLayoutMode, cx: &mut Context<Self>) {
         if self.reader_layout == next {
             return;
@@ -612,46 +622,7 @@ impl YeduApp {
         if self.vn_auto.running {
             self.stop_vn_auto();
         }
-        // Determine current paragraph before switching.
-        let cur_para: Option<usize> =
-            self.store
-                .open_book
-                .as_ref()
-                .and_then(|open| match self.reader_layout {
-                    ReaderLayoutMode::VisualNovel => self
-                        .vn_slides_cache
-                        .get(open.current_page)
-                        .and_then(|s| s.para_idx()),
-                    ReaderLayoutMode::SinglePage | ReaderLayoutMode::TwoPageSpread => self
-                        .reader_pages_cache
-                        .get(open.current_page)
-                        .and_then(|p| {
-                            p.items.iter().find_map(|it| match it {
-                                crate::reader_state::PageItem::Paragraph { para_idx, .. } => {
-                                    Some(*para_idx)
-                                }
-                                _ => None,
-                            })
-                        }),
-                    ReaderLayoutMode::ContinuousScroll => {
-                        self.reader_scroll_list.as_ref().and_then(|(_, ls)| {
-                            let ch = open.chapters.get(open.current_chapter)?;
-                            let top_ix = ls.logical_scroll_top().item_ix.saturating_sub(1);
-                            ch.blocks.iter().skip(top_ix).find_map(|b| match b {
-                                crate::store::ChapterBlock::Paragraph { para_idx, .. } => {
-                                    Some(*para_idx)
-                                }
-                                _ => None,
-                            })
-                        })
-                    }
-                    ReaderLayoutMode::Vertical => self
-                        .last_vertical_para_pages
-                        .iter()
-                        .find(|(_, pg)| *pg == open.current_page)
-                        .map(|(p, _)| *p),
-                });
-
+        let place = self.shown_source();
         self.reader_layout = next;
         if self.open_book_is_ja() {
             self.reader_layout_ja = next;
@@ -662,34 +633,7 @@ impl YeduApp {
         self.vn_reveal_start = None;
         self.vn_card_hidden = false;
         self.vn_backlog_open = false;
-        self.pending_layout_para = None;
-
-        if let Some(para) = cur_para {
-            if next == ReaderLayoutMode::VisualNovel {
-                self.ensure_vn_slides();
-                let target = crate::vn::slide_for_para(&self.vn_slides_cache, para);
-                if let Some(b) = &mut self.store.open_book {
-                    b.current_page = target;
-                }
-            } else if matches!(
-                next,
-                ReaderLayoutMode::SinglePage | ReaderLayoutMode::TwoPageSpread
-            ) {
-                self.pending_layout_para = Some(para);
-            } else if next == ReaderLayoutMode::ContinuousScroll
-                && let Some(open) = &self.store.open_book
-                && let Some(ch) = open.chapters.get(open.current_chapter)
-                && let Some(bi) = ch.blocks.iter().position(|b| {
-                    matches!(
-                        b,
-                        crate::store::ChapterBlock::Paragraph { para_idx, .. } if *para_idx >= para
-                    )
-                })
-                && let Some((_, ls)) = &self.reader_scroll_list
-            {
-                ls.scroll_to_reveal_item(bi + 1);
-            }
-        }
+        self.stay_at(place);
 
         self.save_reader_prefs();
         self.save_reading_position();
@@ -943,7 +887,7 @@ impl YeduApp {
         if target >= 0 && (target as usize) < total_pages {
             if let Some(b) = &mut self.store.open_book {
                 b.current_page = target as usize;
-                b.pending_restore_offset = None;
+                b.pending_place = None;
             }
             self.save_reading_position();
             self.vn_reveal_start = None;
@@ -956,7 +900,7 @@ impl YeduApp {
                 if let Some(b) = &mut self.store.open_book {
                     b.current_chapter = ch_idx + 1;
                     b.current_page = 0;
-                    b.pending_restore_offset = None;
+                    b.pending_place = None;
                 }
                 self.ensure_chapter_images_async(ch_idx + 1, cx);
                 self.reader_pages_cache_key = None;
@@ -973,7 +917,7 @@ impl YeduApp {
             if let Some(b) = &mut self.store.open_book {
                 b.current_chapter = ch_idx - 1;
                 b.current_page = usize::MAX;
-                b.pending_restore_offset = None;
+                b.pending_place = None;
             }
             self.ensure_chapter_images_async(ch_idx - 1, cx);
             self.reader_pages_cache_key = None;
@@ -1044,7 +988,7 @@ impl YeduApp {
                 }
                 b.current_chapter = next;
                 b.current_page = 0;
-                b.pending_restore_offset = None;
+                b.pending_place = None;
                 need_imgs = Some(next);
                 self.active_lookup = None;
                 self.popup_children.clear();

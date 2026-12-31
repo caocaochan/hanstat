@@ -700,9 +700,6 @@ impl YeduApp {
             };
             self.push_toast(toast, cx);
         }
-        for (old_id, new_id) in outcome.rekeyed_books {
-            self.store.rekey_book(&old_id, &new_id, &[]);
-        }
         // The whole list. One that a phone also reported over LAN is kept once.
         self.sync_conflicts.retain(|c| !c.dropbox);
         for conf in outcome.conflicts {

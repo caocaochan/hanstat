@@ -475,7 +475,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         bookMetaTs.getLong("$kind:$bookId", 0L).coerceAtLeast(0L)
 
     private fun forgetEdits(bookId: String) {
-        bookMetaTs.edit { listOf("title", "author", "series").forEach { remove("$it:$bookId") } }
+        bookMetaTs.edit { listOf("title", "author", "series", "options").forEach { remove("$it:$bookId") } }
         quietly { covers.forget(bookId) }
     }
 
@@ -893,7 +893,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             FirstHome.libraryRead()
             review.open()
             FirstScreen.await()
+            viewModelScope.launch(Dispatchers.IO) { repairHistoryAliases() }
             history.reconcile()
+            followReplacements()
             // Refresh live AnkiDroid decks/models off the critical startup path.
             if (loaded.anki.config.enabled && loaded.anki.connection == AnkiConnectionState.Ready) {
                 viewModelScope.launch {
@@ -1421,6 +1423,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
 
     private suspend fun saveReadMark(
         book: ImportedBook, percent: Int, minCount: Int, started: Long?, finished: Long?, noWords: Boolean,
+        /** Take the words again: the book has another file. */
+        again: Boolean = false,
     ) {
         val cleanPercent = percent.coerceIn(1, 100)
         val cleanMin = minCount.coerceIn(1, 999)
@@ -1431,7 +1435,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             book.id,
             maxOf(System.currentTimeMillis(), ((previous?.markedAt ?: 0L) / 1000 + 1) * 1000),
         )
-        if (previous != null && previous.minCount == cleanMin && previous.percent == cleanPercent && previous.noWords == noWords) {
+        if (!again && previous != null && previous.minCount == cleanMin && previous.percent == cleanPercent && previous.noWords == noWords) {
             val record = previous.copy(started = started, finished = finished, markedAt = markedAt,
                 han = previous.han.takeIf { it > 0 } ?: shelfSummaries[book.id]?.totalCharacters?.toLong() ?: 0L)
             vocabulary = withContext(Dispatchers.IO) { vocabStore.updateReadingDates(record) }
@@ -1440,7 +1444,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             dropbox.notifyLocalChange()
             return
         }
-        shelfPrefs = shelfPrefs.copy(readMinCount = cleanMin, readPercent = cleanPercent)
+        if (!again) shelfPrefs = shelfPrefs.copy(readMinCount = cleanMin, readPercent = cleanPercent)
         val selectedWords = if (noWords) {
             if (shelfSummaries[book.id] == null) ensureBookProfile(book)
             emptyList()
@@ -1451,7 +1455,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val snap = anki.snapshot
         val currentBooks = books
         val updated = withContext(Dispatchers.IO) {
-            libraryMetaStore.saveReadRule(cleanMin, cleanPercent)
+            if (!again) libraryMetaStore.saveReadRule(cleanMin, cleanPercent)
             val updatedBook = storage.updateShelf(book, read = true)
             val record = ReadBookRecord(
                 bookId = book.id,
@@ -2052,29 +2056,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
         afterBookImported?.invoke(book)
 
-        // Carry over reading position from any previous edition of the same catalogue entry.
-        val previousRecord = cataloguesStore.loadEditions()[catalogueKey]
-        val carriedPlace = if (previousRecord != null && previousRecord.bookId != book.id) {
-            val prevBook = withContext(Dispatchers.Main) { books.firstOrNull { it.id == previousRecord.bookId } }
-            val prevPlace = prevBook?.let { storage.place(it) }
-            if (prevPlace != null && storage.place(book) == null && book.chapterCount > 0) {
-                val clampedSpine = prevPlace.position.spine.toInt().coerceIn(0, book.chapterCount - 1).toUInt()
-                val clampedSource = if (clampedSpine == prevPlace.position.spine) prevPlace.position.source else 0u
-                val carried = ImportedPlace(
-                    position = SourcePosition(clampedSpine, clampedSource),
-                    progress = prevPlace.progress,
-                    openedAt = prevPlace.openedAt,
-                    revision = newPlaceRevision(),
-                    base = null,
-                )
-                storage.savePlace(book, carried, commit = true)
-                carried
-            } else {
-                null
-            }
-        } else {
-            null
-        }
+        val previousId = cataloguesStore.loadEditions()[catalogueKey]?.bookId
+        val previous = withContext(Dispatchers.Main) { books.firstOrNull { it.id == previousId && it.id != book.id } }
 
         val updatedEditions = cataloguesStore.recordEdition(
             catalogueKey,
@@ -2087,11 +2070,12 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         )
         withContext(Dispatchers.Main) {
             if (books.none { it.id == book.id }) books = books + book
-            if (carriedPlace != null) places = places + (book.id to carriedPlace)
             catalogueEditions = updatedEditions
             if (hasAudio) audioVersion++
             maybePromptNewLanguages(listOf(book.language))
         }
+        // The edition that was here gives everything kept for it to the new one.
+        if (previous != null) return replaceBook(previous, book, withContext(Dispatchers.IO) { BookMove.between(previous, book) })
         viewModelScope.launch { ensureBookProfile(book) }
         return book
     }
@@ -2118,87 +2102,248 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             epubFile.delete()
         }
         val previous = previousId?.let { id -> withContext(Dispatchers.Main) { books.firstOrNull { it.id == id } } }
-        var shelved = book
-        var carriedPlace: ImportedPlace? = null
         if (previous != null && previous.id != book.id) {
-            if (isSyncActive) {
-                tombstonesStore.recordBookDeletedAll(previous.id)
-            }
-            storage.place(previous)?.let { place ->
-                val oldSpine = place.position.spine.toInt()
-                val mapped = remapSpine(oldSpine)
-                val spine = (mapped ?: oldSpine).coerceIn(0, (book.chapterCount - 1).coerceAtLeast(0))
-                val source = place.position.source.toInt()
-                val movedTo = if (mapped != null) moveText(mapped, source, source).first else 0
-                val moved = place.copy(
-                    position = SourcePosition(spine.toUInt(), movedTo.toUInt()),
-                    revision = newPlaceRevision(),
-                    base = null,
-                )
-                storage.savePlace(book, moved, commit = true)
-                carriedPlace = moved
-            }
-            shelved = storage.updateShelf(
-                book,
-                series = previous.series,
-                seriesIndexTenths = previous.seriesIndexTenths,
-                read = previous.read,
-            )
-            shelved = carryEdits(previous, shelved)
-            stats.rekeyBook(previous.id, book.id)
-            bookStarts.rekey(previous.id, book.id)
-            history.send(JSONObject().put("op", "alias").put("old", previous.id).put("book", book.id))
-            history.reconcile()
-            vocabStore.rekeyReadBook(previous.id, book.id)
-            libraryMetaStore.rekeyBook(previous.id, book.id)
-            libraryMetaStore.rekeyBookAnalysisOverrides(previous.id, book.id)
-            if (lastingTales.dataStore.rekey(previous.id, book.id)) {
-                lastingTales.reloadFromSync()
-            }
-            moveSavedItems(previous, book, moveText, remapSpine)
-            synchronized(sessionLock) {
-                if (cachedSessionKey == previous.positionKey) {
-                    quietly { cachedSession?.reader?.close() }
-                    cachedSession = null
-                    cachedSessionKey = null
-                }
-            }
-            storage.delete(previous)
-            forgetEdits(previous.id)
-            audioStore.clearBookAudio(previous.id)
-            analysisCacheDir.listFiles()?.filter { it.name.startsWith("${previous.id}_") }?.forEach { it.delete() }
+            return@withContext replaceBook(previous, book, BookMove.Chapters(previous.chapterCount, book.chapterCount, remapSpine, moveText))
         }
-        val secs = stats.allBookSeconds()
-        val vocab = vocabStore.load()
-        val columns = libraryMetaStore.loadCustomColumns()
-        withContext(Dispatchers.Main) {
-            val oldId = previous?.id?.takeIf { it != book.id }
-            books = books.filterNot { it.id == oldId || it.id == book.id } + shelved
-            places = (if (oldId != null) places - oldId else places) + (carriedPlace?.let { mapOf(book.id to it) } ?: emptyMap())
-            if (oldId != null) shelfSummaries = shelfSummaries - oldId
-            bookSeconds = secs
-            vocabulary = vocab
-            customColumns = columns
-            vocabVersion++
-        }
+        withContext(Dispatchers.Main) { books = books.filterNot { it.id == book.id } + book }
         makeCovers()
-        viewModelScope.launch { ensureBookProfile(shelved) }
-        shelved
+        viewModelScope.launch { ensureBookProfile(book) }
+        book
     }
 
-    /** A failure leaves the old edition's file where it is; the book itself is replaced all the same. */
-    private suspend fun moveSavedItems(
-        old: ImportedBook,
-        new: ImportedBook,
-        moveText: (Int, Int, Int) -> Pair<Int, Int> = { _, start, end -> start to end },
-        remapSpine: (Int) -> Int?,
-    ) {
+    /**
+     * Everything kept for [old] goes to [new], which stands in its place then, and the old file is
+     * deleted. What is newly kept per book belongs in here: ReplaceBookTest fails when an old id is
+     * left anywhere. IO only.
+     */
+    private suspend fun moveBookData(old: ImportedBook, new: ImportedBook, move: BookMove): Pair<ImportedBook, ImportedPlace?> {
+        val (from, to) = old.id to new.id
+        if (livePlaces.containsKey(from)) pendingSavePlaceJob?.cancel()
+        val there = storage.place(new)
+        val left = (livePlaces.remove(from)?.second ?: storage.place(old))?.let { move.place(it, new) }
+        val place = if (left != null && there != null) left.orLater(there) else left ?: there
+        if (place != null && place != there) storage.savePlace(new, place, commit = true)
+
+        val keepSeries = old.series.isNotBlank() || getBookMetaTs("series", from) > 0L
+        val shelved = carryEdits(old, storage.updateShelf(
+            new,
+            series = old.series.takeIf { keepSeries },
+            seriesIndexTenths = old.seriesIndexTenths,
+            read = old.read || new.read,
+        ))
+        if (tombstonesStore.load().replacedBy(from) != to) tombstonesStore.recordBookRekeyed(from, to)
+        stats.rekeyBook(from, to)
+        history.send(historyAlias(from, to))
+        history.reconcile()
+        bookStarts.rekey(from, to)
+        rekeyFinishedDate(from, to)
+        rekeyHiddenRecent(from, to)
+        vocabStore.rekeyReadBook(from, to)
+        val chapters = move.chapters
+        libraryMetaStore.rekeyBook(from, to)
+        libraryMetaStore.rekeyBookAnalysisOverrides(from, to, chapters)
+        libraryMetaStore.rekeyPlan(from, to)
+        savedWordsStore.rekeyBook(from, to)
+        if (lastingTales.dataStore.rekey(from, to)) lastingTales.reloadFromSync()
+        ReaderPresetStore(appContext).rekeyBook(from, to)
+        rekeyReaderDisplay(appContext, from, to)
+        rekeyStyleRating(from, to, move.alike)
+        // A file that cannot be moved stays where it is. The book is replaced all the same.
         try {
-            ReaderSavedItems.moveBook(appContext, old.positionKey, new.positionKey, moveText, remapSpine)
+            ReaderSavedItems.moveBook(appContext, old.positionKey, new.positionKey, move::items)
         } catch (e: IOException) {
             android.util.Log.w("Yedu", "Saved passages not moved", e)
         } catch (e: org.json.JSONException) {
             android.util.Log.w("Yedu", "Saved passages not moved", e)
+        }
+        quietly { audioStore.rekeyBook(from, to, chapters) }
+        closeCachedSession(from)
+        storage.delete(old)
+        forgetEdits(from)
+        analysisCacheDir.listFiles()?.filter { it.name.startsWith("${from}_") }?.forEach { it.delete() }
+        return shelved to place
+    }
+
+    private fun historyAlias(from: String, to: String) =
+        JSONObject().put("op", "alias").put("old", from).put("book", to)
+
+    /** Until 2026.12.30.03, the history was not told what a replaced book became. */
+    private fun repairHistoryAliases() {
+        if (homePrefs.getBoolean("history_aliases", false)) return
+        val marks = tombstonesStore.load()
+        for (old in marks.synced.rekeyedBooks.keys) marks.replacedBy(old)?.let { history.send(historyAlias(old, it)) }
+        homePrefs.edit().putBoolean("history_aliases", true).apply()
+    }
+
+    private fun rekeyFinishedDate(from: String, to: String) {
+        val dates = appContext.getSharedPreferences("book_finished_dates", Context.MODE_PRIVATE)
+        if (!dates.contains(from)) return
+        dates.edit(commit = true) {
+            if (!dates.contains(to)) {
+                putLong(to, dates.getLong(from, 0L)).putLong("${to}_at", dates.getLong("${from}_at", 1L))
+            }
+            remove(from).remove("${from}_at")
+        }
+    }
+
+    private fun rekeyHiddenRecent(from: String, to: String) {
+        val kept = appContext.getSharedPreferences("hidden_recent_marks", Context.MODE_PRIVATE)
+        val marks = runCatching { JSONObject(kept.getString("marks", "{}") ?: "{}") }.getOrDefault(JSONObject())
+        val mark = marks.remove(from)
+        if (mark != null) {
+            if (!marks.has(to)) marks.put(to, mark)
+            kept.edit(commit = true) { putString("marks", marks.toString()) }
+        }
+        val hidden = homePrefs.getStringSet("hidden_recent", null).orEmpty()
+        if (from in hidden) homePrefs.edit(commit = true) { putStringSet("hidden_recent", hidden - from + to) }
+    }
+
+    /** The rating is of the text: another text ([alike] is false) has none. */
+    private fun rekeyStyleRating(from: String, to: String, alike: Boolean) {
+        val file = bookStyleRatingsFile()
+        if (!file.isFile) return
+        val root = runCatching { JSONObject(file.readText()) }.getOrNull() ?: return
+        var changed = false
+        for (key in listOf("books", "ratings")) {
+            val books = root.optJSONObject(key) ?: continue
+            val rating = books.remove(from) ?: continue
+            if (alike && !books.has(to)) books.put(to, rating)
+            changed = true
+        }
+        if (changed) file.writeText(root.toString())
+    }
+
+    /** A book that got another file on this device, by its old id: open screens go on with the new one. */
+    var movedBooks by mutableStateOf<Map<String, String>>(emptyMap())
+        private set
+
+    /** [moveBookData], and what is on the screen follows. */
+    private suspend fun replaceBook(old: ImportedBook, new: ImportedBook, move: BookMove): ImportedBook {
+        val shelved = readMarkMutex.withLock {
+            val (shelved, place) = withContext(Dispatchers.IO) { moveBookData(old, new, move) }
+            val (secs, vocab, columns, overrides) = withContext(Dispatchers.IO) {
+                Quad(stats.allBookSeconds(), vocabStore.load(), libraryMetaStore.loadCustomColumns(), libraryMetaStore.loadAllBookAnalysisOverrides())
+            }
+            val plan = withContext(Dispatchers.IO) { libraryMetaStore.loadReadingPathPlan(shelfPrefs.readMinCount, shelfPrefs.readPercent) }
+            withContext(Dispatchers.Main) {
+                books = books.filterNot { it.id == old.id || it.id == new.id } + shelved
+                places = (places - old.id).let { if (place != null) it + (new.id to place) else it }
+                shelfSummaries = shelfSummaries - old.id
+                bookSeconds = secs
+                vocabulary = vocab
+                customColumns = columns
+                bookAnalysisOverrides = overrides
+                readingPathPlan = plan
+                hiddenRecentIds = homePrefs.getStringSet("hidden_recent", null).orEmpty().toSet()
+                movedBooks = movedBooks - new.id + (old.id to new.id)
+                vocabVersion++
+                audioVersion++
+            }
+            shelved
+        }
+        makeCovers()
+        viewModelScope.launch { ensureBookProfile(shelved) }
+        return shelved
+    }
+
+    private val followingReplacements = kotlinx.coroutines.sync.Mutex()
+
+    /**
+     * Books that got another file on another device. Theirs is moved here once the new file is in the
+     * Library. Until then the old one can be read.
+     */
+    internal fun followReplacements() {
+        viewModelScope.launch {
+            followingReplacements.withLock {
+                val marks = withContext(Dispatchers.IO) { tombstonesStore.load() }
+                for (from in marks.synced.rekeyedBooks.keys) {
+                    if (from == dropbox.activeReaderBookId || from in pendingDeleteBookIds()) continue
+                    val old = books.firstOrNull { it.id == from } ?: continue
+                    val new = books.firstOrNull { it.id == marks.replacedBy(from) } ?: continue
+                    try {
+                        replaceBook(old, new, withContext(Dispatchers.IO) { BookMove.between(old, new) })
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (e: Exception) {
+                        android.util.Log.w("Yedu", "A replaced book was not moved", e)
+                        continue
+                    }
+                    lan.notifyLocalChange()
+                    dropbox.notifyLocalChange()
+                }
+            }
+        }
+    }
+
+    /** *Replace file*, while it is open. */
+    var replacement by mutableStateOf<BookReplacement?>(null)
+        private set
+
+    fun replaceFile(book: ImportedBook, uri: Uri) {
+        if (replacement != null || working != null) return
+        val open = openReplacement(book)
+        viewModelScope.launch {
+            open.compare(books) {
+                val pick = resolver.describeBook(uri)
+                if (pick.format == ImportFormat.EPUB && comicStore.isComicEpub(uri)) throw IOException("This EPUB is a comic, not a book of text.")
+                val copy = File.createTempFile("replace-", ".${pick.format.extension}", appContext.cacheDir)
+                open.temporary = copy
+                val id = resolver.openInputStream(uri)?.use { storage.copyBook(it, pick.format, copy) }
+                    ?: throw IOException("Android could not open this document.")
+                NewBookFile(id, copy, pick.filename, pick.format, book.options.copy(encoding = ImportEncoding.Auto))
+            }
+        }
+    }
+
+    private fun openReplacement(book: ImportedBook) =
+        BookReplacement(appContext, book, currentPlace(book.id)).also { replacement = it }
+
+    /** Asks what replacing the book that is here would do. */
+    fun resolveImportConflictReplace() {
+        val conflict = pendingImportConflict ?: return
+        if (replacement != null) return
+        val (book, new) = conflict.existingBook to conflict.incomingBook
+        val open = openReplacement(book)
+        viewModelScope.launch {
+            open.compare(books) { NewBookFile(new.id, new.document, new.filename, new.format, new.options) }
+        }
+    }
+
+    /** Back to the question about an imported book that is here already, if it came from there. */
+    fun cancelReplacement() {
+        replacement?.close()
+        replacement = null
+    }
+
+    fun confirmReplacement() {
+        val open = replacement ?: return
+        val found = open.found ?: return
+        val old = books.firstOrNull { it.id == open.book.id } ?: return cancelReplacement()
+        val conflict = pendingImportConflict
+        runLibraryTask("Replacing the file…") {
+            try {
+                val new = conflict?.incomingBook ?: withContext(Dispatchers.IO) {
+                    storage.addFile(found.file.file, found.file.name, found.file.id, found.file.options)
+                }
+                pendingImportConflict = null
+                if (old.options.language != ImportLanguage.Auto) touchBookMetaTs("options", new.id, getBookMetaTs("options", old.id))
+                // Just after the start, what is read then would replace what is moved here.
+                while (vocabulary === VocabularyState.NotLoaded) kotlinx.coroutines.delay(50)
+                val mark = vocabulary.readBooks.firstOrNull { it.bookId == old.id && !it.noWords }
+                val shelved = replaceBook(old, new, found.move)
+                if (open.updateWords && mark != null) {
+                    ensureBookProfile(shelved)
+                    readMarkMutex.withLock {
+                        saveReadMark(shelved, mark.percent, mark.minCount, mark.started, mark.finished, noWords = false, again = true)
+                    }
+                }
+                if (conflict != null) finishImport(shelved, conflict.read, conflict.source, conflict.bundle)
+                edited = Edited("Replaced the file of “${shelved.title}”", null)
+                lan.notifyLocalChange()
+                dropbox.notifyLocalChange()
+            } finally {
+                cancelReplacement()
+            }
         }
     }
 
@@ -5459,77 +5604,6 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
     }
 
-    fun resolveImportConflictReplace() {
-        val conflict = pendingImportConflict ?: return
-        pendingImportConflict = null
-        val previous = conflict.existingBook
-        val incoming = conflict.incomingBook
-        runLibraryTask("Replacing book…") {
-            val result = withContext(Dispatchers.IO) {
-                var carriedPlace: ImportedPlace? = null
-                storage.place(previous)?.let { place ->
-                    val maxSpine = (incoming.chapterCount - 1).coerceAtLeast(0)
-                    val clampedSpine = place.position.spine.toInt().coerceIn(0, maxSpine)
-                    val moved = place.copy(
-                        position = SourcePosition(clampedSpine.toUInt(), if (clampedSpine == place.position.spine.toInt()) place.position.source else 0u),
-                        revision = newPlaceRevision(),
-                        base = null,
-                    )
-                    storage.savePlace(incoming, moved, commit = true)
-                    carriedPlace = moved
-                }
-                val keep = previous.series.isNotBlank() || getBookMetaTs("series", previous.id) > 0L
-                val shelved = carryEdits(previous, storage.updateShelf(
-                    incoming,
-                    series = previous.series.takeIf { keep },
-                    seriesIndexTenths = previous.seriesIndexTenths,
-                    read = previous.read,
-                ))
-                stats.rekeyBook(previous.id, incoming.id)
-                history.send(JSONObject().put("op", "alias").put("old", previous.id).put("new", incoming.id))
-                history.reconcile(incoming.id)
-                bookStarts.rekey(previous.id, incoming.id)
-                vocabStore.rekeyReadBook(previous.id, incoming.id)
-                libraryMetaStore.rekeyBook(previous.id, incoming.id)
-                savedWordsStore.rekeyBook(previous.id, incoming.id)
-                tombstonesStore.recordBookRekeyed(previous.id, incoming.id)
-                val overrides = libraryMetaStore.rekeyBookAnalysisOverrides(previous.id, incoming.id)
-                if (lastingTales.dataStore.rekey(previous.id, incoming.id)) {
-                    lastingTales.reloadFromSync()
-                }
-                moveSavedItems(previous, incoming) { old ->
-                    old.takeIf { it in 0 until incoming.chapterCount }
-                }
-                synchronized(sessionLock) {
-                    if (cachedSessionKey == previous.positionKey) {
-                        quietly { cachedSession?.reader?.close() }
-                        cachedSession = null
-                        cachedSessionKey = null
-                    }
-                }
-                storage.delete(previous)
-                forgetEdits(previous.id)
-                audioStore.clearBookAudio(previous.id)
-                analysisCacheDir.listFiles()?.filter { it.name.startsWith("${previous.id}_") }?.forEach { it.delete() }
-                Quad(shelved, carriedPlace, overrides, Triple(stats.allBookSeconds(), vocabStore.load(), libraryMetaStore.loadCustomColumns()))
-            }
-            val (shelved, carriedPlace, overrides, extras) = result
-            books = books.filterNot { it.id == previous.id || it.id == shelved.id } + shelved
-            places = (places - previous.id) + (carriedPlace?.let { mapOf(shelved.id to it) } ?: emptyMap())
-            shelfSummaries = shelfSummaries - previous.id
-            bookAnalysisOverrides = overrides
-            bookSeconds = extras.first
-            vocabulary = extras.second
-            customColumns = extras.third
-            vocabVersion++
-            finishImport(shelved, conflict.read, conflict.source, conflict.bundle)
-            makeCovers()
-            viewModelScope.launch { ensureBookProfile(shelved) }
-            lan.notifyLocalChange()
-            dropbox.notifyLocalChange()
-        }
-    }
-
     /** Automatically detects and fills series & volume numbers for books without a series set. */
     suspend fun autoDetectMissingSeries(): Int {
         val current = books
@@ -5709,27 +5783,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     }
                 }
             }
-            // 2c. Apply incoming rekeyed_books tombstones (migrate stats/columns/saved-words before deletion).
+            // Replaced books are moved in [followReplacements].
             val pendingDeletes = pendingDeleteBookIds()
-            for ((oldId, rk) in merged.synced.rekeyedBooks) {
-                if (oldId in pendingDeletes) continue
-                val newId = merged.synced.resolveRekeyTarget(oldId) ?: rk.newId
-                if (oldId in booksById && newId != oldId) {
-                    stats.rekeyBook(oldId, newId)
-                    history.send(JSONObject().put("op", "alias").put("old", oldId).put("new", newId))
-                    history.reconcile(newId)
-                    bookStarts.rekey(oldId, newId)
-                    vocabStore.rekeyReadBook(oldId, newId)
-                    libraryMetaStore.rekeyBook(oldId, newId)
-                    savedWordsStore.rekeyBook(oldId, newId)
-                    libraryMetaStore.rekeyBookAnalysisOverrides(oldId, newId)
-                    booksById[newId]?.let { carryEdits(booksById.getValue(oldId), it) }
-                    if (lastingTales.dataStore.rekey(oldId, newId)) {
-                        lastingTales.reloadFromSync()
-                    }
-                    statsChanged = true
-                }
-            }
             // 3. Apply saved-item deletion tombstones.
             for ((bookId, delMap) in merged.synced.deletedSavedItems) {
                 if (delMap.isEmpty()) continue
@@ -5793,6 +5848,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 }
             }
         }
+        followReplacements()
         // Read marks taken away on another device (also of books no longer in the library).
         pruneUnmarkedReadBooks(merged.synced)
         // Fonts, backgrounds, the goal sound and dictionaries deleted on all devices.
@@ -8310,6 +8366,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         withContext(Dispatchers.Main) {
             if (books.none { it.id == book.id }) books = books + book
         }
+        followReplacements()
         if (analyzeNow) {
             viewModelScope.launch { ensureBookProfile(book) }
         }
@@ -8477,6 +8534,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         discardScratch()
         pendingImport?.bundle?.delete()
         pendingImportConflict?.bundle?.delete()
+        replacement?.close()
         pendingDeleteJob?.cancel()
         pendingDeleteUndo?.let { pending ->
             pendingDeleteUndo = null

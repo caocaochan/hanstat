@@ -641,7 +641,9 @@ impl YeduApp {
                 self.reader_peek_return = Some(ReaderPeekReturn {
                     chapter: target_chapter,
                     page: 0,
-                    char_offset: Some(target_offset as usize),
+                    // Before the book is read, this is as near as it gets: it
+                    // differs only behind rare characters.
+                    source: Some(target_offset),
                 });
             }
         } else {
@@ -668,14 +670,15 @@ impl YeduApp {
                         }
                     }
                 }
-                open.pending_restore_offset = Some(jump_u16 as usize);
                 if let Some(ch) = open.chapters.get(clamped) {
+                    let place = ch.source_for_utf16(jump_u16);
                     let (para_idx, byte_offset) = ch.para_and_byte_for_utf16(jump_u16);
                     self.reader_pending_search_jump = Some(PendingSearchJump {
                         chapter: clamped,
                         para_idx,
                         byte_offset,
                     });
+                    open.pending_place = Some(place);
                 }
                 self.reader_pages_cache_key = None;
                 self.reader_scroll_list = None;

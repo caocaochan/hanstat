@@ -45,7 +45,11 @@ pub fn write_book(book_id: &str, items: &[SavedItem]) -> Result<(), String> {
 
 /// Migrate saved items from `old_id` to `new_id` (remapping chapter spine indices)
 /// when a book is rebuilt/rekeyed in place.
-pub fn rekey_book(old_id: &str, new_id: &str, spine_map: &[u32]) -> Result<bool, String> {
+pub fn rekey_book(
+    old_id: &str,
+    new_id: &str,
+    moved: impl FnOnce(&mut [SavedItem]),
+) -> Result<bool, String> {
     if !lan::is_book_id(old_id) || !lan::is_book_id(new_id) || old_id == new_id {
         return Ok(false);
     }
@@ -59,12 +63,7 @@ pub fn rekey_book(old_id: &str, new_id: &str, spine_map: &[u32]) -> Result<bool,
         let _ = std::fs::remove_file(&old_path);
         return Ok(false);
     }
-    for item in &mut old_items {
-        item.spine = spine_map
-            .get(item.spine as usize)
-            .copied()
-            .unwrap_or(item.spine);
-    }
+    moved(&mut old_items);
     let new_path = book_path(new_id);
     let mut target = hanstat::saver::load_json::<Vec<SavedItem>>(&new_path).unwrap_or_default();
     let changed = merge_into(&mut target, &old_items);

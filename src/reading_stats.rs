@@ -405,6 +405,10 @@ pub struct LeftAt {
     /// Sub-second Unix millisecond save timestamp (0 = fall back to `saved * 1000`).
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub saved_ms: u64,
+    /// `source` is where the page began. Versions until 2026.12.31 do not say
+    /// so: theirs was only right for the page layouts of Asian books.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub exact: bool,
 }
 
 impl LeftAt {
@@ -420,6 +424,32 @@ impl LeftAt {
     /// Whether the last page of the book was on screen.
     pub fn is_finished(self) -> bool {
         self.progress.is_some_and(|p| p >= 1.0)
+    }
+
+    /// The first page, where a book is that was only added or looked at.
+    fn is_start(self) -> bool {
+        self.spine == 0 && self.offset == 0 && self.source.unwrap_or(0) == 0
+    }
+
+    /// The place that stays when this one and `other` become one: the later
+    /// one, but the start of a book gives way to any other place. That one then
+    /// counts as the later one, also on the other devices.
+    pub fn or_later(self, other: Self) -> Self {
+        let (mine, theirs) = (self.saved_ms_eff(), other.saved_ms_eff());
+        let (kept, left) = match (self.is_start(), other.is_start()) {
+            (true, false) => (other, mine),
+            (false, true) => (self, theirs),
+            _ if theirs > mine => return other,
+            _ => return self,
+        };
+        if kept.saved_ms_eff() > left {
+            return kept;
+        }
+        Self {
+            saved: (left + 1) / 1000,
+            saved_ms: left + 1,
+            ..kept
+        }
     }
 
     /// Whether two saved places refer to the exact same location and save timestamp,
@@ -1963,9 +1993,9 @@ fn backup(p: &std::path::Path) -> Result<std::path::PathBuf, String> {
 }
 
 /// Book `old` is now book `new` (its file was rebuilt, so its Library id
-/// changed): its stats and its place move over, the place's chapter mapped
-/// with `spine` (chapters may have been added before it). [`save`] writes it.
-pub fn rekey(old: &str, new: &str, spine: impl Fn(u32) -> u32) {
+/// changed): its stats move over, and its place to where `place` says it is in
+/// the new file. [`save`] writes it.
+pub fn rekey(old: &str, new: &str, place: impl FnOnce(LeftAt) -> LeftAt) {
     if old == new {
         return;
     }
@@ -2008,16 +2038,11 @@ pub fn rekey(old: &str, new: &str, spine: impl Fn(u32) -> u32) {
         s.removed.remove(new);
         s.dirty.insert(new.to_owned());
     }
-    if let Some(mut p) = s.stats.places.remove(old) {
-        p.spine = spine(p.spine);
-        p.source = None;
-        p.progress = None;
-        let keep_existing = s
-            .stats
-            .places
-            .get(new)
-            .is_some_and(|cur| cur.saved_ms_eff() >= p.saved_ms_eff());
-        if !keep_existing {
+    if let Some(p) = s.stats.places.remove(old) {
+        let p = place(p);
+        let cur = s.stats.places.get(new).copied();
+        let p = cur.map_or(p, |cur| cur.or_later(p));
+        if cur != Some(p) {
             s.stats.places.insert(new.to_owned(), p);
             s.places_removed.remove(new);
             s.places_dirty.insert(new.to_owned());
@@ -2040,6 +2065,12 @@ pub fn rekey(old: &str, new: &str, spine: impl Fn(u32) -> u32) {
     if let Some(mark) = s.stats.sync_meta.started_marks.remove(old) {
         let marks = &mut s.stats.sync_meta.started_marks;
         marks.entry(new.to_owned()).or_insert(mark);
+        s.meta_dirty = true;
+    }
+    if let Some(at) = s.stats.sync_meta.finished_updated_at.remove(old) {
+        let marks = &mut s.stats.sync_meta.finished_updated_at;
+        let mark = marks.entry(new.to_owned()).or_insert(at);
+        *mark = (*mark).max(at);
         s.meta_dirty = true;
     }
     s.revision += 1;
@@ -2116,6 +2147,7 @@ pub fn set_left_at_progress(
         source,
         progress: next_progress,
         saved_ms,
+        exact: true,
     };
     if unhid || prev != Some(at) {
         s.stats.places.insert(id.to_owned(), at);
@@ -2148,6 +2180,18 @@ pub fn update_place_progress(id: &str, spine: u32, offset: u64, progress: f32) -
     s.places_dirty.insert(id.to_owned());
     s.places_removed.remove(id);
     true
+}
+
+/// The place of `id` that an earlier version saved is really at `source`, with
+/// `offset` counted characters before it. It keeps its time.
+pub fn correct_place(id: &str, offset: u64, source: Option<u32>) {
+    let mut s = store();
+    let Some(place) = s.stats.places.get_mut(id) else {
+        return;
+    };
+    (place.offset, place.source, place.exact) = (offset, source, true);
+    s.places_dirty.insert(id.to_owned());
+    s.places_removed.remove(id);
 }
 
 /// Backfill portable `source` offset for an existing saved place whose
@@ -2739,6 +2783,15 @@ mod db {
             c.execute("ALTER TABLE places ADD COLUMN saved_ms INTEGER", [])
                 .map_err(|e| e.to_string())?;
         }
+        // Builds before it leave it out, so a place they save is NULL again.
+        let has_exact = c
+            .prepare("SELECT 1 FROM pragma_table_info('places') WHERE name = 'exact'")
+            .and_then(|mut q| q.exists([]))
+            .map_err(|e| e.to_string())?;
+        if !has_exact {
+            c.execute("ALTER TABLE places ADD COLUMN exact INTEGER", [])
+                .map_err(|e| e.to_string())?;
+        }
         // Read aloud measured by sentence (speed only). Like `korean`, the
         // format stays 1: builds before them keep reading and writing the
         // columns they name, and a book they write again loses its audio
@@ -2934,7 +2987,9 @@ mod db {
             s.books.entry(book).or_default().sessions.push(sess);
         }
         let mut q = c
-            .prepare("SELECT book, spine, offset, saved, source, progress, saved_ms FROM places")
+            .prepare(
+                "SELECT book, spine, offset, saved, source, progress, saved_ms, exact FROM places",
+            )
             .map_err(e)?;
         s.places = q
             .query_map([], |r| {
@@ -2951,6 +3006,7 @@ mod db {
                             .filter(|v| v.is_finite())
                             .map(|v| v.clamp(0.0, 1.0)),
                         saved_ms: r.get::<_, Option<i64>>(6)?.unwrap_or(0).max(0) as u64,
+                        exact: r.get::<_, Option<bool>>(7)?.unwrap_or(false),
                     },
                 ))
             })
@@ -3064,7 +3120,7 @@ mod db {
         }
         for (id, p) in &b.places {
             t.execute(
-                "INSERT OR REPLACE INTO places (book, spine, offset, saved, source, progress, saved_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                "INSERT OR REPLACE INTO places (book, spine, offset, saved, source, progress, saved_ms, exact) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     id,
                     p.spine,
@@ -3072,7 +3128,8 @@ mod db {
                     p.saved as i64,
                     p.source,
                     p.progress.map(f64::from),
-                    if p.saved_ms > 0 { Some(p.saved_ms as i64) } else { None }
+                    if p.saved_ms > 0 { Some(p.saved_ms as i64) } else { None },
+                    p.exact
                 ],
             )?;
         }
@@ -4070,6 +4127,7 @@ mod tests {
                 source: Some(3521),
                 progress: Some(0.42),
                 saved_ms: 0,
+                exact: false,
             },
         );
         s.hidden_recent.insert("C:\\书\\b.epub".into());
@@ -4189,11 +4247,15 @@ mod tests {
                     source: None,
                     progress: None,
                     saved_ms: 0,
+                    exact: false,
                 },
             );
         });
         let before = with(|s| s.books["rekey-old"].clone());
-        rekey("rekey-old", "rekey-new", |spine| spine + 2);
+        rekey("rekey-old", "rekey-new", |mut p| {
+            p.spine += 2;
+            p
+        });
         with(|s| {
             assert!(!s.books.contains_key("rekey-old"));
             assert!(!s.places.contains_key("rekey-old"));
@@ -4225,6 +4287,25 @@ mod tests {
     }
 
     #[test]
+    fn the_start_of_a_book_gives_way() {
+        let at = |spine, saved_ms| LeftAt {
+            spine,
+            saved: saved_ms / 1000,
+            saved_ms,
+            ..Default::default()
+        };
+        // Read: the later one. A tie changes nothing.
+        assert_eq!(at(3, 10).or_later(at(5, 20)), at(5, 20));
+        assert_eq!(at(3, 20).or_later(at(5, 10)), at(3, 20));
+        assert_eq!(at(3, 10).or_later(at(5, 10)), at(3, 10));
+        // Only opened: never, and the other one is the later one now.
+        assert_eq!(at(3, 10).or_later(at(0, 2000)), at(3, 2001));
+        assert_eq!(at(0, 2000).or_later(at(3, 10)), at(3, 2001));
+        assert_eq!(at(0, 10).or_later(at(3, 20)), at(3, 20));
+        assert_eq!(at(0, 10).or_later(at(0, 20)), at(0, 20));
+    }
+
+    #[test]
     fn tracking_starts_a_book_once() {
         // Ids of its own: the store is shared with the other tests.
         let id = "start-new".to_owned();
@@ -4240,7 +4321,7 @@ mod tests {
         assert_eq!(day(), None);
         assert!(start_with_tracking(&id));
         // A new edition of the book keeps it.
-        rekey(&id, "start-newer", |spine| spine);
+        rekey(&id, "start-newer", |p| p);
         assert_eq!(day(), None);
         assert_eq!(with(|s| s.started_day("start-newer")), Some(today));
         // One read here before has its first day already.
@@ -4471,6 +4552,7 @@ mod tests {
                     source: None,
                     progress: None,
                     saved_ms: 0,
+                    exact: false,
                 },
             );
             s.places.insert(
@@ -4482,6 +4564,7 @@ mod tests {
                     source: None,
                     progress: None,
                     saved_ms: 0,
+                    exact: false,
                 },
             );
             s.hidden_recent.remove(a);

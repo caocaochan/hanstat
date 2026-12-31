@@ -165,9 +165,6 @@ internal class ReviewTab(private val context: Context, val model: OfflineLibrary
 
     var enabled by mutableStateOf(prefs.getBoolean("enabled", false))
         private set
-    /** The user was asked whether they want it, or found it. */
-    var asked by mutableStateOf(enabled || prefs.getBoolean("asked", false))
-        private set
     /** The setup wizard covers the screen. */
     var inSetup = false
     /** Answers by swiping. */
@@ -243,11 +240,8 @@ internal class ReviewTab(private val context: Context, val model: OfflineLibrary
         return out
     }
 
-    fun wasAsked() { asked = true; prefs.edit { putBoolean("asked", true) } }
-
     fun enable(on: Boolean) {
         enabled = on
-        wasAsked()
         prefs.edit { putBoolean("enabled", on) }
         offerFiles(on)
         ReviewReminder.set(context, reminderOf(context))

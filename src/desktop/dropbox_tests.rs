@@ -172,6 +172,39 @@ pub(super) fn dropbox_sync(port: u16, prefs: PeerSyncPrefs) -> Result<DropboxSyn
     Ok(outcome)
 }
 
+/// Give the book `old` the file of `new`, as the app does.
+fn replace(old: &str, new: &str) {
+    use crate::replace::{Kept, Moved, compare};
+    let mut store = YeduStore::load();
+    let path = |id: &str| store.history.find(id).unwrap().path.clone();
+    let (a, b) = (path(old), path(new));
+    let same = compare((&a, Default::default()), (&b, Default::default())).unwrap();
+    let mut kept = Kept {
+        store: &mut store,
+        prefs: &mut crate::reader_state::ReaderPrefs::load(),
+        behind_preset: None,
+        presets: &mut crate::presets::ReaderPresetsStore::load(),
+        plan: &mut hanstat::plan::Settings::load().0,
+    };
+    kept.move_book(old, new, Moved::Text(&same));
+}
+
+/// Ids, places and notes of the books here.
+fn kept_here() -> Value {
+    let (shelf, _) = History::load();
+    let book = |e: &Entry| {
+        let notes = hanstat::android_lan_core::saved::load_book(&e.id);
+        let notes: Vec<_> = notes.iter().map(|n| (n.spine, n.note.clone())).collect();
+        let place = reading_stats::left_at(&e.id).map(|p| p.spine);
+        (e.id.clone(), json!({"place": place, "notes": notes}))
+    };
+    shelf
+        .all()
+        .map(book)
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
 /// A comic read to `page`, from 0; one that is new gets a file's name only.
 fn read_comic(id: &str, page: u32) {
     use hanstat::comics::{Comic, shelf};
@@ -258,6 +291,41 @@ fn dropbox_step() {
                 add_dictionary(&home, arg(1), arg(2), row[3].as_u64().unwrap() as usize);
             }
             "delete dictionary" => delete_dictionary(&home, arg(1), row[2] == true),
+            "novel" => {
+                let txt = home.join(format!("{}.txt", arg(1)));
+                let bad = row[2] == true;
+                std::fs::write(&txt, crate::replace_tests::novel(bad)).unwrap();
+                add_to_library(&txt, arg(1));
+            }
+            "note" => {
+                let (shelf, _) = History::load();
+                let id = &shelf.all().find(|e| e.title == arg(1)).unwrap().id;
+                let note = hanstat_sync::lan::SavedItem {
+                    id: arg(3).into(),
+                    spine: row[2].as_u64().unwrap() as u32,
+                    start: 400,
+                    end: 400,
+                    passage: None,
+                    note: arg(3).into(),
+                    updated_at: hanstat::android_lan_core::transport::now_ms(),
+                };
+                hanstat::android_lan_core::saved::merge_book(id, &[note]).unwrap();
+            }
+            "replace" => {
+                let (shelf, _) = History::load();
+                let id = |title| shelf.all().find(|e| e.title == title).unwrap().id.clone();
+                replace(&id(arg(1)), &id(arg(2)));
+            }
+            // As the app does after a sync.
+            "follow" => {
+                let marks = hanstat::android_lan_core::tombstones::LocalSyncTombstones::load();
+                for (old, new) in marks.replaced_books() {
+                    let (shelf, _) = History::load();
+                    if shelf.find(old).is_some() && shelf.find(new).is_some() {
+                        replace(old, new);
+                    }
+                }
+            }
             "comic" => read_comic(arg(1), row[2].as_u64().unwrap() as u32),
             "place" => {
                 let (shelf, _) = History::load();
@@ -296,6 +364,7 @@ fn dropbox_step() {
     said["finished"] = json!(finished);
     said["dictionaries"] = json!(dictionary_titles(&home));
     said["comics"] = comics_here();
+    said["kept"] = kept_here();
     std::fs::write(home.join("step.json"), said.to_string()).unwrap();
 }
 
@@ -593,6 +662,61 @@ fn the_end_of_a_book_reaches_the_other_computer() {
         let r = step(home, port, json!([["sync"]]));
         assert_eq!(r["finished"], json!(["山"]), "{r}");
         assert_eq!(r["said"], "Everything is up to date.");
+    }
+}
+
+#[test]
+fn a_replaced_file_reaches_the_other_computer() {
+    let root = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakeDropbox::default());
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    fake.serve(listener);
+    let (a, b) = (root.path().join("a"), root.path().join("b"));
+    let only = |r: &Value| {
+        let kept = r["kept"].as_object().unwrap();
+        assert_eq!(kept.len(), 1, "{r}");
+        let (id, kept) = kept.iter().next().unwrap();
+        (id.clone(), kept.clone())
+    };
+
+    let todo = json!([["novel", "旧", true], ["place", "旧", 8, 0.7], ["sync"]]);
+    let (old, _) = only(&step(&a, port, todo));
+    let (id, kept) = only(&step(&b, port, json!([["sync"]])));
+    assert_eq!((id, &kept["place"]), (old.clone(), &json!(8)));
+
+    // Replaced on one computer while the other has a note of its own.
+    let todo = json!([["novel", "新", false], ["replace", "旧", "新"], ["sync"]]);
+    let (new, kept) = only(&step(&a, port, todo));
+    assert_ne!(new, old);
+    assert_eq!(kept["place"], 9, "a chapter more at the front");
+    let todo = json!([["note", "旧", 5, "乙"], ["sync"], ["follow"], ["sync"]]);
+    let there = only(&step(&b, port, todo));
+    let expected = json!({"place": 9, "notes": [[6, "乙"]]});
+    assert_eq!(there, (new.clone(), expected.clone()));
+    let r = step(&a, port, json!([["sync"], ["follow"], ["sync"]]));
+    assert_eq!(only(&r), (new.clone(), expected.clone()));
+    // The old file is not kept in Dropbox, and nothing brings it back.
+    assert!(!fake.paths().iter().any(|p| p.contains(&old)));
+    for home in [&b, &a] {
+        let r = step(home, port, json!([["sync"], ["follow"]]));
+        assert_eq!(only(&r), (new.clone(), expected.clone()));
+    }
+
+    // And back to the first file, on the other computer. A moment later:
+    // of two marks the later one counts.
+    std::thread::sleep(Duration::from_millis(20));
+    let title = step(&b, port, json!([]))["books"][0].clone();
+    let todo = json!([
+        ["novel", "again", true],
+        ["replace", title, "again"],
+        ["sync"]
+    ]);
+    let expected = json!({"place": 8, "notes": [[5, "乙"]]});
+    assert_eq!(only(&step(&b, port, todo)), (old.clone(), expected.clone()));
+    for home in [&a, &b, &a] {
+        let r = step(home, port, json!([["sync"], ["follow"], ["sync"]]));
+        assert_eq!(only(&r), (old.clone(), expected.clone()), "{r}");
     }
 }
 

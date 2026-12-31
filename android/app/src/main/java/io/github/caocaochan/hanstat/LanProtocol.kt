@@ -9,6 +9,7 @@ import io.github.caocaochan.hanstat.readerbridge.syncHmacSha256Hex
 import io.github.caocaochan.hanstat.readerbridge.syncIsValidAudioRelPath
 import io.github.caocaochan.hanstat.readerbridge.syncMergeTombstonesJson
 import io.github.caocaochan.hanstat.readerbridge.syncParsePairingUri
+import io.github.caocaochan.hanstat.readerbridge.syncReplacedIds
 import io.github.caocaochan.hanstat.readerbridge.syncPersistentAuthMessage
 import java.io.IOException
 import org.json.JSONArray
@@ -655,17 +656,12 @@ internal data class LanSyncTombstones(
         return delTs > 0L && delTs > mtimeMs
     }
 
-    fun resolveRekeyTarget(bookId: String): String? {
-        var cur = bookId
-        var hops = 0
-        while (hops < 16) {
-            val next = rekeyedBooks[cur]?.newId ?: break
-            if (next == cur) break
-            cur = next
-            hops++
-        }
-        return cur.takeIf { it != bookId }
+    /** What each replaced book is now. The rules are shared with the desktop. */
+    private val replacedIds by lazy {
+        if (rekeyedBooks.isEmpty()) emptyMap() else syncReplacedIds(json().toString())
     }
+
+    fun resolveRekeyTarget(bookId: String): String? = if (bookId in rekeyedBooks) replacedIds[bookId] else null
 
     fun isBookDeleted(bookId: String, addedAt: Long): Boolean {
         val delTs = deletedBooks[bookId] ?: return false

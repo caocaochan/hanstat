@@ -106,7 +106,6 @@ pub struct DropboxSyncOutcome {
     pub import_paths: Vec<PathBuf>,
     pub deleted_book_ids: Vec<String>,
     pub reset_book_ids: Vec<String>,
-    pub rekeyed_books: Vec<(String, String)>,
     pub applied_book_options: BTreeMap<String, BookOptions>,
     pub applied_shelf: BTreeMap<String, ShelfMeta>,
     pub applied_reader_settings: Option<(PortableSettings, SettingsChoice)>,
@@ -684,18 +683,17 @@ pub(super) fn sync_dropbox_with(
         outcome.need_recompute = true;
     }
 
-    // Apply incoming rekeyed_books tombstones (migrate local books/stats/places/saved-items).
-    for (old_id, rk) in &tombstones.synced.rekeyed_books {
-        if local_books.contains_key(old_id)
-            && !input.pending_delete_ids.contains(old_id)
-            && old_id != &rk.new_id
-        {
-            outcome
-                .rekeyed_books
-                .push((old_id.clone(), rk.new_id.clone()));
-            outcome.need_recompute = true;
+    // A replaced book moves to its new file once that is here
+    // (`YeduApp::follow_replacements`). Until then it stays on this computer,
+    // but Dropbox no longer has it.
+    let mut replaced = Vec::new();
+    for (old, new) in tombstones.replaced_books() {
+        if local_books.contains_key(old) && !tombstones.should_delete_local_book(old) {
+            outcome.need_recompute |= local_books.contains_key(new);
+            replaced.push(old.to_owned());
         }
     }
+    local_books.retain(|id, _| !replaced.contains(id));
 
     // Apply incoming saved-item deletion tombstones locally.
     for (bid, del_map) in &tombstones.synced.deleted_saved_items {
@@ -1423,10 +1421,7 @@ pub(super) fn sync_dropbox_with(
             let now_ms = now_unix_ms();
             for (loser, winner) in rekeys {
                 tombstones.record_book_rekeyed(&loser, &winner, now_ms);
-                if local_books.contains_key(&loser) {
-                    outcome.rekeyed_books.push((loser, winner));
-                    outcome.need_recompute = true;
-                }
+                outcome.need_recompute |= local_books.contains_key(&loser);
             }
         }
         if prefs.reading_speeds

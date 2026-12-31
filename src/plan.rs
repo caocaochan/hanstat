@@ -142,6 +142,23 @@ impl Settings {
         )
     }
 
+    /// Book `old` has another file now: it keeps its place in every hand-set
+    /// order. `false` if it is in none.
+    pub fn rekey(&mut self, old: &str, new: &str) -> bool {
+        let mut changed = false;
+        for ids in self.manual.values_mut().chain([&mut self.left_out]) {
+            if let Some(at) = ids.iter().position(|id| id == old) {
+                changed = true;
+                if ids.iter().any(|id| id == new) {
+                    ids.remove(at);
+                } else {
+                    new.clone_into(&mut ids[at]);
+                }
+            }
+        }
+        changed
+    }
+
     /// An order that repeats the words learned in the last `days`.
     pub fn set_reinforced(&mut self, lang: Lang, ids: Vec<String>, days: u32, floor: u8) {
         self.set_order(

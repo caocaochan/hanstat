@@ -24,8 +24,19 @@ internal data class LocalSyncTombstones(
     fun isAutoDownloadSuppressed(bookId: String, remoteAddedAt: Long): Boolean =
         bookId in ignoredBooks || synced.isBookDeleted(bookId, remoteAddedAt)
 
-    fun shouldDeleteLocalBook(bookId: String): Boolean =
-        synced.isBookDeleted(bookId, addedAt(bookId))
+    /** What the book is now, if its file was replaced. */
+    fun replacedBy(bookId: String): String? {
+        val mark = synced.rekeyedBooks[bookId] ?: return null
+        return synced.resolveRekeyTarget(bookId)?.takeIf { addedAt(bookId) <= mark.at }
+    }
+
+    /** One whose file was replaced goes when its data moves to the new file, which may still be on its way. */
+    fun shouldDeleteLocalBook(bookId: String): Boolean {
+        val new = replacedBy(bookId) ?: return synced.isBookDeleted(bookId, addedAt(bookId))
+        // Put back after it was deleted, by a replacement that leads to it.
+        val back = synced.rekeyedBooks.values.filter { it.newId == new }.maxOfOrNull { it.at } ?: 0L
+        return synced.isBookDeleted(new, maxOf(addedAt(new), back))
+    }
 
     internal fun json(): JSONObject = JSONObject()
         .put("synced", synced.json())

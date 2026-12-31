@@ -101,7 +101,6 @@ pub struct LanPollOutcome {
     pub import_paths: Vec<PathBuf>,
     pub deleted_book_ids: Vec<String>,
     pub reset_book_ids: Vec<String>,
-    pub rekeyed_books: Vec<(String, String)>,
     pub new_conflicts: Vec<SyncConflict>,
     pub resolved_conflict_ids: Vec<String>,
     pub toast: Option<String>,

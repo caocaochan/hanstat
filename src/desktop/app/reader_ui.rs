@@ -237,6 +237,7 @@ impl YeduApp {
         self.reset_stats_armed = false;
         self.reset_book_confirm = None;
         self.duplicate_book = None;
+        self.replace_file = None;
         self.comic_epub = None;
         self.let_go_of_covers(cx);
         self.comics.removing = None;
@@ -276,7 +277,6 @@ impl YeduApp {
         }
         self.review.list = None;
         self.review.plus_new_deck = None;
-        self.offer_review(closed);
         if self.active_modal.is_some() {
             self.modal_epoch += 1;
         } else if let Some(w) = window {
@@ -300,140 +300,9 @@ impl YeduApp {
         let ch_idx = open.current_chapter.min(open.chapters.len() - 1);
         let ch = &open.chapters[ch_idx];
         let spine = ch.spine_idx;
-        let pages_match = self
-            .reader_pages_cache_key
-            .as_ref()
-            .is_some_and(|k| k.0 == open.id && k.1 == ch_idx && k.2 == self.reader_layout);
-        let vn_match = self
-            .vn_slides_cache_key
-            .as_ref()
-            .is_some_and(|k| k.0 == open.id && k.1 == ch_idx);
-
-        let (char_offset, ch_through_chars): (usize, u64) = if let Some(pending) =
-            open.pending_restore_offset
-        {
-            (pending, pending as u64)
-        } else {
-            match self.reader_layout {
-                ReaderLayoutMode::SinglePage | ReaderLayoutMode::TwoPageSpread => {
-                    if pages_match && !self.reader_pages_cache.is_empty() {
-                        let cur = open.current_page.min(self.reader_pages_cache.len() - 1);
-                        let last_vis = if self.reader_layout == ReaderLayoutMode::TwoPageSpread {
-                            (cur + 1).min(self.reader_pages_cache.len() - 1)
-                        } else {
-                            cur
-                        };
-                        let off = self.reader_pages_cache[cur].chars_before as usize;
-                        let through = self.reader_pages_cache[last_vis].chars_before
-                            + self.reader_pages_cache[last_vis].chars_on_page;
-                        (off, through)
-                    } else {
-                        (0, 0)
-                    }
-                }
-                ReaderLayoutMode::VisualNovel => {
-                    if vn_match && !self.vn_slides_cache.is_empty() {
-                        let cur = open.current_page.min(self.vn_slides_cache.len() - 1);
-                        let s = &self.vn_slides_cache[cur];
-                        (s.chars_before as usize, s.chars_before + s.chars_on_slide)
-                    } else {
-                        (0, 0)
-                    }
-                }
-                ReaderLayoutMode::Vertical => {
-                    let total_pages = if self
-                        .last_vertical_key
-                        .as_ref()
-                        .is_some_and(|(id, c)| id == &open.id && *c == ch_idx)
-                    {
-                        self.last_vertical_total_pages.max(1)
-                    } else {
-                        let col_chars = 24usize;
-                        let cols: usize = ch
-                            .paragraphs
-                            .iter()
-                            .map(|p| (p.chars().count() + 2).div_ceil(col_chars).max(1))
-                            .sum();
-                        cols.div_ceil(18).max(1)
-                    };
-                    let cur = open.current_page.min(total_pages - 1);
-                    // Compute exact UTF-16 offset for the first cell on this vertical page.
-                    let exact_utf16 = if self
-                        .last_vertical_key
-                        .as_ref()
-                        .is_some_and(|(id, c)| id == &open.id && *c == ch_idx)
-                    {
-                        self.last_vertical_para_byte_pages
-                            .iter()
-                            .find(|(_, _, pg)| *pg == cur)
-                            .map(|(p, r, _)| ch.utf16_for_para_byte(*p, r.start) as usize)
-                            .or_else(|| {
-                                self.last_vertical_para_pages
-                                    .iter()
-                                    .find(|(_, pg)| *pg == cur)
-                                    .map(|(p, _)| ch.utf16_for_para_byte(*p, 0) as usize)
-                            })
-                    } else {
-                        None
-                    };
-                    let off = exact_utf16.unwrap_or_else(|| {
-                        ((cur as u64 * ch.char_count as u64) / total_pages as u64) as usize
-                    });
-                    let through = ((cur as u64 + 1) * ch.char_count as u64) / total_pages as u64;
-                    (off, through)
-                }
-                ReaderLayoutMode::ContinuousScroll => {
-                    if let Some((_, ls)) = &self.reader_scroll_list {
-                        let top_item = ls.logical_scroll_top().item_ix;
-                        let block_ix = top_item.saturating_sub(1);
-                        let mut first_para: Option<usize> = None;
-                        let mut before = 0u64;
-                        for b in ch.blocks.iter().take(block_ix) {
-                            if let crate::store::ChapterBlock::Paragraph { para_idx, .. } = b
-                                && let Some(p) = ch.paragraphs.get(*para_idx)
-                            {
-                                before += p.chars().count() as u64;
-                            }
-                        }
-                        for b in ch.blocks.iter().skip(block_ix) {
-                            if let crate::store::ChapterBlock::Paragraph { para_idx, .. } = b {
-                                first_para = Some(*para_idx);
-                                break;
-                            }
-                        }
-                        let mut vis = before;
-                        for b in ch.blocks.iter().skip(block_ix).take(6) {
-                            if let crate::store::ChapterBlock::Paragraph { para_idx, .. } = b
-                                && let Some(p) = ch.paragraphs.get(*para_idx)
-                            {
-                                vis += p.chars().count() as u64;
-                            }
-                        }
-                        let exact_off = first_para
-                            .map(|p| ch.utf16_for_para_byte(p, 0) as usize)
-                            .unwrap_or((before as usize).min(ch.char_count));
-                        // What is on screen is a guess, but not whether the
-                        // last paragraph is (item 0 is the title).
-                        let total = ch.char_count as u64;
-                        let view = ls.viewport_bounds();
-                        let last = ch.blocks.len();
-                        let at_end = top_item > last
-                            || view.size.height > gpui::px(0.0)
-                                && ls
-                                    .bounds_for_item(last)
-                                    .is_some_and(|b| b.bottom() <= view.bottom() + gpui::px(2.0));
-                        let through = if at_end {
-                            total
-                        } else {
-                            vis.min(total.saturating_sub(1))
-                        };
-                        (exact_off, through)
-                    } else {
-                        (0, 0)
-                    }
-                }
-            }
-        };
+        // A chapter that is not laid out yet is at its start.
+        let (source, ch_through_chars) = self.shown_place().unwrap_or((0, 0));
+        let char_offset = ch.counted_before(source);
 
         let ch_total = ch.char_count as u64;
         let all_loaded = open.chapters.iter().all(|c| c.loaded);
@@ -448,7 +317,7 @@ impl YeduApp {
             }
         } else {
             let existing_same = rs::left_at(&open.id).and_then(|p| {
-                (p.spine as usize == spine && p.offset as usize == char_offset)
+                (p.spine as usize == spine && p.offset == char_offset)
                     .then_some(p.progress)
                     .flatten()
             });
@@ -464,84 +333,132 @@ impl YeduApp {
             })
         };
 
-        let source = ch.source_for_counted_offset(char_offset).or_else(|| {
-            rs::left_at(&open.id).and_then(|p| {
-                (p.spine as usize == spine && p.offset as usize == char_offset)
-                    .then_some(p.source)
-                    .flatten()
-            })
-        });
-        rs::set_left_at_progress(&open.id, spine, char_offset, source, progress);
+        let source = ch.is_shared().then_some(source);
+        rs::set_left_at_progress(&open.id, spine, char_offset as usize, source, progress);
         let _ = rs::save();
     }
 
-    /// Current chapter's shared source-character offset (matching Android's `SavedItem.start`)
-    /// for creating bookmarks at the exact reading spot rather than `(0, 0)`.
-    pub fn current_bookmark_offset(&self) -> u32 {
-        let Some(open) = &self.store.open_book else {
-            return 0;
-        };
-        let ch_idx = open.current_chapter;
-        let Some(ch) = open.chapters.get(ch_idx) else {
-            return 0;
-        };
-        let cache_match = self
-            .reader_pages_cache_key
-            .as_ref()
-            .is_some_and(|(id, c, ..)| id == &open.id && *c == ch_idx);
-        let vn_match = self
-            .vn_slides_cache_key
-            .as_ref()
-            .is_some_and(|(id, c, ..)| id == &open.id && *c == ch_idx);
-        let char_offset: usize = match self.reader_layout {
+    /// The source position where the page shown begins (see `place`), and how
+    /// much of the chapter is counted up to its end. `None` until the chapter
+    /// is laid out.
+    fn shown_place(&self) -> Option<(u32, u64)> {
+        use crate::place;
+        let open = self.store.open_book.as_ref()?;
+        let ch_idx = open
+            .current_chapter
+            .min(open.chapters.len().checked_sub(1)?);
+        let ch = &open.chapters[ch_idx];
+        if let Some(source) = open.pending_place {
+            return Some((source, ch.counted_before(source)));
+        }
+        let kept = open.kept_place.filter(|(chapter, _)| *chapter == ch_idx);
+        let on_page = |first, next| place::on_page(kept.map(|(_, at)| at), first, next);
+        match self.reader_layout {
             ReaderLayoutMode::SinglePage | ReaderLayoutMode::TwoPageSpread => {
-                if cache_match && !self.reader_pages_cache.is_empty() {
-                    let cur = open.current_page.min(self.reader_pages_cache.len() - 1);
-                    self.reader_pages_cache[cur].chars_before as usize
-                } else {
-                    0
+                let key = self.reader_pages_cache_key.as_ref()?;
+                if (&key.0, key.1, key.2) != (&open.id, ch_idx, self.reader_layout) {
+                    return None;
                 }
+                let pages = &self.reader_pages_cache;
+                let last = pages.len().checked_sub(1)?;
+                let cur = open.current_page.min(last);
+                let spread = self.reader_layout == ReaderLayoutMode::TwoPageSpread;
+                let end = &pages[(cur + usize::from(spread)).min(last)];
+                let start = |page| place::page_start(ch, pages, page);
+                let next = cur + 1 + usize::from(spread);
+                Some((
+                    on_page(
+                        place::from_start(ch, cur, pages.len(), start),
+                        (next..pages.len()).find_map(start),
+                    ),
+                    end.chars_before + end.chars_on_page,
+                ))
             }
             ReaderLayoutMode::VisualNovel => {
-                if vn_match && !self.vn_slides_cache.is_empty() {
-                    let cur = open.current_page.min(self.vn_slides_cache.len() - 1);
-                    self.vn_slides_cache[cur].chars_before as usize
-                } else {
-                    0
+                let key = self.vn_slides_cache_key.as_ref()?;
+                if (&key.0, key.1) != (&open.id, ch_idx) {
+                    return None;
                 }
+                let slides = &self.vn_slides_cache;
+                let cur = open.current_page.min(slides.len().checked_sub(1)?);
+                let start = |slide| place::slide_start(ch, slides, slide);
+                Some((
+                    on_page(
+                        place::from_start(ch, cur, slides.len(), start),
+                        (cur + 1..slides.len()).find_map(start),
+                    ),
+                    slides[cur].chars_before + slides[cur].chars_on_slide,
+                ))
             }
             ReaderLayoutMode::Vertical => {
-                let total_pages = if self
-                    .last_vertical_key
-                    .as_ref()
-                    .is_some_and(|(id, c)| id == &open.id && *c == ch_idx)
-                {
-                    self.last_vertical_total_pages.max(1)
-                } else {
-                    1
-                };
-                let cur = open.current_page.min(total_pages - 1);
-                ((cur as u64 * ch.char_count as u64) / total_pages as u64) as usize
+                let key = self.last_vertical_key.as_ref()?;
+                if (&key.0, key.1) != (&open.id, ch_idx) {
+                    return None;
+                }
+                let pages = self.last_vertical_total_pages.max(1);
+                let cur = open.current_page.min(pages - 1);
+                let paras = &self.last_vertical_para_byte_pages;
+                Some((
+                    on_page(
+                        place::vertical(ch, paras, cur),
+                        (cur + 1 < pages).then(|| place::vertical(ch, paras, cur + 1)),
+                    ),
+                    place::vertical_through(ch, paras, cur, pages),
+                ))
             }
             ReaderLayoutMode::ContinuousScroll => {
-                if let Some((_, ls)) = &self.reader_scroll_list {
-                    let block_ix = ls.logical_scroll_top().item_ix.saturating_sub(1);
-                    let mut before = 0usize;
-                    for b in ch.blocks.iter().take(block_ix) {
-                        if let crate::store::ChapterBlock::Paragraph { para_idx, .. } = b
-                            && let Some(p) = ch.paragraphs.get(*para_idx)
-                        {
-                            before += p.chars().count();
-                        }
-                    }
-                    before.min(ch.char_count)
-                } else {
-                    0
+                let (key, ls) = self.reader_scroll_list.as_ref()?;
+                if (&key.0, key.1) != (&open.id, ch_idx) {
+                    return None;
                 }
+                // Item 0 is the title.
+                let top_item = ls.logical_scroll_top().item_ix;
+                let block = top_item.saturating_sub(1);
+                // What is on screen is a guess, but not whether the last
+                // paragraph is.
+                let total = ch.char_count as u64;
+                let view = ls.viewport_bounds();
+                let last = ch.blocks.len();
+                let at_end = top_item > last
+                    || view.size.height > gpui::px(0.0)
+                        && ls
+                            .bounds_for_item(last)
+                            .is_some_and(|b| b.bottom() <= view.bottom() + gpui::px(2.0));
+                let through = if at_end {
+                    total
+                } else {
+                    let shown = ch.counted_through_blocks(block + 6);
+                    shown.min(total.saturating_sub(1))
+                };
+                // The paragraph at the top, with the headings above it.
+                let next = place::scroll_next(ch, block);
+                Some((on_page(place::scroll(ch, block), next), through))
             }
-        };
-        ch.source_for_counted_offset(char_offset)
-            .unwrap_or(char_offset as u32)
+        }
+    }
+
+    /// Where the page shown begins, see [`Self::shown_place`].
+    pub(crate) fn shown_source(&self) -> Option<u32> {
+        self.shown_place().map(|(source, _)| source)
+    }
+
+    /// The layout has changed: show `source` in the new one.
+    pub(crate) fn stay_at(&mut self, source: Option<u32>) {
+        if let Some(open) = &mut self.store.open_book
+            && open.pending_place.is_none()
+        {
+            open.pending_place = source
+        }
+    }
+
+    /// Where a bookmark made now goes, in the UTF-16 offsets of the shared text
+    /// (Android's `SavedItem.start`).
+    pub fn current_bookmark_offset(&self) -> u32 {
+        let place = self.store.open_book.as_ref().and_then(|open| {
+            let ch = open.chapters.get(open.current_chapter)?;
+            Some(ch.utf16_for_source(self.shown_source()?))
+        });
+        place.unwrap_or(0)
     }
 
     /// Compute and persist exact position-based progress for any saved places that
@@ -557,11 +474,11 @@ impl YeduApp {
                 .background_executor()
                 .spawn(async move {
                     let mut out = Vec::with_capacity(targets.len());
-                    for (id, path, spine, offset) in targets {
+                    for (id, path, place) in targets {
                         if let Some(frac) =
-                            crate::store::compute_place_progress_blocking(&path, spine, offset)
+                            crate::store::compute_place_progress_blocking(&path, &place)
                         {
-                            out.push((id, spine, offset, frac));
+                            out.push((id, place.spine, place.offset, frac));
                         }
                     }
                     out
@@ -652,73 +569,10 @@ impl YeduApp {
         let ch_idx = open
             .current_chapter
             .min(open.chapters.len().saturating_sub(1));
-        let char_offset = match self.reader_layout {
-            ReaderLayoutMode::SinglePage | ReaderLayoutMode::TwoPageSpread => {
-                let pages_match = self
-                    .reader_pages_cache_key
-                    .as_ref()
-                    .is_some_and(|k| k.0 == open.id && k.1 == ch_idx && k.2 == self.reader_layout);
-                if pages_match && !self.reader_pages_cache.is_empty() {
-                    let cur = open.current_page.min(self.reader_pages_cache.len() - 1);
-                    Some(self.reader_pages_cache[cur].chars_before as usize)
-                } else {
-                    open.pending_restore_offset
-                }
-            }
-            ReaderLayoutMode::VisualNovel => {
-                let vn_match = self
-                    .vn_slides_cache_key
-                    .as_ref()
-                    .is_some_and(|k| k.0 == open.id && k.1 == ch_idx);
-                if vn_match && !self.vn_slides_cache.is_empty() {
-                    let cur = open.current_page.min(self.vn_slides_cache.len() - 1);
-                    Some(self.vn_slides_cache[cur].chars_before as usize)
-                } else {
-                    open.pending_restore_offset
-                }
-            }
-            ReaderLayoutMode::Vertical => {
-                if self
-                    .last_vertical_key
-                    .as_ref()
-                    .is_some_and(|(id, c)| id == &open.id && *c == ch_idx)
-                {
-                    let ch = &open.chapters[ch_idx];
-                    self.last_vertical_para_byte_pages
-                        .iter()
-                        .find(|(_, _, pg)| *pg == open.current_page)
-                        .map(|(p, r, _)| ch.utf16_for_para_byte(*p, r.start) as usize)
-                        .or_else(|| {
-                            self.last_vertical_para_pages
-                                .iter()
-                                .find(|(_, pg)| *pg == open.current_page)
-                                .map(|(p, _)| ch.utf16_for_para_byte(*p, 0) as usize)
-                        })
-                } else {
-                    open.pending_restore_offset
-                }
-            }
-            ReaderLayoutMode::ContinuousScroll => {
-                if let Some((_, ls)) = &self.reader_scroll_list {
-                    let top_item = ls.logical_scroll_top().item_ix;
-                    let block_ix = top_item.saturating_sub(1);
-                    let ch = &open.chapters[ch_idx];
-                    ch.blocks.iter().skip(block_ix).find_map(|b| {
-                        if let crate::store::ChapterBlock::Paragraph { para_idx, .. } = b {
-                            Some(ch.utf16_for_para_byte(*para_idx, 0) as usize)
-                        } else {
-                            None
-                        }
-                    })
-                } else {
-                    open.pending_restore_offset
-                }
-            }
-        };
         Some(ReaderPeekReturn {
             chapter: ch_idx,
             page: open.current_page,
-            char_offset,
+            source: self.shown_source(),
         })
     }
 
@@ -767,21 +621,7 @@ impl YeduApp {
             b.ensure_chapter_loaded(clamped);
             b.current_chapter = clamped;
             b.current_page = ret.page;
-            b.pending_restore_offset = ret.char_offset;
-            if let Some(off) = ret.char_offset
-                && let Some(ch) = b.chapters.get(clamped)
-                && matches!(
-                    self.reader_layout,
-                    ReaderLayoutMode::Vertical | ReaderLayoutMode::ContinuousScroll
-                )
-            {
-                let (para_idx, byte_offset) = ch.para_and_byte_for_utf16(off as u32);
-                self.reader_pending_search_jump = Some(PendingSearchJump {
-                    chapter: clamped,
-                    para_idx,
-                    byte_offset,
-                });
-            }
+            b.pending_place = ret.source;
             if chapter_changed {
                 need_imgs = Some(clamped);
                 self.reader_pages_cache_key = None;
@@ -829,7 +669,7 @@ impl YeduApp {
             if chapter_changed {
                 b.current_chapter = target_ch;
                 b.current_page = 0;
-                b.pending_restore_offset = None;
+                b.pending_place = None;
                 need_imgs = Some(target_ch);
                 self.reader_pages_cache_key = None;
                 self.vn_slides_cache_key = None;
@@ -911,7 +751,7 @@ impl YeduApp {
             if start_utf16 > 0 {
                 let (para_idx, byte_offset) =
                     b.chapters[clamped].para_and_byte_for_utf16(start_utf16);
-                b.pending_restore_offset = None;
+                b.pending_place = None;
                 self.reader_pending_search_jump = Some(PendingSearchJump {
                     chapter: clamped,
                     para_idx,
@@ -919,7 +759,7 @@ impl YeduApp {
                 });
             } else {
                 b.current_page = 0;
-                b.pending_restore_offset = None;
+                b.pending_place = None;
                 self.reader_pending_search_jump = None;
             }
             self.vn_reveal_start = None;
@@ -1190,7 +1030,7 @@ impl YeduApp {
             if chapter_changed {
                 b.current_chapter = clamped;
                 b.current_page = 0;
-                b.pending_restore_offset = None;
+                b.pending_place = None;
                 need_imgs = Some(clamped);
                 self.reader_pages_cache_key = None;
                 self.vn_slides_cache_key = None;
@@ -1297,7 +1137,7 @@ impl YeduApp {
             if should_jump {
                 b.current_chapter = clamped;
                 b.current_page = 0;
-                b.pending_restore_offset = None;
+                b.pending_place = None;
                 self.reader_pending_search_jump = None;
                 need_imgs = Some(clamped);
                 self.reader_pages_cache_key = None;

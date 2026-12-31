@@ -1016,12 +1016,10 @@ pub(super) fn apply_lan_transfer(
         }
         out.need_recompute = true;
     }
-    // Apply incoming rekeyed_books tombstones locally.
-    for (old_id, rk) in &tombstones.synced.rekeyed_books {
-        if store.history.find(old_id).is_some() && old_id != &rk.new_id {
-            out.rekeyed_books.push((old_id.clone(), rk.new_id.clone()));
-            out.need_recompute = true;
-        }
+    // A replaced book moves to its new file once that is here
+    // (`YeduApp::follow_replacements`).
+    for (old, new) in tombstones.replaced_books() {
+        out.need_recompute |= [old, new].iter().all(|id| store.history.find(id).is_some());
     }
     // Prune locally cached audio & synced assets superseded by incoming tombstones.
     prune_local_audio_for_tombstones(&tombstones.synced);
@@ -1524,10 +1522,7 @@ pub(super) fn apply_lan_transfer(
         let now_ms = now_unix_ms();
         for (loser, winner) in rekeys {
             tombstones.record_book_rekeyed(&loser, &winner, now_ms);
-            if local_books_map.contains_key(&loser) {
-                out.rekeyed_books.push((loser, winner));
-                out.need_recompute = true;
-            }
+            out.need_recompute |= local_books_map.contains_key(&loser);
         }
         desktop.settings.catalogues = true;
     }

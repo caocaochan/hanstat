@@ -1060,6 +1060,140 @@ fn pairing_code_runs_out_peer() {
     std::fs::write(root.join("passed"), []).unwrap();
 }
 
+/// A book gets another file here while the phone has it, too, and on the phone
+/// its first file again.
+#[test]
+#[ignore = "Requires a phone with the scratch app and LanPhoneTest installed"]
+fn lan_phone_replaced() {
+    with_scratch_profile("lan_phone_replaced_peer", |_| ());
+}
+
+#[test]
+#[ignore = "Child process of lan_phone_replaced only"]
+fn lan_phone_replaced_peer() {
+    use crate::replace::{Kept, Moved, compare};
+    use hanstat::android_lan_core::{saved, tombstones::LocalSyncTombstones};
+    use std::time::{Duration, Instant};
+    let root = std::path::PathBuf::from(std::env::var_os("HANSTAT_PAIR_TEST").unwrap());
+    assert_eq!(hanstat::models::app_dir(), root);
+    let run = format!("run{}", hanstat::android_lan_core::transport::now_ms());
+    let title = format!("{run} 旅途");
+    let books = root.join("books");
+    // Not in the profile, where a file counts as the app's own copy.
+    let outside = tempfile::tempdir().unwrap();
+    let add = |bad: bool| {
+        let txt = outside.path().join(format!("{title}.txt"));
+        // Not the text of an earlier run, which the phone has marks for.
+        let text = crate::replace_tests::novel(bad) + &run;
+        std::fs::write(&txt, text).unwrap();
+        hanstat::books::import(&books, &txt, None).unwrap()
+    };
+    let entry = |id: &str, path: &std::path::Path| hanstat::history::Entry {
+        id: id.to_owned(),
+        title: title.clone(),
+        path: path.to_owned(),
+        stats: hanstat::history::Stats::uncounted(hanstat_reading_core::lang::Lang::Zh, "TXT"),
+        analysed: 0,
+        sections: None,
+        inputs: String::new(),
+    };
+    let was = add(true);
+    let (mut shelf, _) = hanstat::history::History::load();
+    shelf.record_uncounted(entry(&was.id, &was.path)).unwrap();
+    hanstat::saver::flush();
+    let mut store = YeduStore::load();
+    assert!(store.history.find(&was.id).is_some());
+    let mut prefs = crate::reader_state::ReaderPrefs::load();
+    let mut presets = crate::presets::ReaderPresetsStore::default();
+    let (mut plan, _) = hanstat::plan::Settings::load();
+    let mut follow = |store: &mut YeduStore, old: &str, new: &str| {
+        let file = |id: &str| store.history.find(id).map(|e| e.path.clone());
+        let (Some(a), Some(b)) = (file(old), file(new)) else {
+            return false;
+        };
+        let same = compare((&a, Default::default()), (&b, Default::default())).unwrap();
+        let mut kept = Kept {
+            store,
+            prefs: &mut prefs,
+            behind_preset: None,
+            presets: &mut presets,
+            plan: &mut plan,
+        };
+        kept.move_book(old, new, Moved::Text(&same));
+        hanstat::saver::flush();
+        true
+    };
+    let (mut srv, _forwards, code) = phone_server();
+    let mut args = code.to_vec();
+    args.extend([("run", run.clone()), ("old", was.id.clone())]);
+    let phone = std::thread::spawn(move || run_on_phone("LanPhoneTest#followsReplacements", &args));
+    let started = Instant::now();
+    let (mut new, mut paired) = (None::<String>, None::<Instant>);
+    let mut back = false;
+    let mut said = String::new();
+    while !phone.is_finished() {
+        assert!(started.elapsed() < Duration::from_secs(150), "{said}");
+        let out = srv.poll(&mut store, || super::LanReaderState {
+            layout: super::ReaderLayoutMode::SinglePage,
+            theme_id: "light".into(),
+            font_size: 20.0,
+            line_height: 1.6,
+            prefs: Default::default(),
+        });
+        for path in out.import_paths {
+            let id = hanstat::books::import(&books, &path, None).unwrap().id;
+            store.record_analysed(entry(&id, &path)).unwrap();
+        }
+        let text = srv.status_text();
+        if text != said {
+            eprintln!("{:>6} ms  {text}", started.elapsed().as_millis());
+            said = text;
+        }
+        if paired.is_none() && srv.pairing.is_none() && !srv.paired_peers().is_empty() {
+            paired = Some(Instant::now());
+        }
+        let quiet = srv.activities().next().is_none();
+        // The phone has the first file by now.
+        if new.is_none() && quiet && paired.is_some_and(|t| t.elapsed().as_secs() >= 4) {
+            let is = add(false);
+            store.record_analysed(entry(&is.id, &is.path)).unwrap();
+            let ids: Vec<_> = store.history.all().map(|e| e.id.clone()).collect();
+            assert!(follow(&mut store, &was.id, &is.id), "{} {ids:?}", was.id);
+            eprintln!("{:>6} ms  replaced here", started.elapsed().as_millis());
+            new = Some(is.id);
+        }
+        // As the app does after a sync.
+        if let Some(new) = new.as_deref().filter(|_| !back && quiet) {
+            let marks = LocalSyncTombstones::load();
+            if marks.replaced_by(new) == Some(was.id.as_str()) {
+                back = follow(&mut store, new, &was.id);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    let output = phone.join().unwrap();
+    assert!(output.contains("OK (1 test)"), "{output}");
+    assert!(back, "replaced on the phone");
+    assert!(store.history.find(&was.id).is_some());
+    assert!(store.history.find(new.as_deref().unwrap()).is_none());
+    // The phone made this note before it heard of the second file.
+    let note = saved::load_book(&was.id);
+    let note = note.iter().find(|n| n.note == run).expect("its note");
+    let book = hanstat_reading_core::epub::Epub::open(
+        &store.history.find(&was.id).unwrap().path,
+        Default::default(),
+        Default::default(),
+    )
+    .unwrap();
+    let chapter = &book.spine[note.spine as usize];
+    let text = hanstat_reading_core::tree::build(&book, chapter, &mut Default::default()).chars;
+    let there: String = text[note.start as usize..note.end as usize]
+        .iter()
+        .collect();
+    assert_eq!(Some(there), note.passage);
+    std::fs::write(root.join("passed"), []).unwrap();
+}
+
 fn with_scratch_profile(test: &str, prepare: impl FnOnce(&std::path::Path)) {
     let scratch = tempfile::tempdir().unwrap();
     prepare(scratch.path());

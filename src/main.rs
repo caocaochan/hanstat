@@ -37,6 +37,11 @@ mod emblems;
 mod firewall;
 #[path = "desktop/fonts.rs"]
 mod fonts;
+#[path = "desktop/replace.rs"]
+mod replace;
+#[cfg(test)]
+#[path = "desktop/replace_tests.rs"]
+mod replace_tests;
 #[path = "desktop/review_browse.rs"]
 mod review_browse;
 #[path = "desktop/review_controller.rs"]
@@ -66,6 +71,8 @@ mod mascot;
 mod media_controls;
 #[path = "desktop/motion.rs"]
 mod motion;
+#[path = "desktop/place.rs"]
+mod place;
 #[path = "desktop/popup_select.rs"]
 mod popup_select;
 #[path = "desktop/presets.rs"]

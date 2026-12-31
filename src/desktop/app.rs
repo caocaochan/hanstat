@@ -109,6 +109,8 @@ mod presets_ui;
 mod reader_ui;
 #[path = "app/reminders.rs"]
 pub mod reminders;
+#[path = "app/replace_ui.rs"]
+pub mod replace_ui;
 #[path = "app/reports.rs"]
 mod reports;
 #[path = "app/session.rs"]
@@ -140,6 +142,8 @@ pub struct AppToast {
 
 pub struct YeduApp {
     pub duplicate_book: Option<DuplicateBook>,
+    pub replace_file: Option<replace_ui::ReplaceFile>,
+    following_replacements: bool,
     pub comic_epub: Option<ComicEpub>,
     pub focus_handle: FocusHandle,
     pub store: YeduStore,
@@ -331,7 +335,6 @@ pub struct YeduApp {
     pub book_sessions_expanded: bool,
     pub reader_pages_cache_key: Option<ReaderPagesKey>,
     pub reader_pages_cache: Arc<Vec<PageSlice>>,
-    pub pending_layout_para: Option<usize>,
     pub page_place: Option<crate::reader_state::PagePlace>,
     pub last_vertical_key: Option<(String, usize)>,
     pub last_vertical_total_pages: usize,
@@ -1877,6 +1880,8 @@ impl YeduApp {
             stats_book_menu: None,
             reset_book_confirm: None,
             duplicate_book: None,
+            replace_file: None,
+            following_replacements: false,
             comic_epub: None,
             reading_dates: None,
             book_edit: None,
@@ -2035,7 +2040,6 @@ impl YeduApp {
             book_sessions_expanded: false,
             reader_pages_cache_key: None,
             reader_pages_cache: Arc::new(Vec::new()),
-            pending_layout_para: None,
             page_place: None,
             last_vertical_key: None,
             last_vertical_total_pages: 1,
@@ -2389,8 +2393,6 @@ impl YeduApp {
         app.open_review(cx);
         if is_fresh_install && !app.store.settings.first_run_completed {
             app.open_setup_wizard(crate::views::wizard::WizardMode::FirstRun, cx);
-        } else {
-            app.offer_review_at_start();
         }
         app
     }

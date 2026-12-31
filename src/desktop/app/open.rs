@@ -332,36 +332,6 @@ impl YeduApp {
         }
     }
 
-    pub(super) fn replace_edition(&mut self, old: &str, new: &str, cx: &mut Context<Self>) {
-        let place = rs::left_at(old);
-        self.store.covers.remove(old);
-        self.store.rekey_book(old, new, &[]);
-        self.lt_rekey(old, new);
-        if let Err(err) = self.store.history.remove(old) {
-            self.push_toast(err, cx);
-        }
-        if let Some(mut place) = place {
-            if let Some(book) = self.store.open_book.as_mut().filter(|b| b.id == new) {
-                let last = book.chapters.len().saturating_sub(1) as u32;
-                if place.spine > last {
-                    place.spine = last;
-                    place.offset = 0;
-                    place.source = None;
-                }
-                book.current_chapter = place.spine as usize;
-                book.pending_restore_offset = Some(place.offset as usize);
-            }
-            rs::set_left_at_progress(
-                new,
-                place.spine as usize,
-                place.offset as usize,
-                place.source,
-                place.progress,
-            );
-            let _ = rs::save();
-        }
-    }
-
     pub(super) fn open_import(
         &mut self,
         path: std::path::PathBuf,
@@ -528,7 +498,14 @@ impl YeduApp {
             return;
         };
         self.close_active_modal(None, cx);
-        self.finish_manual_import(pending.incoming, replace.then_some(pending.old_id), cx);
+        match pending.incoming {
+            IncomingBook::Document(open, _) if replace => {
+                self.start_replacement(&pending.old_id, open.path, cx);
+            }
+            incoming => {
+                self.finish_manual_import(incoming, replace.then_some(pending.old_id), cx);
+            }
+        }
     }
 
     pub(super) fn finish_manual_import(

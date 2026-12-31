@@ -289,6 +289,17 @@ impl Store {
         self.books.insert(id, r);
     }
 
+    /// Book `old` has another file now, with nearly the same text.
+    pub fn rekey(&mut self, old: &str, new: &str, keep: bool) -> bool {
+        let Some(rating) = self.books.remove(old) else {
+            return false;
+        };
+        if keep {
+            self.books.entry(new.to_owned()).or_insert(rating);
+        }
+        true
+    }
+
     /// Ratings of the current method, by id.
     pub fn current_for(&self, lang: Lang) -> HashMap<&str, f32> {
         self.books

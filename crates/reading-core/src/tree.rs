@@ -245,28 +245,17 @@ impl Chapter {
         if offset == 0 {
             return 0;
         }
-        self.chars
-            .iter()
-            .enumerate()
-            .filter(|&(src, &c)| {
-                self.counts_at(src as u32, c) && !in_ranges(&self.spoiler_ranges, src as u32)
-            })
-            .nth(offset)
-            .map_or(self.chars.len(), |(src, _)| src) as u32
+        let counted = self.counted_sources(self.lang);
+        let end = self.chars.len() as u32;
+        counted.get(offset).copied().unwrap_or(end)
     }
 
-    /// Convert a portable source position to a GPUI desktop counted-character offset.
-    pub fn counted_offset_for_source(&self, source: u32) -> Option<usize> {
-        Some(
-            self.chars
-                .get(..source as usize)?
-                .iter()
-                .enumerate()
-                .filter(|&(src, &c)| {
-                    self.counts_at(src as u32, c) && !in_ranges(&self.spoiler_ranges, src as u32)
-                })
-                .count(),
-        )
+    /// The source position of everything counted for `lang` on the pages of
+    /// the chapter, see [`counted_sources`].
+    pub fn counted_sources(&self, lang: Lang) -> Vec<u32> {
+        counted_sources(lang, &self.chars, |at| {
+            in_ranges(&self.uncounted_ranges, at) || in_ranges(&self.spoiler_ranges, at)
+        })
     }
 
     pub fn source_excerpt(&self, source: u32) -> Option<String> {
@@ -320,6 +309,45 @@ pub fn count_units(lang: Lang, text: &str) -> usize {
             .filter(|w| w.chars().any(char::is_alphabetic))
             .count(),
     }
+}
+
+/// Where each unit that [`count_units`] counts starts in `chars`: a character,
+/// or the first letter of a word. Nothing counts where `skip` says so.
+pub fn counted_sources(lang: Lang, chars: &[char], skip: impl Fn(u32) -> bool) -> Vec<u32> {
+    use crate::lang::CountUnit;
+    use unicode_segmentation::UnicodeSegmentation;
+    let all = chars.iter().copied().zip(0u32..);
+    if lang.spec().count_unit != CountUnit::Words {
+        let counts = |&(c, at): &(char, u32)| counted(lang, c) && !skip(at);
+        return all.filter(counts).map(|(_, at)| at).collect();
+    }
+    // Words end at the end of a block, and where the text stops to count.
+    let mut out = Vec::new();
+    let mut text = String::new();
+    let mut start = 0;
+    let mut flush = |text: &mut String, start: u32| {
+        let (mut bytes, mut at) = (0, start);
+        for (byte, word) in text.unicode_word_indices() {
+            at += text[bytes..byte].chars().count() as u32;
+            bytes = byte;
+            if word.chars().any(char::is_alphabetic) {
+                out.push(at)
+            }
+        }
+        text.clear()
+    };
+    for (c, at) in all {
+        if c == '\0' || skip(at) {
+            flush(&mut text, start);
+            continue;
+        }
+        if text.is_empty() {
+            start = at
+        }
+        text.push(c)
+    }
+    flush(&mut text, start);
+    out
 }
 
 /// Style sheets parsed once per book, by the list of sheets a chapter links
@@ -1840,16 +1868,13 @@ mod tests {
         );
         assert_eq!(ch.han_len, 12);
         assert_eq!(ch.source_for_counted_offset(0), 0);
-        for offset in 1..ch.han_len as usize {
-            let src = ch.source_for_counted_offset(offset);
-            assert_eq!(ch.counted_offset_for_source(src), Some(offset));
+        let counted = ch.counted_sources(ch.lang);
+        assert_eq!(counted.len(), ch.han_len as usize);
+        for (offset, &source) in counted.iter().enumerate().skip(1) {
+            assert_eq!(ch.source_for_counted_offset(offset), source);
         }
         let end_src = ch.source_for_counted_offset(ch.han_len as usize);
         assert_eq!(end_src as usize, ch.chars.len());
-        assert_eq!(
-            ch.counted_offset_for_source(end_src),
-            Some(ch.han_len as usize)
-        );
         assert_eq!(ch.unit_count(), ch.han_len);
     }
 

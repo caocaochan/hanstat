@@ -7,7 +7,7 @@ use hanstat::history::Entry;
 use hanstat::settings::BookAuthor;
 use std::process::Command;
 
-fn entry(id: &str, title: &str) -> Entry {
+pub fn entry(id: &str, title: &str) -> Entry {
     Entry {
         id: id.repeat(64),
         path: format!("{id}.epub").into(),
@@ -96,7 +96,7 @@ fn in_its_own_profile() {
     store
         .record_analysed(entry("b", "三体（全集）二版"))
         .unwrap();
-    store.rekey_book(&old, &new, &[]);
+    store.rekey_book(&old, &new, crate::replace::Moved::Chapters(&[]));
     let store = YeduStore::load();
     assert_eq!(title(&store, &new), "三体");
     assert_eq!(store.file_title(&new), Some("三体（全集）二版"));

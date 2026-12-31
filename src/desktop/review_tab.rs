@@ -1,7 +1,7 @@
 //! The Review tab: flashcards. While it is off there is nothing of it: no
 //! file, no thread, no button.
 
-use crate::app::{ActiveModal, PopupSource, Route, YeduApp};
+use crate::app::{PopupSource, Route, YeduApp};
 use crate::components::text_input;
 use crate::fonts::{active_reader_font_for_script, active_reader_weight_for_script};
 use crate::review_sound::{Clip, Player};
@@ -96,8 +96,6 @@ pub struct ReviewTab {
     pub editor: Option<Entity<crate::review_edit::CardEditor>>,
     /// The field for new cards a day, in Settings and the setup wizard.
     pub new_cards: std::cell::OnceCell<crate::views::review::parts::Count<YeduApp>>,
-    /// Asks whether the user wants Review once no window is open.
-    pub offer: bool,
     /// Notes with a word that was looked up: none, or some.
     pub words: std::collections::HashMap<(hanstat_reading_core::lang::Lang, String), Vec<i64>>,
     /// Counts up when `words` is read anew.
@@ -285,7 +283,6 @@ impl YeduApp {
             self.navigate(Route::Home, cx);
         }
         self.store.settings.review = on;
-        self.store.settings.review_asked = true;
         let _ = self.store.settings.save();
         if on {
             self.open_review(cx);
@@ -298,14 +295,6 @@ impl YeduApp {
             self.review = ReviewTab::default();
         }
         cx.notify();
-    }
-
-    /// Turned on by someone who was asked: shows them the tab.
-    pub fn start_review(&mut self, cx: &mut Context<Self>) {
-        if !self.store.settings.review {
-            self.switch_review(cx);
-        }
-        self.navigate(Route::Review, cx);
     }
 
     /// Refreshes Review views, known words, and Progress after LAN/Dropbox sync or backup restore.
@@ -572,35 +561,6 @@ impl YeduApp {
             });
         })
         .detach();
-    }
-
-    /// Someone who used 夜读 before it had flashcards is asked once, after
-    /// what is new.
-    pub fn offer_review_at_start(&mut self) {
-        let settings = &self.store.settings;
-        self.review.offer = !settings.review && !settings.review_asked;
-        self.offer_review(None);
-    }
-
-    /// A window was closed: asks if that is still to do, never over a book.
-    pub fn offer_review(&mut self, closed: Option<ActiveModal>) {
-        if closed == Some(ActiveModal::ReviewOffer) {
-            self.review.offer = false;
-            self.store.settings.review_asked = true;
-            let _ = self.store.settings.save();
-        }
-        if closed == Some(ActiveModal::SetupWizard) {
-            // One question is enough; the other comes with the next start.
-            self.review.offer = false;
-        }
-        if self.review.offer
-            && self.active_modal.is_none()
-            && !self.is_reading()
-            && !self.store.settings.review_asked
-        {
-            self.active_modal = Some(ActiveModal::ReviewOffer);
-            self.modal_epoch += 1;
-        }
     }
 
     /// Everything on the disk, before the app closes.

@@ -97,6 +97,18 @@ internal fun detectSeriesFromTitle(rawTitle: String): DetectedSeries? {
 
 internal data class PendingImport(val uri: Uri, val filename: String, val format: ImportFormat, val bundle: File? = null, val comic: Boolean = false)
 
+internal fun io.github.caocaochan.hanstat.readerbridge.BookInfo.bookLanguage(): BookLanguage = when {
+    lang == "en" -> BookLanguage.English
+    lang == "de" -> BookLanguage.German
+    lang == "fr" -> BookLanguage.French
+    lang == "es" -> BookLanguage.Spanish
+    lang == "id" -> BookLanguage.Indonesian
+    lang == "ja" -> BookLanguage.Japanese
+    lang == "ko" -> BookLanguage.Korean
+    traditional -> BookLanguage.Traditional
+    else -> BookLanguage.Simplified
+}
+
 internal fun ContentResolver.bookName(uri: Uri): String? =
     query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
         if (cursor.moveToFirst()) cursor.getString(0)?.takeIf(String::isNotBlank) else null
@@ -179,6 +191,22 @@ internal data class ImportedPlace(
     val history: List<String> = emptyList(),
 ) {
     val portable get() = LanPlace(position, revision, base, history = history, updatedAt = openedAt, finished = progress >= 100)
+
+    /** The first page, where a book is that was only looked at. */
+    private val isStart get() = position.spine == 0u && position.source == 0u
+
+    /**
+     * The place that stays when this one and [other] become one: the later one, but the start of a
+     * book gives way to any other place. That one then counts as the later one, also on other devices.
+     */
+    fun orLater(other: ImportedPlace): ImportedPlace = when {
+        isStart == other.isStart -> if (other.openedAt > openedAt) other else this
+        isStart -> other.after(this)
+        else -> after(other)
+    }
+
+    private fun after(start: ImportedPlace) =
+        if (openedAt > start.openedAt) this else copy(openedAt = start.openedAt + 1, revision = newPlaceRevision(), base = null)
 }
 
 internal fun newPlaceRevision(): String = (UUID.randomUUID().toString() + UUID.randomUUID()).replace("-", "")
@@ -265,9 +293,11 @@ internal class PrivateLibrary(context: Context) {
     suspend fun receive(offer: LanOffer, input: IncomingBook, options: ImportOptions?): ImportedBook =
         importBook(offer.filename, offer.format, options ?: ImportOptions(), offer.id) { input }
 
-    suspend fun addFile(file: File, filename: String, expectedId: String? = null): ImportedBook {
+    suspend fun addFile(
+        file: File, filename: String, expectedId: String? = null, options: ImportOptions = ImportOptions(),
+    ): ImportedBook {
         val format = if (filename.endsWith(".txt", ignoreCase = true)) ImportFormat.TXT else ImportFormat.EPUB
-        return importBook(filename, format, ImportOptions(), expectedId) { file.inputStream() }
+        return importBook(filename, format, options, expectedId) { file.inputStream() }
     }
 
     private suspend fun importBook(
@@ -352,7 +382,8 @@ internal class PrivateLibrary(context: Context) {
         places.edit { remove(book.positionKey) }
     }
 
-    private suspend fun copyBook(from: InputStream, format: ImportFormat, target: File): String {
+    /** Copies a book file and gives its ID. */
+    suspend fun copyBook(from: InputStream, format: ImportFormat, target: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
         val limit = format.maxMiB.toLong() * 1024 * 1024
         val job = currentCoroutineContext()
@@ -384,17 +415,7 @@ internal class PrivateLibrary(context: Context) {
         val native = ReaderBook.open(path, options.encoding.native, options.language.native)
         try {
             val info = native.info()
-            val language = options.language.language ?: when {
-                info.lang == "en" -> BookLanguage.English
-                info.lang == "de" -> BookLanguage.German
-                info.lang == "fr" -> BookLanguage.French
-                info.lang == "es" -> BookLanguage.Spanish
-                info.lang == "id" -> BookLanguage.Indonesian
-                info.lang == "ja" -> BookLanguage.Japanese
-                info.lang == "ko" -> BookLanguage.Korean
-                info.traditional -> BookLanguage.Traditional
-                else -> BookLanguage.Simplified
-            }
+            val language = options.language.language ?: info.bookLanguage()
             val displayName = filename.substringBeforeLast('.', filename).ifBlank { filename }
             val resolvedTitle = info.title.ifBlank { displayName }
             val detected = detectSeriesFromTitle(resolvedTitle)

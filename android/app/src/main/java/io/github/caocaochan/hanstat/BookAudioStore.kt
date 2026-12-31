@@ -31,6 +31,7 @@ import io.github.caocaochan.hanstat.readerbridge.extractMp3Clip
 import io.github.caocaochan.hanstat.readerbridge.importHbook
 import io.github.caocaochan.hanstat.readerbridge.inspectHbook
 import io.github.caocaochan.hanstat.readerbridge.matchNativeSentenceClip
+import io.github.caocaochan.hanstat.readerbridge.moveBookAudio
 import io.github.caocaochan.hanstat.readerbridge.parseAzureVoicesJson
 import io.github.caocaochan.hanstat.readerbridge.recordAzureProfile
 import io.github.caocaochan.hanstat.readerbridge.scanAudiobookSourcesForBook
@@ -672,6 +673,18 @@ internal class BookAudioStore(context: Context, prefsName: String = "read_aloud"
 
     fun clearBookAudio(bookId: String) {
         bookAudioDir(bookId).deleteRecursively()
+        prefs.edit { remove("preferred_profile_$bookId") }
+    }
+
+    /** [chapters]: for each old chapter, the new one with its text. */
+    fun rekeyBook(oldId: String, newId: String, chapters: List<Int?>) {
+        moveBookAudio(bookAudioDir(oldId).path, bookAudioDir(newId).path, chapters.map { it?.toUInt() })
+        val profile = prefs.getString("preferred_profile_$oldId", null)
+        if (profile != null && !prefs.contains("preferred_profile_$newId")) {
+            prefs.edit { putString("preferred_profile_$newId", profile) }
+        }
+        clearBookAudio(oldId)
+        File(appContext.cacheDir, "smil_audio/$oldId").deleteRecursively()
     }
 
     fun clearAllAudio(): Int {

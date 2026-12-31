@@ -7,9 +7,9 @@ import org.junit.Test
 
 class SetupWizardLogicTest {
     @Test
-    fun firstRunHasAllNineSteps() {
+    fun firstRunHasAllTenSteps() {
         val steps = SetupWizardLogic.stepsFor(SetupWizardMode.FirstRun, isEreader = false)
-        assertEquals(9, steps.size)
+        assertEquals(10, steps.size)
         assertEquals(SetupWizardStep.Welcome, steps.first())
         assertEquals(SetupWizardStep.Finish, steps.last())
     }
@@ -37,6 +37,7 @@ class SetupWizardLogicTest {
             isEreader = false,
         )
         assertFalse(SetupWizardStep.Models in deSteps)
+        assertFalse(SetupWizardStep.Comics in deSteps)
         assertEquals(SetupWizardStep.Dictionaries, deSteps.first())
 
         val ereaderJa = SetupWizardLogic.stepsFor(
@@ -58,7 +59,7 @@ class SetupWizardLogicTest {
         // German + French deduplicate to one Latin signature font.
         val fonts = SetupWizardLogic.recommendedFontIds(langs, emptySet())
         assertEquals(
-            setOf("lxgw-wenkai-screen-1.530", "shippori-mincho-1.02", "literata-3.103"),
+            setOf("lxgw-wenkai-screen-1.530", "shippori-mincho-1.02", "font-literata"),
             fonts,
         )
         assertTrue(SetupWizardLogic.fontMatchesLanguages("en", setOf("de")))

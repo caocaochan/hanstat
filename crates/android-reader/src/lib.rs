@@ -24,6 +24,7 @@ mod korean;
 mod library;
 mod library_stats;
 mod progress;
+mod replace;
 mod review;
 mod review_bring;
 mod review_browse;

@@ -32,6 +32,7 @@ pub mod pinyin;
 pub mod position;
 pub mod presets;
 pub mod quote;
+pub mod realign;
 pub mod reminders;
 pub mod salvage;
 pub mod saved_words;

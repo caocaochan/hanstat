@@ -543,6 +543,10 @@ internal fun SetupWizardScreen(
                         onOpenDropbox = onOpenDropbox,
                         onOpenLanSync = onOpenLanSync,
                     )
+                    SetupWizardStep.Comics -> {
+                        WizardStepHeader("COMICS", "Do you read comics too?", "Optional. You can change this later in Settings.")
+                        WizardComics(offlineLibrary.comics)
+                    }
                     SetupWizardStep.Personalize -> WizardPersonalizeBody(
                         appearance = appearance,
                         onAppearance = onAppearance,

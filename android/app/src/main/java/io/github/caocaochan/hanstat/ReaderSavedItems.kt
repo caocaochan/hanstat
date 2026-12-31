@@ -237,38 +237,26 @@ internal class ReaderSavedItems(
                 }
             }
 
-        /**
-         * Takes the saved items of a replaced book over to its new edition. [remapSpine] maps an
-         * old chapter to the new one (null: gone), [moveText] a start and an end in its text.
-         */
+        /** Takes the saved items of a replaced book over to its new file. [move] gives each its new place. */
         suspend fun moveBook(
             context: android.content.Context,
             oldKey: String,
             newKey: String,
-            moveText: (Int, Int, Int) -> Pair<Int, Int> = { _, start, end -> start to end },
-            remapSpine: (Int) -> Int?,
+            move: (List<ReaderSavedItem>) -> List<ReaderSavedItem>,
         ) {
             if (oldKey == newKey) return
             withContext(Dispatchers.IO) {
                 fileLock.withLock {
                     val from = savedFile(context, oldKey)
-                    val moved = readFrom(from).mapNotNull { item ->
-                        remapSpine(item.position.chapter)?.let {
-                            val (start, end) = moveText(it, item.position.offset, item.endOffset)
-                            val stays = start == item.position.offset && end == item.endOffset
-                            item.copy(
-                                position = ReaderPosition(it, start),
-                                endOffset = end,
-                                updatedAt = if (stays) item.updatedAt else System.currentTimeMillis(),
-                            )
-                        }
-                    }
+                    val moved = move(readFrom(from))
                     if (moved.isNotEmpty()) {
                         val to = savedFile(context, newKey)
                         val there = readFrom(to)
                         writeTo(to, there + moved.filterNot { item -> there.any(item::matchesItem) })
                     }
                     from.delete()
+                    // Holds the notes of its other encodings, if there are any.
+                    from.baseFile.parentFile?.delete()
                 }
             }
         }

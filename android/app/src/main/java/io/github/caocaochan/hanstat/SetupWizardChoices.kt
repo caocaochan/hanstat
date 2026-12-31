@@ -17,54 +17,10 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-
-/** Asks someone who used 夜读 before it had flashcards, once. The desktop's twin is src/desktop/views/review/offer.rs. */
-@Composable
-internal fun ReviewOffer(yes: () -> Unit, no: () -> Unit) {
-    val p = LocalYedu.current
-    YeduSheet(no, p.base, whole = true) {
-        PagedColumn(
-            modifier = Modifier,
-            inner = Modifier.padding(horizontal = 20.dp).padding(bottom = 20.dp),
-        ) {
-            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-                Text("New: flashcards", Modifier.weight(1f).semantics { heading() }, color = p.text, style = MaterialTheme.typography.headlineSmall)
-                StatusBadge("Experimental")
-            }
-            Row(Modifier.fillMaxWidth().padding(vertical = 20.dp), Arrangement.spacedBy(20.dp), Alignment.CenterVertically) {
-                MascotPicture(76.dp, modifier = Modifier.padding(start = 8.dp))
-                Text(
-                    "Remember the words you read, in a few minutes a day. 夜读 shows each card just before you would forget it.",
-                    Modifier.weight(1f), color = p.text, style = MaterialTheme.typography.bodyLarge,
-                )
-            }
-            for ((glyph, name, below) in listOf(
-                Triple(Glyph.Import, "Bring your Anki decks", "With their dates and history. Anki itself is never changed."),
-                Triple(Glyph.AddCard, "Make cards while you read", "+ in the popup keeps the word with its sentence."),
-            )) {
-                ThinLine()
-                Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
-                    Symbol(glyph, p.accentText, 22)
-                    Column(Modifier.weight(1f)) {
-                        Text(name, color = p.text, style = MaterialTheme.typography.titleSmall)
-                        Text(below, color = p.muted, style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-            }
-            Column(Modifier.padding(top = 14.dp), Arrangement.spacedBy(10.dp)) {
-                BottomButton("Turn on", act = yes)
-                BottomButton("Not now", main = false, act = no)
-                Text("You can change this later in Settings → Review.", Modifier.fillMaxWidth().padding(top = 4.dp), color = p.muted, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
-            }
-        }
-    }
-}
 
 @Composable
 private fun WizardChoice(
@@ -96,7 +52,7 @@ internal fun WizardReview(tab: ReviewTab) {
         onDispose { tab.inSetup = false }
     }
     WizardChoice(
-        { Symbol(Glyph.Review, p.accentText, 26) }, "Review in 夜读", "Cards with a daily plan and a streak. No other app needed.",
+        { Symbol(Glyph.Review, p.accentText, 26) }, "Review in 夜读", "Adds a Review tab: cards with a daily plan and a streak. No other app needed. Experimental.",
         tab.enabled, tab::enable,
         if (!tab.enabled) null else ({
             tab.ruleTurn
@@ -109,6 +65,16 @@ internal fun WizardReview(tab: ReviewTab) {
             ReviewButton("Import Anki decks…", Modifier.fillMaxWidth(), Glyph.Import, onClick = tab.bringer::ask)
             tab.problem?.let { Text(it, color = p.red, style = MaterialTheme.typography.bodySmall) }
         }),
+    )
+}
+
+/** The Comics tab, in the setup wizard. */
+@Composable
+internal fun WizardComics(comics: ComicsTab) {
+    WizardChoice(
+        { Symbol(Glyph.Comics, LocalYedu.current.accentText, 26) }, "Comics in 夜读",
+        "Adds a Comics tab for CBZ, CBR and folders of pictures, and for comics on the web. Look up words in the picture. Experimental: expect mistakes.",
+        comics.enabled, comics::enable,
     )
 }
 

@@ -369,6 +369,23 @@ pub fn render_book(
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.edit_book(&id, None, cx);
                 }))
+            })
+            .child({
+                let id = open.id.clone();
+                button(
+                    "book-replace",
+                    "Replace file…",
+                    Some(Icon::Refresh),
+                    ButtonVariant::Ghost,
+                    false,
+                    &th,
+                )
+                .w_full()
+                .justify_start()
+                .h(th.sz(30.0))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.pick_replacement(&id, cx);
+                }))
             });
 
         #[cfg(feature = "lastingtales")]

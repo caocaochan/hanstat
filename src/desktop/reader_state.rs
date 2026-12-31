@@ -380,9 +380,13 @@ impl BookmarksStore {
             if ps.chapter != chapter {
                 continue;
             }
-            if ps.end > ps.start && ps.end > para_u16_start && ps.start < para_u16_end {
-                let s_u16 = ps.start.max(para_u16_start) - para_u16_start;
-                let e_u16 = ps.end.min(para_u16_end) - para_u16_start;
+            let (start, end) = match ps.end > ps.start {
+                true => ch_view.passage_range(ps.start, ps.end, &ps.excerpt),
+                false => (ps.start, ps.end),
+            };
+            if end > start && end > para_u16_start && start < para_u16_end {
+                let s_u16 = start.max(para_u16_start) - para_u16_start;
+                let e_u16 = end.min(para_u16_end) - para_u16_start;
                 let (mut sb, mut eb) = (0usize, para_text.len());
                 let mut acc = 0u32;
                 let mut found_s = false;
@@ -404,7 +408,8 @@ impl BookmarksStore {
             }
             // Fallback for passages saved without exact UTF-16 offsets: match excerpt substring.
             let ex = ps.excerpt.trim();
-            if !ex.is_empty()
+            if ps.end <= ps.start
+                && !ex.is_empty()
                 && let Some(pos) = para_text.find(ex)
             {
                 out.push((ps.id.clone(), pos..pos + ex.len()));

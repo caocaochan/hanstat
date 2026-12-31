@@ -519,6 +519,19 @@ internal class ReaderPresetStore(context: Context) {
         save(data.copy(bookPresets = nextLinks))
     }
 
+    /** The preset of a book whose file was replaced. Other devices take it from the old one, too. */
+    fun rekeyBook(oldId: String, newId: String) {
+        val data = load()
+        val mark = data.bookPresets[oldId] ?: return
+        val links = data.bookPresets.toMutableMap()
+        if (mark.presetId == null) links.remove(oldId) else {
+            val at = maxOf(System.currentTimeMillis(), mark.at + 1)
+            links[oldId] = BookPresetMark(null, at)
+            if (links[newId]?.presetId == null) links[newId] = BookPresetMark(mark.presetId, at)
+        }
+        save(data.copy(bookPresets = links))
+    }
+
     fun clearAll() {
         prefs.edit(commit = true) { clear() }
         version++

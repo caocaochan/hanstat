@@ -297,17 +297,29 @@ impl SyncTombstones {
         trim_nested_map(&mut self.deleted_assets, 8, MAX_TOMBSTONES);
     }
 
-    /// Follow any `rekeyed_books` chain (with cycle protection) to find the
-    /// canonical target book ID for `book_id`, if it was rekeyed.
+    /// The mark that `old_id` is another book now, while it still counts. It no
+    /// longer does once a later mark leads *to* `old_id`: its first file was put
+    /// back, or it was added again as a book of its own.
+    fn live_rekey(&self, old_id: &str) -> Option<&RekeyTombstone> {
+        let mark = self.rekeyed_books.get(old_id)?;
+        let back = self
+            .rekeyed_books
+            .values()
+            .any(|m| m.new_id == old_id && m.at > mark.at);
+        (!back).then_some(mark)
+    }
+
+    /// The book that `book_id` is now, if its file was replaced: the end of the
+    /// chain of marks that still count.
     pub fn resolve_rekey_target<'a>(&'a self, book_id: &'a str) -> Option<&'a str> {
         let mut cur = book_id;
-        let mut hops = 0usize;
-        while let Some(rk) = self.rekeyed_books.get(cur) {
-            if rk.new_id == cur || hops >= 16 {
-                break;
+        // Marks that count get later along the chain, so it can't be a circle.
+        // Equal times could make one.
+        for _ in 0..64 {
+            match self.live_rekey(cur) {
+                Some(mark) => cur = mark.new_id.as_str(),
+                None => break,
             }
-            cur = rk.new_id.as_str();
-            hops += 1;
         }
         (cur != book_id).then_some(cur)
     }
@@ -498,6 +510,30 @@ impl LocalSyncTombstones {
         let effective_ts = now_ms.max(prev_del.saturating_add(1));
         let entry = self.book_added_at.entry(book_id.to_owned()).or_insert(0);
         *entry = (*entry).max(effective_ts);
+        // It had been replaced by another file. Now it is a book of its own
+        // again, also on the other devices: a later mark that leads to it says
+        // so in a form that every version accepts.
+        if let Some(mark) = self.synced.live_rekey(book_id) {
+            let at = effective_ts.max(mark.at.saturating_add(1));
+            let from = crate::pake::hex_encode(&Sha256::digest(format!("added again:{book_id}")));
+            let new_id = book_id.to_owned();
+            self.synced
+                .rekeyed_books
+                .insert(from, RekeyTombstone { new_id, at });
+        }
+    }
+
+    /// What book `old` is now, if its file was replaced.
+    pub fn replaced_by<'a>(&'a self, old: &'a str) -> Option<&'a str> {
+        let mark = self.synced.rekeyed_books.get(old)?;
+        let new = self.synced.resolve_rekey_target(old)?;
+        (self.added_at(old) <= mark.at).then_some(new)
+    }
+
+    /// The books whose file was replaced by another one, with what they are now.
+    pub fn replaced_books(&self) -> impl Iterator<Item = (&str, &str)> {
+        let marks = self.synced.rekeyed_books.keys();
+        marks.filter_map(|old| Some((old.as_str(), self.replaced_by(old)?)))
     }
 
     /// Record a sync-imported book while preserving the peer's original `added_at`
@@ -611,8 +647,12 @@ impl LocalSyncTombstones {
         if !is_book_id(old_id) || !is_book_id(new_id) || old_id == new_id || now_ms == 0 {
             return;
         }
+        // Later than what happened to both files before, whatever the clock says.
+        let marks = self.synced.rekeyed_books.iter();
+        let before = marks.filter(|(id, m)| id.as_str() == new_id || m.new_id == old_id);
+        let before = before.map(|(_, m)| m.at).max().unwrap_or(0);
+        let now_ms = now_ms.max(before.saturating_add(1));
         self.record_book_deleted_all(old_id, now_ms);
-        self.record_book_added_manual(new_id, now_ms);
         match self.synced.rekeyed_books.get_mut(old_id) {
             Some(cur) if now_ms > cur.at => {
                 cur.new_id = new_id.to_owned();
@@ -629,6 +669,7 @@ impl LocalSyncTombstones {
             }
             _ => {}
         }
+        self.record_book_added_manual(new_id, now_ms);
     }
 
     /// Record a book's read mark taken away, so a synced device that still has the
@@ -652,8 +693,17 @@ impl LocalSyncTombstones {
     }
 
     /// Whether an existing local book should be removed due to a newer global deletion tombstone.
+    /// One whose file was replaced goes when its data moves to the new file,
+    /// which may still be on its way.
     pub fn should_delete_local_book(&self, book_id: &str) -> bool {
-        self.synced.is_book_deleted(book_id, self.added_at(book_id))
+        let Some(new) = self.replaced_by(book_id) else {
+            return self.synced.is_book_deleted(book_id, self.added_at(book_id));
+        };
+        // Put back after it was deleted, by a replacement that leads to it.
+        let marks = self.synced.rekeyed_books.values();
+        let back = marks.filter(|m| m.new_id == new).map(|m| m.at).max();
+        self.synced
+            .is_book_deleted(new, self.added_at(new).max(back.unwrap_or(0)))
     }
 
     /// Take over what a finished sync learned, into the state on disk, which

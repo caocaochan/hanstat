@@ -781,6 +781,7 @@ impl YeduApp {
         let settings = self.store.settings.clone();
         let known = self.store.known.clone();
         let segmenter = self.default_segmenter;
+        let had = previous.as_ref().and_then(|old| self.file_of(old));
         self.push_toast(format!("Downloading “{title}”…"), cx);
         cx.spawn(async move |this, cx| {
             let course = entry.course;
@@ -788,24 +789,36 @@ impl YeduApp {
                 .background_executor()
                 .spawn(async move {
                     let path = import_duchinese_course(&course, trad, trans, audio, &cancel)?;
-                    analyze_book_full(None, &path, None, segmenter, &settings, &known)
-                        .map(|(_, entry)| entry)
+                    let (full, entry) =
+                        analyze_book_full(None, &path, None, segmenter, &settings, &known)?;
+                    let input = settings.inputs_for(&full.path, Some(&full.id));
+                    let text = had.filter(|_| previous.as_ref() != Some(&full.id));
+                    let text = text.and_then(|had| {
+                        let new = (full.path.as_path(), input);
+                        crate::replace::compare((&had.0, had.1), new).ok()
+                    });
+                    Ok::<_, String>((entry, previous, text))
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
                 app.du_downloading.remove(&edition);
                 // A download must not replace the current reader or close the catalogue.
-                match res.and_then(|entry| {
+                match res.and_then(|(entry, previous, text)| {
                     let id = entry.id.clone();
                     app.store.record_analysed(entry)?;
-                    Ok(id)
+                    Ok((id, previous, text))
                 }) {
-                    Ok(id) => {
+                    Ok((id, previous, text)) => {
                         record_manual_book_addition(&id);
                         if let Some(old) = previous
                             && old != id
                         {
-                            app.replace_edition(&old, &id, cx);
+                            let how = replace_ui::Replacing {
+                                old,
+                                text: text.map(Arc::new),
+                                was_at: None,
+                            };
+                            app.replace_edition(how, &id, cx);
                         }
                         app.du_imported_books.insert(edition, id);
                         app.store.rebuild_books_from_history();
@@ -1179,9 +1192,14 @@ impl YeduApp {
                             if let (Some(new_id), Some(before)) =
                                 (outcome.book_id.as_deref(), &outcome.before)
                             {
-                                app.store.rekey_book(&before.id, new_id, &before.spine);
+                                let open = app.store.open_book.as_ref();
+                                if open.is_some_and(|b| b.id == before.id) {
+                                    app.flush_reading_session();
+                                    app.store.open_book = None;
+                                }
+                                let spine = crate::replace::Moved::Chapters(&before.spine);
+                                app.move_book(&before.id, new_id, spine);
                                 crate::store::move_with_text(new_id, &before.moves);
-                                app.lt_rekey(&before.id, new_id);
                                 app.bookmarks = crate::reader_state::BookmarksStore::load();
                             }
                             let nav = !outcome.problem;

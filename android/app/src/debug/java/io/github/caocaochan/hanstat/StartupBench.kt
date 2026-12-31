@@ -8,7 +8,6 @@ import android.os.Bundle
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
-import androidx.core.content.edit
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.lifecycleScope
 import io.github.caocaochan.hanstat.readerbridge.CurriculumKind
@@ -98,7 +97,6 @@ class StartupBench : ComponentActivity() {
         }
         // Nothing asks a question over what is measured.
         markFirstRunWizardCompleted(getSharedPreferences("reader", MODE_PRIVATE))
-        getSharedPreferences("review", MODE_PRIVATE).edit(commit = true) { putBoolean("asked", true) }
         val ink = EInkSettingsStore(this)
         ink.save(ink.load().copy(
             openLastBookOnStart = ask.getBooleanExtra("open", true),

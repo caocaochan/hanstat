@@ -50,6 +50,7 @@ pub enum WizardStep {
     AiAndTts,
     Vocabulary,
     AnkiAndSync,
+    Comics,
     Personalize,
     Finish,
 }
@@ -65,6 +66,7 @@ impl WizardStep {
             Self::AiAndTts => "AI & Read-aloud",
             Self::Vocabulary => "Vocabulary",
             Self::AnkiAndSync => "Cards & Sync",
+            Self::Comics => "Comics",
             Self::Personalize => "Personalize",
             Self::Finish => "Finish",
         }
@@ -80,6 +82,7 @@ impl WizardStep {
             Self::AiAndTts => Icon::ReadAloud,
             Self::Vocabulary => Icon::Vocabulary,
             Self::AnkiAndSync => Icon::Review,
+            Self::Comics => Icon::Comics,
             Self::Personalize => Icon::Theme,
             Self::Finish => Icon::Complete,
         }
@@ -385,6 +388,7 @@ impl WizardState {
                 steps.extend([
                     WizardStep::Vocabulary,
                     WizardStep::AnkiAndSync,
+                    WizardStep::Comics,
                     WizardStep::Personalize,
                     WizardStep::Finish,
                 ]);
@@ -874,6 +878,7 @@ pub fn render_wizard_modal(
         WizardStep::AiAndTts => render_step_ai_and_tts(app, th, cx),
         WizardStep::Vocabulary => render_step_vocabulary(app, th, cx),
         WizardStep::AnkiAndSync => render_step_anki_and_sync(app, th, window, cx),
+        WizardStep::Comics => render_step_comics(app, th, cx),
         WizardStep::Personalize => render_step_personalize(app, th, window, cx),
         WizardStep::Finish => render_step_finish(app, &installed_dict_titles, th, cx),
     };
@@ -2824,6 +2829,22 @@ fn render_step_anki_and_sync(
     }
 
     col
+}
+
+fn render_step_comics(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
+    div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(14.0))
+        .child(step_header(
+            "COMICS",
+            "Do you read comics too?",
+            "Optional. You can change this later in Settings.",
+            th,
+        ))
+        .child(super::review::offer::comics(app, th, cx))
 }
 
 fn render_step_personalize(

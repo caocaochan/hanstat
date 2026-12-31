@@ -1438,7 +1438,7 @@ impl YeduApp {
         let vp_w: f32 = vp.width.into();
         let vp_h: f32 = vp.height.into();
         let menu_w = 228.0_f32 * th.ui_scale;
-        let row_count = 4
+        let row_count = 5
             + usize::from(cfg!(feature = "lastingtales"))
             + usize::from(show_recent_opt)
             + usize::from(show_reset_opt);
@@ -1476,6 +1476,17 @@ impl YeduApp {
         pop = pop.child(
             menu_row("hc-edit", "Edit book…", Some(Icon::Edit), None, &th)
                 .on_click(cx.listener(move |this, _, _, cx| this.edit_book(&id_edit, None, cx))),
+        );
+        let id_file = book_id.clone();
+        pop = pop.child(
+            menu_row(
+                "hc-replace",
+                "Replace file…",
+                Some(Icon::Refresh),
+                None,
+                &th,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.pick_replacement(&id_file, cx))),
         );
         #[cfg(feature = "lastingtales")]
         {

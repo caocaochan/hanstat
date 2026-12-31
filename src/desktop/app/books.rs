@@ -193,7 +193,7 @@ impl YeduApp {
             {
                 ob.current_chapter = 0;
                 ob.current_page = 0;
-                ob.pending_restore_offset = None;
+                ob.pending_place = None;
             }
             self.store.refresh_reading_summary();
         }
@@ -283,7 +283,7 @@ impl YeduApp {
         {
             ob.current_chapter = 0;
             ob.current_page = 0;
-            ob.pending_restore_offset = None;
+            ob.pending_place = None;
         }
         self.store.refresh_reading_summary();
         self.trigger_library_recompute(cx);

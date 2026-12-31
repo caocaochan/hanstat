@@ -156,30 +156,10 @@ pub(super) fn render_reader_context_menu(
                         .as_ref()
                         .and_then(|b| b.chapters.get(ch_idx))
                         .map(|ch| {
-                            let before_chars: usize = ch
-                                .paragraphs
-                                .iter()
-                                .take(para_idx)
-                                .map(|p| p.chars().count())
-                                .sum();
-                            let in_para = ch
-                                .paragraphs
-                                .get(para_idx)
-                                .and_then(|p| {
-                                    p.find(text_ps.as_str())
-                                        .map(|byte_ix| p[..byte_ix].chars().count())
-                                })
-                                .unwrap_or(0);
-                            let counted_start = before_chars + in_para;
-                            let counted_end = counted_start + text_ps.chars().count();
-                            let s = ch
-                                .source_for_counted_offset(counted_start)
-                                .unwrap_or(counted_start as u32);
-                            let e = ch
-                                .source_for_counted_offset(counted_end)
-                                .unwrap_or(counted_end as u32)
-                                .max(s);
-                            (s, e)
+                            let para = ch.paragraphs.get(para_idx);
+                            let byte = para.and_then(|p| p.find(text_ps.as_str()));
+                            let start = ch.utf16_for_para_byte(para_idx, byte.unwrap_or(0));
+                            (start, start + text_ps.encode_utf16().count() as u32)
                         })
                         .unwrap_or((0, 0));
                     this.bookmarks.add_passage_with_offsets(

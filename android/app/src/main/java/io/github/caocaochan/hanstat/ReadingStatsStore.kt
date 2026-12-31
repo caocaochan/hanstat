@@ -1058,6 +1058,7 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
     /** Move every session of [oldId] to [newId] (a rebuilt edition of the same book). */
     fun rekeyBook(oldId: String, newId: String) {
         writableDatabase.execSQL("UPDATE sessions SET book_id = ? WHERE book_id = ?", arrayOf(newId, oldId))
+        writableDatabase.execSQL("UPDATE lookups SET book = ? WHERE book = ?", arrayOf(newId, oldId))
     }
 
     fun allBookSeconds(): Map<String, Int> {

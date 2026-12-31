@@ -461,7 +461,6 @@ private fun YeduApp(
     var startupUpdate by remember { mutableStateOf<AndroidRelease?>(null) }
     var updateToInstall by remember { mutableStateOf<AndroidRelease?>(null) }
     var whatsNewReleases by remember { mutableStateOf<List<ChangelogRelease>>(emptyList()) }
-    var newsRead by remember { mutableStateOf(false) }
     LaunchedEffect(showFirstRunWizard) {
         if (!showFirstRunWizard) {
             FirstScreen.await()
@@ -470,7 +469,6 @@ private fun YeduApp(
             val prepare = newer != null && AppUpdate.mayPrepare(appContext, newer)
             if (!prepare) startupUpdate = newer
             whatsNewReleases = withContext(Dispatchers.IO) { checkUpgradeWhatsNew(appContext) }
-            newsRead = true
             if (prepare) {
                 startupUpdate = AppUpdate.prepare(appContext, newer)
             }
@@ -507,16 +505,6 @@ private fun YeduApp(
         !offlineLibrary.review.wanted &&
         offlineLibrary.dropbox.openScreenTick == 0 &&
         offlineLibrary.lastingTales.openSettingsTick == 0
-    val unasked = offlineLibrary.review
-    val quiet = newsRead && whatsNewReleases.isEmpty() && startupUpdate == null && !showFirstRunWizard && activeWizardMode == null && !unasked.asked && !canAutoOpenLastBook
-    var offering by rememberSaveable { mutableStateOf<Boolean?>(null) }
-    LaunchedEffect(quiet) { if (quiet && offering == null) offering = detail == null }
-    if (quiet && offering == true) {
-        ReviewOffer(
-            yes = { unasked.enable(true); unasked.wanted = true },
-            no = { unasked.wasAsked(); unasked.notice = "Flashcards stay off. They are in Settings → Review." to null },
-        )
-    }
     var bookId by rememberSaveable { mutableStateOf(library.continuingBook?.id) }
     val screenState = rememberSaveableStateHolder()
     var positions by rememberSaveable(stateSaver = ReadingPositionsSaver) {
@@ -603,6 +591,12 @@ private fun YeduApp(
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         offlineLibrary.importMultiple(uris)
     }
+    var replacing by rememberSaveable { mutableStateOf<String?>(null) }
+    val replacePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val book = offlineLibrary.books.firstOrNull { it.id == replacing }
+        if (uri != null && book != null) offlineLibrary.replaceFile(book, uri)
+    }
+    LaunchedEffect(offlineLibrary.movedBooks) { offlineLibrary.movedBooks[bookId]?.let { bookId = it } }
     val dictPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         offlineLibrary.importDictionaries(uris)
     }
@@ -1093,6 +1087,14 @@ private fun YeduApp(
         LocalMatchWordForms provides offlineLibrary.vocabulary.matchWordForms,
         LocalOpenSettings provides openSettings,
         LocalEditBook provides remember { offlineLibrary::openEditor },
+        LocalReplaceFile provides { book ->
+            replacing = book.id
+            try {
+                replacePicker.launch(ImportFormat.entries.map { it.mime }.toTypedArray())
+            } catch (_: ActivityNotFoundException) {
+                filePickerError = "No Android file picker is available."
+            }
+        },
         LocalCardMaker provides review.maker.takeIf { review.enabled },
     ) {
     Box(Modifier.fillMaxSize()) {
@@ -1743,7 +1745,6 @@ private fun YeduApp(
                     detail = DetailScreen.Sync
                 },
                 onFinish = { commit, codes ->
-                    if (currentWizard !is SetupWizardMode.AddLanguages) offlineLibrary.review.wasAsked()
                     when (currentWizard) {
                         SetupWizardMode.FirstRun -> {
                             if (commit && codes.isNotEmpty()) {
@@ -2382,18 +2383,19 @@ private fun YeduApp(
             )
         }
     }
-    offlineLibrary.pendingImportConflict?.let { conflict ->
+    if (offlineLibrary.working == null) ReplaceFileDialog(offlineLibrary)
+    offlineLibrary.pendingImportConflict?.takeIf { offlineLibrary.replacement == null }?.let { conflict ->
         AlertDialog(
             onDismissRequest = offlineLibrary::resolveImportConflictSkip,
             title = { Text("Book already in library") },
             text = {
                 Text(
-                    "“${conflict.existingBook.title}” is already on your shelf (${conflict.existingBook.format.name}). Replace it to carry over reading progress, stats, saved passages, read mark, and custom fields, or keep both editions.",
+                    "“${conflict.existingBook.title}” is already on your shelf (${conflict.existingBook.format.name}). Replace its file with the new one and keep your place, reading stats, notes, read mark and custom fields, or keep both.",
                 )
             },
             confirmButton = {
                 androidx.compose.material3.Button(onClick = offlineLibrary::resolveImportConflictReplace) {
-                    Text("Replace")
+                    Text("Replace…")
                 }
             },
             dismissButton = {

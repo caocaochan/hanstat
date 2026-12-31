@@ -112,7 +112,11 @@ impl YeduApp {
 
         self.reader_prefs.vn_vertical = preset.layout.vn_vertical;
         let next_layout = preset_to_layout_mode(preset.layout.mode);
+        let (before, place) = (self.reader_layout, self.shown_source());
         self.reader_layout = next_layout;
+        if next_layout != before {
+            self.stay_at(place)
+        }
 
         if let Some(th) = &preset.theme {
             self.reader_prefs.follow_app_theme = th.follow_app_theme;

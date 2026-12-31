@@ -312,11 +312,16 @@ internal class LibraryMetadataStore(context: Context) {
             cur
         }
 
-    fun rekeyBookAnalysisOverrides(oldId: String, newId: String): Map<String, BookAnalysisOverrides> =
+    /** [chapters]: for each old chapter, the new one with its text. */
+    fun rekeyBookAnalysisOverrides(oldId: String, newId: String, chapters: List<Int?>): Map<String, BookAnalysisOverrides> =
         synchronized(lock) {
             val cur = loadAllBookAnalysisOverrides().toMutableMap()
             val existing = cur.remove(oldId) ?: return cur
-            cur[newId] = existing
+            val moved = existing.copy(
+                excludedSections = existing.excludedSections.mapNotNull(chapters::getOrNull).sorted(),
+                encodingOverride = null,
+            )
+            if (newId !in cur && !moved.isEmpty) cur[newId] = moved
             persistBookAnalysisOverrides(cur)
             cur
         }
@@ -351,6 +356,25 @@ internal class LibraryMetadataStore(context: Context) {
             return runCatching { parseReadingPathPlan(JSONObject(raw), defaultMinCount, defaultPercent) }
                 .getOrDefault(ReadingPathPlanPrefs(minMeetings = defaultMinCount, retentionPercent = defaultPercent))
         }
+
+    /** Left out of the reading path, and its place in an order set by hand. */
+    fun rekeyPlan(oldId: String, newId: String): ReadingPathPlanPrefs = synchronized(lock) {
+        val marks = JSONObject(prefs.getString("reading_plan_excluded_marks", null) ?: "{}")
+        for (lang in marks.keys()) {
+            val books = marks.optJSONObject(lang) ?: continue
+            val mark = books.remove(oldId) ?: continue
+            if (!books.has(newId)) books.put(newId, mark)
+        }
+        prefs.edit { putString("reading_plan_excluded_marks", marks.toString()) }
+        val cur = loadReadingPathPlan()
+        fun moved(ids: Collection<String>) = ids.map { if (it == oldId) newId else it }.distinct()
+        val next = cur.copy(
+            excludedByLang = cur.excludedByLang.mapValues { moved(it.value).toSet() },
+            manualOrderByLang = cur.manualOrderByLang.mapValues { moved(it.value) },
+        )
+        if (next != cur) saveReadingPathPlan(next)
+        next
+    }
 
     fun saveReadingPathPlan(plan: ReadingPathPlanPrefs) = synchronized(lock) {
         dir.mkdirs()
@@ -560,13 +584,11 @@ internal class LibraryMetadataStore(context: Context) {
 
     fun rekeyBook(oldId: String, newId: String): CustomColumnsState = synchronized(lock) {
         val cur = loadCustomColumns()
-        val row = cur.values[oldId] ?: return cur
-        val tsRow = cur.updated[oldId]
-        val nextUpdated = if (tsRow != null) cur.updated - oldId + (newId to tsRow) else cur.updated - oldId
-        val next = cur.copy(
-            values = cur.values - oldId + (newId to row),
-            updated = nextUpdated,
-        )
+        if (oldId !in cur.values && oldId !in cur.updated) return cur
+        // A book that was here already keeps what the old one has no value for.
+        fun <T> moved(all: Map<String, Map<String, T>>) =
+            all - oldId + (newId to all[newId].orEmpty() + all[oldId].orEmpty())
+        val next = cur.copy(values = moved(cur.values), updated = moved(cur.updated))
         saveCustomColumns(next)
         next
     }

@@ -20,6 +20,7 @@ internal enum class SetupWizardStep(val label: String, val glyph: Glyph) {
     Fonts("Reader fonts", Glyph.Type),
     Vocabulary("Vocabulary", Glyph.Vocabulary),
     AnkiAndSync("Cards & Sync", Glyph.Review),
+    Comics("Comics", Glyph.Comics),
     Personalize("Personalize", Glyph.Theme),
     Finish("Finish", Glyph.Complete),
 }
@@ -85,6 +86,7 @@ internal object SetupWizardLogic {
             SetupWizardStep.Fonts,
             SetupWizardStep.Vocabulary,
             SetupWizardStep.AnkiAndSync,
+            SetupWizardStep.Comics,
             SetupWizardStep.Personalize,
             SetupWizardStep.Finish,
         )

@@ -263,6 +263,7 @@ pub enum ActiveModal {
     VoiceDesigner,
     ResetBookConfirm,
     DuplicateBook,
+    ReplaceFile,
     /// An EPUB made of pictures: as a comic or as a book?
     ComicEpub,
     ReadingDates,
@@ -282,8 +283,6 @@ pub enum ActiveModal {
     CardDeck,
     /// Per-part flashcard typography editor (fonts, weights, sizes, per-deck overrides).
     CardTypography,
-    /// Asks once whether the user wants flashcards.
-    ReviewOffer,
     /// Choose cards for a custom study or practice round.
     ReviewChoose,
     /// Welcome back after a break.
@@ -738,7 +737,8 @@ impl ReaderSelection {
 pub struct ReaderPeekReturn {
     pub chapter: usize,
     pub page: usize,
-    pub char_offset: Option<usize>,
+    /// The source position in the chapter (see `place`).
+    pub source: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -205,6 +205,7 @@ learned|Words from this book|Review the words a completed book contributes to kn
 undo|Unmark read|Remove the book’s read status.|Check the associated word changes before saving.
 restore|Reset reading data|Clear the selected book’s recorded progress and statistics.|Check the scope in the confirmation. Reset stats is separate from deleting the book.
 series edit|Edit book|Change the cover, title, author, series and volume.|The book file stays as it is. In the file with Use this goes back to its own title or author.|rename book edit series volume metadata
+refresh|Replace file|Give a book another file and keep its history.|The texts are compared first: you see how much is the same, and where your place and notes go. The old file is deleted.|new version edition swap update file broken characters
 #Covers
 picture|Choose picture|Use a picture of your own as the cover of a book or comic.|JPEG, PNG and WebP work, among others. On desktop you can also drop a picture on the cover.|change replace cover image
 paste|Paste copied picture|Use the picture you copied, for example in a browser.|Copy the picture itself, not its address.|clipboard cover
@@ -294,7 +295,7 @@ delete|Delete word / delete selected|Remove the chosen entries from the saved li
 export|Export filtered CSV|Export only the entries matching the current filters.
 @review|Books & study|Review
 #Decks
-review|Turn on Review|Enable built-in flashcards.|Not now postpones setup. Import Anki decks brings existing cards into Review.
+review|Turn on Review|Enable built-in flashcards.|Import Anki decks brings existing cards into Review.
 play|Start review|Study cards due in the chosen deck.|Back to decks ends this screen. Keep going continues the round.|triangle
 add decks|New deck|Create a deck for a group of cards.|Use for new cards (+) selects the destination for a language.
 add-card|New card|Open the card editor to create a flashcard.|Choose the deck before saving.|plus add card
@@ -540,7 +541,7 @@ seasonal|Seasonal effects|Decorations on Home, a greeting beside the date and so
 mascot|Reading companion|Choose the mascot, position and reactions.|Reset Home position moves it back. Preview cheer or Play tests the celebration. Use built-in cheer restores the original.|preview sound
 medal|Achievement emblems|Choose the appearance of achievement symbols.
 languages|Studied languages|Choose languages to prioritize in setup, fonts and resources.
-setup|Run setup wizard|Revisit languages, reading preferences, dictionaries, models and sync.|Get started and Continue advance. Back revisits a step. Start reading exits setup.
+setup|Run setup wizard|Revisit languages, reading preferences, dictionaries, models, flashcards, sync and comics.|Get started and Continue advance. Back revisits a step. Start reading exits setup.
 models download|Select models|Choose optional language resources and fonts to install.|Review the download queue. Retry failed downloads repeats failures. Continue in background leaves the queue running.|curated fonts Retry download
 A:e-ink-refresh|E-ink refresh|Change screen refresh behavior on an e-reader.|Clear ghosting now redraws the display once.|Customize status bars & items · Run full refresh now
 A:page-layout|Arrange status bars|Choose what the full-screen bars at the top and bottom show, and where.|Available in the e-reader edition.|customize bars slots

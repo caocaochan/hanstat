@@ -181,8 +181,6 @@ pub struct Settings {
     pub comics_reader: ComicsReader,
     /// The Review tab with flashcards, which is experimental.
     pub review: bool,
-    /// The user was asked about it, or found it.
-    pub review_asked: bool,
     /// Where new cards go, by the tag of their language: `yedu`, `anki` or
     /// `both`. Without one the user is asked.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -709,7 +707,6 @@ impl Default for Settings {
             comics_keep_copies: false,
             comics_reader: ComicsReader::default(),
             review: false,
-            review_asked: false,
             cards_go: BTreeMap::new(),
             cpm: 300.0,
             cpm_by_hand: false,

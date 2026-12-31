@@ -57,8 +57,6 @@ impl YeduApp {
         match &self.wizard.mode {
             crate::views::wizard::WizardMode::FirstRun
             | crate::views::wizard::WizardMode::Rerun => {
-                dirty |= !std::mem::replace(&mut self.store.settings.review_asked, true);
-                self.review.offer = false;
                 if commit && !self.wizard.selected_langs.is_empty() {
                     if self.store.settings.studied_languages != self.wizard.selected_langs {
                         self.store.settings.studied_languages = self.wizard.selected_langs.clone();
@@ -675,9 +673,6 @@ impl YeduApp {
             } else {
                 self.sync_conflicts.push(c);
             }
-        }
-        for (old_id, new_id) in outcome.rekeyed_books {
-            self.store.rekey_book(&old_id, &new_id, &[]);
         }
         if outcome.need_custom_themes_reload {
             self.custom_themes = crate::theme::load_custom_themes();

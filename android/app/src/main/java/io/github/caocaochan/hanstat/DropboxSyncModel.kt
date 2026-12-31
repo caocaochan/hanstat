@@ -105,13 +105,15 @@ internal class DropboxSyncModel(
     private val running = mutableSetOf<Job>()
 
     @Volatile
-    private var activeReaderBookId: String? = null
+    var activeReaderBookId: String? = null
+        private set
 
     /** Track which book is currently open in the reader so TTS audio packs flush on close instead of every few lines. */
     fun setActiveReaderBook(bookId: String?) {
         val prev = activeReaderBookId
         activeReaderBookId = bookId
         if (prev != null && prev != bookId) {
+            library.followReplacements()
             notifyLocalChange()
         }
     }
@@ -901,7 +903,9 @@ internal class DropboxSyncModel(
             val pMap = bList.mapNotNull { b -> library.currentPlace(b.id)?.let { b.id to it } }.toMap()
             Triple(bList, pMap, library.pendingDeleteBookIds())
         }
-        val sharedBooks = freshBooks.filterNot { it.id in freshPendingDeletes }
+        // One whose new file is not here yet stays on this device only.
+        val marks = library.tombstonesStore.load()
+        val sharedBooks = freshBooks.filterNot { it.id in freshPendingDeletes || marks.replacedBy(it.id) != null }
         // Other devices refuse a longer list.
         val cappedBooks = if (sharedBooks.size <= MaxLanBooks) sharedBooks else {
             warnings += "Positions and notes of ${sharedBooks.size - MaxLanBooks} books were left out: Dropbox sync has those of the $MaxLanBooks books you opened last."

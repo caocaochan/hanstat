@@ -123,6 +123,78 @@ class LanPhoneTest {
         tidy()
     }
 
+    /** `lan_phone_replaced`: a book gets another file on the computer, then its first one again here. */
+    @Test fun followsReplacements() {
+        val args = InstrumentationRegistry.getArguments()
+        assumeTrue(args.getString("old") != null && app.packageName.endsWith(".scratch"))
+        fun arg(name: String) = requireNotNull(args.getString(name))
+        val code = LanCode("127.0.0.1", arg("port").toInt(), arg("pin").hexToByteArray(), arg("token"))
+        val old = arg("old")
+        LanPeerStore(app).run { list().forEach { remove(it.desktopId) } }
+        // What an earlier run that failed left behind, in the scratch app only.
+        PrivateLibrary(app).run { readBooks().filter { it.title.matches(Regex("run\\d+ 旅途")) }.forEach(::delete) }
+        lateinit var library: OfflineLibraryModel
+        run.runOnMainSync { library = OfflineLibraryModel(app) }
+        val lan = library.lan
+        val first = File(app.cacheDir, "first.txt")
+        runBlocking(Dispatchers.Main) {
+            until("the Library") { library.ready && library.vocabulary !== VocabularyState.NotLoaded }
+            lan.pair(code)
+            until("the computer's list") { lan.state is LanState.Review || lan.state is LanState.Failed }
+            val review = lan.state as? LanState.Review ?: throw AssertionError(lan.state.toString())
+            lan.send(
+                download = listOf(LanChoice(old, file = true, shelf = true)), upload = emptyList(),
+                downloadSettings = LanSettingsChoice(), uploadSettings = LanSettingsChoice(),
+                downloadSessions = false, uploadSessions = false,
+                appDark = false, rememberDesktop = true, prefs = review.prefs,
+            )
+            until("the first sync") { lan.state !is LanState.Transferring }
+            assertTrue(lan.state.toString(), lan.state is LanState.Finished)
+            val was = library.books.single { it.id == old }
+            fun text(book: ImportedBook, spine: Int) = book.open().use { it.chapter(spine.toUInt()).text }
+            val at = was.chapterTitles.entries.first { "第9章" in it.value }.key
+            val passage = text(was, at).substring(400, 430)
+            withContext(Dispatchers.IO) {
+                was.document.copyTo(first, overwrite = true)
+                ReaderSavedItems.mergeBookSavedItems(app, was.positionKey, listOf(
+                    ReaderSavedItem(ReaderPosition(at, 400), 430, passage, arg("run"), "note-${arg("run")}", System.currentTimeMillis()),
+                ))
+            }
+            suspend fun sync() {
+                lan.syncNow(lan.pairedDesktops.single())
+                delay(100)
+                until("a sync to end") { SyncJobs.jobs.isEmpty() }
+                assertEquals(emptyMap<String, String>(), lan.peerErrors)
+            }
+            until("the second file") {
+                sync()
+                delay(400)
+                library.books.none { it.id == old }
+            }
+            val new = library.books.single { it.id == library.movedBooks[old] }
+            val note = withContext(Dispatchers.IO) { ReaderSavedItems.readBookSavedItems(app, new.positionKey) }.single()
+            assertEquals(at + 1, note.position.chapter)
+            assertEquals(passage, text(new, note.position.chapter).substring(note.position.offset, note.endOffset))
+
+            library.replaceFile(new, android.net.Uri.fromFile(first))
+            until("the comparison") { library.replacement?.run { found != null || error != null } == true }
+            library.confirmReplacement()
+            until("the first file") { library.replacement == null }
+            assertEquals(listOf(old), library.books.filter { it.id == old || it.id == new.id }.map { it.id })
+            sync()
+            delay(2500)
+            sync()
+            assertEquals(listOf(old), library.books.filter { it.id == old || it.id == new.id }.map { it.id })
+            lan.forgetDesktop(lan.pairedDesktops.single())
+            until("the pairing to be gone") { lan.pairedDesktops.isEmpty() }
+            delay(1500)
+            val book = library.books.single { it.id == old }
+            ReaderSavedItems.savedFile(app, book.positionKey).delete()
+            PrivateLibrary(app).delete(book)
+        }
+        first.delete()
+    }
+
     /**
      * The dictionaries of a real computer (`lan_phone_real_dictionaries`), with the screen off: stopped
      * by the user, broken off by the computer, then finished.

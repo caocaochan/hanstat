@@ -42,13 +42,15 @@ class SavedNotesTest {
             assertTrue(old.id != new.id)
             val (found, failed) = ReaderSavedItems.readAll(target, listOf(old.positionKey, new.positionKey))
             assertEquals(0, failed)
-            val moved = found.getValue(new.positionKey).single()
+            val (moved, homeless) = found.getValue(new.positionKey)
             assertTrue(moved.updatedAt > 10L)
             assertEquals(passage.copy(position = ReaderPosition(2, 7), endOffset = 12, updatedAt = moved.updatedAt), moved)
+            // Its chapter is gone, the note is not.
+            assertEquals(gone.copy(position = ReaderPosition(2, 0), updatedAt = homeless.updatedAt), homeless)
             assertEquals(SourcePosition(2u, 9u), PrivateLibrary(target).place(new)?.position)
 
             assertTrue(ReaderSavedItems.setNote(target, new.positionKey, "p", "lamp"))
-            val edited = ReaderSavedItems.readBookSavedItems(target, new.positionKey).single()
+            val edited = ReaderSavedItems.readBookSavedItems(target, new.positionKey).first { it.id == "p" }
             assertEquals("lamp", edited.note)
             assertTrue(edited.updatedAt > 10L)
             assertFalse(ReaderSavedItems.setNote(target, new.positionKey, "missing", "x"))

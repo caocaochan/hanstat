@@ -315,6 +315,44 @@ pub fn parse_native_entry(name: &str) -> Option<(usize, &str)> {
     (index == spine.to_string() && matches!(ext, "json" | "mp3")).then_some((spine, ext))
 }
 
+/// The read-aloud audio of a book whose file was replaced goes to the new one's
+/// folder. Clips are named by voice and sentence, so they fit any sentence that
+/// stayed. A recorded chapter goes to the `chapter` that has its text now; one
+/// without is deleted.
+pub fn move_book_audio(
+    from: &Path,
+    to: &Path,
+    chapter: impl Fn(usize) -> Option<usize>,
+) -> io::Result<()> {
+    if !from.is_dir() || from == to {
+        return Ok(());
+    }
+    let files = |dir: &Path| -> Vec<PathBuf> {
+        let all = fs::read_dir(dir).into_iter().flatten().flatten();
+        all.map(|e| e.path()).filter(|p| p.is_file()).collect()
+    };
+    for sub in ["", "profiles", "native"] {
+        for file in files(&from.join(sub)) {
+            let Some(name) = file.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let name = match parse_native_entry(&format!("native/{name}")) {
+                Some((spine, ext)) if sub == "native" => match chapter(spine) {
+                    Some(now) => format!("{now}.{ext}"),
+                    None => continue,
+                },
+                _ => name.to_owned(),
+            };
+            let target = to.join(sub).join(name);
+            if !target.exists() {
+                fs::create_dir_all(to.join(sub))?;
+                fs::rename(&file, &target)?
+            }
+        }
+    }
+    fs::remove_dir_all(from)
+}
+
 pub fn load_profiles(audio_dir: &Path) -> (Vec<Speech>, Option<Speech>) {
     let mut profiles = Vec::new();
     let mut seen = HashSet::new();
@@ -3908,5 +3946,34 @@ mod tests {
         assert_eq!(spoken_byte("", 0.5), 0);
         assert_eq!(spoken_byte("“”", 0.5), 0);
         assert_eq!(spoken_fraction("“”", 3), 0.0);
+    }
+
+    #[test]
+    fn audio_moves_to_the_new_file_of_a_book() {
+        let home = std::env::temp_dir().join(format!("yedu-moved-{}", std::process::id()));
+        let (from, to) = (home.join("old"), home.join("new"));
+        let put = |path: PathBuf, text: &str| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        put(from.join("clip.opus"), "clip");
+        put(from.join("both.opus"), "old");
+        put(to.join("both.opus"), "new");
+        put(from.join("profiles/a.json"), "{}");
+        for spine in 0..3 {
+            put(from.join(format!("native/{spine}.mp3")), &spine.to_string());
+        }
+        // The first chapter changed, and one was put before the others.
+        move_book_audio(&from, &to, |spine| (spine > 0).then_some(spine + 1)).unwrap();
+        assert!(!from.exists());
+        let read = |name: &str| fs::read_to_string(to.join(name)).ok();
+        assert_eq!(read("clip.opus").as_deref(), Some("clip"));
+        assert_eq!(read("both.opus").as_deref(), Some("new"));
+        assert!(read("profiles/a.json").is_some());
+        assert_eq!(read("native/2.mp3").as_deref(), Some("1"));
+        assert_eq!(read("native/3.mp3").as_deref(), Some("2"));
+        assert_eq!(fs::read_dir(to.join("native")).unwrap().count(), 2);
+        move_book_audio(&from, &to, Some).unwrap();
+        fs::remove_dir_all(home).unwrap();
     }
 }

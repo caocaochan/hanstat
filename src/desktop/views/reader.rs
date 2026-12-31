@@ -284,20 +284,19 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
                     }
                 }
             }
-            if let Some(restore_off) = open.pending_restore_offset
+            if let Some(source) = open.pending_place
                 && app.reader_pending_search_jump.is_none()
             {
-                let (p_idx, b_off) =
-                    open.chapters[ch_idx].para_and_byte_for_utf16(restore_off as u32);
+                let (p_idx, b_off) = open.chapters[ch_idx].para_and_byte_for_source(source);
                 app.reader_pending_search_jump = Some(crate::app::PendingSearchJump {
                     chapter: ch_idx,
                     para_idx: p_idx,
                     byte_offset: b_off,
                 });
                 if let Some(ob) = &mut app.store.open_book {
-                    ob.pending_restore_offset = None;
+                    ob.take_pending_place();
                 }
-                open.pending_restore_offset = None;
+                open.pending_place = None;
             }
             // The pages have another size now: stay at the same words.
             let measure = [cols, cols_per_page, col_chars];
@@ -424,14 +423,7 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
             if let Some((_, ls)) = &app.reader_scroll_list {
                 let top_item = ls.logical_scroll_top().item_ix;
                 let block_ix = top_item.saturating_sub(1);
-                let mut through = 0u64;
-                for b in chapter.blocks.iter().take(block_ix + 6) {
-                    if let crate::store::ChapterBlock::Paragraph { para_idx, .. } = b
-                        && let Some(p) = chapter.paragraphs.get(*para_idx)
-                    {
-                        through += p.chars().count() as u64;
-                    }
-                }
+                let through = chapter.counted_through_blocks(block_ix + 6);
                 if top_item + 2 >= ls.item_count() {
                     ch_total_chars
                 } else {
@@ -441,7 +433,12 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
                 0
             }
         }
-        _ => ((last_visible_page as u64 + 1) * ch_total_chars) / (total_pages as u64),
+        ReaderLayoutMode::Vertical => crate::place::vertical_through(
+            chapter,
+            &app.last_vertical_para_byte_pages,
+            page_idx,
+            total_pages,
+        ),
     }
     .min(ch_total_chars);
 
@@ -496,19 +493,24 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
             let state = gpui::ListState::new(item_count, gpui::ListAlignment::Top, px(360.0));
             app.reader_scroll_list = Some((key, state));
         }
-        if let Some(restore_off) = open.pending_restore_offset
+        if let Some(source) = open.pending_place
             && app.reader_pending_search_jump.is_none()
         {
-            let (p_idx, b_off) = chapter.para_and_byte_for_utf16(restore_off as u32);
-            app.reader_pending_search_jump = Some(crate::app::PendingSearchJump {
-                chapter: ch_idx,
-                para_idx: p_idx,
-                byte_offset: b_off,
-            });
-            if let Some(ob) = &mut app.store.open_book {
-                ob.pending_restore_offset = None;
+            let (p_idx, b_off) = chapter.para_and_byte_for_source(source);
+            if source > 0 {
+                app.reader_pending_search_jump = Some(crate::app::PendingSearchJump {
+                    chapter: ch_idx,
+                    para_idx: p_idx,
+                    byte_offset: b_off,
+                });
+            } else if let Some((_, state)) = &app.reader_scroll_list {
+                // With the title and the headings above the first paragraph.
+                state.scroll_to(gpui::ListOffset::default());
             }
-            open.pending_restore_offset = None;
+            if let Some(ob) = &mut app.store.open_book {
+                ob.take_pending_place();
+            }
+            open.pending_place = None;
         }
         if let Some(jump) = app.reader_pending_search_jump
             && jump.chapter == ch_idx

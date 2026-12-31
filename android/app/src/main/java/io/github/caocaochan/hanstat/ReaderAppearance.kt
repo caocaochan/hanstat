@@ -612,6 +612,22 @@ internal class ReaderDefaultsStore(context: Context) {
     }
 }
 
+/** The reading appearance of a book whose file was replaced. */
+internal fun rekeyReaderDisplay(context: Context, oldId: String, newId: String) {
+    val from = context.getSharedPreferences("reader_display_$oldId", Context.MODE_PRIVATE)
+    val to = context.getSharedPreferences("reader_display_$newId", Context.MODE_PRIVATE)
+    if (to.all.isEmpty() && from.all.isNotEmpty()) to.edit(commit = true) {
+        for ((key, value) in from.all) when (value) {
+            is Boolean -> putBoolean(key, value)
+            is Float -> putFloat(key, value)
+            is Int -> putInt(key, value)
+            is Long -> putLong(key, value)
+            is String -> putString(key, value)
+        }
+    }
+    context.deleteSharedPreferences("reader_display_$oldId")
+}
+
 /** Reading appearance belongs to a book even when its encoding is changed. */
 internal class ReaderDisplayStore(context: Context, id: String) {
     private val appContext = context.applicationContext

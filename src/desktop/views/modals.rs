@@ -40,6 +40,7 @@ mod dates;
 mod dictionary;
 mod goal;
 mod reading;
+mod replace;
 mod system;
 
 pub use analysis::*;
@@ -286,7 +287,6 @@ pub fn render_modal_overlay(
             crate::views::extra_modals::render_catalogues_modal(app, &th, window, cx)
         }
         ActiveModal::WhatsNew => crate::views::extra_modals::render_whats_new_modal(app, &th, cx),
-        ActiveModal::ReviewOffer => super::review::offer::render(app, &th, cx),
         ActiveModal::ReviewChoose => super::review::choose::render(app, &th, cx),
         ActiveModal::ReviewCatchUp => super::review::catchup::render(app, &th, cx),
         ActiveModal::ReviewPrepare => super::review::prepare::render_prepare_modal(app, &th, cx),
@@ -360,7 +360,7 @@ pub fn render_modal_overlay(
         ActiveModal::DuplicateBook => {
             let pending = app.duplicate_book.as_ref()?;
             let content = div().p(px(20.0)).text_color(th.subtext1).child(format!(
-                "“{}” is already in your Library. Replace the existing edition to carry over your place, reading stats, saved items, read mark and custom fields.", pending.title));
+                "“{}” is already in your Library. Replace its file with the new one and keep your place, reading stats, notes, read mark and custom fields?", pending.title));
             let footer = div()
                 .flex()
                 .justify_end()
@@ -392,9 +392,9 @@ pub fn render_modal_overlay(
                 .child(
                     button(
                         "dup-replace",
-                        "Replace",
+                        "Replace…",
                         Some(Icon::Refresh),
-                        ButtonVariant::Danger,
+                        ButtonVariant::Primary,
                         false,
                         &th,
                     )
@@ -414,6 +414,7 @@ pub fn render_modal_overlay(
                 &th,
             )
         }
+        ActiveModal::ReplaceFile => replace::render(app, &th, cx),
         ActiveModal::ResetBookConfirm => render_reset_book_confirm_modal(app, &th, cx),
         ActiveModal::DeleteBooksConfirm => app.render_delete_books_confirm_dialog(cx),
         ActiveModal::DeleteFileConfirm => app.render_delete_file_dialog(cx),

@@ -279,9 +279,15 @@ pub struct OpenBook {
     pub chapter_prefix_chars: Arc<Vec<u64>>,
     pub current_chapter: usize,
     pub current_page: usize,
-    /// Saved character offset inside `current_chapter` waiting to be mapped to a
-    /// page / VN slide once pagination or VN slicing runs.
-    pub pending_restore_offset: Option<usize>,
+    /// The source position in `current_chapter` (see `place`) to show once the
+    /// chapter is laid out.
+    pub pending_place: Option<u32>,
+    /// That place if Scroll or Vertical saved it, for one that a version until
+    /// 2026.12.31 saved: they stored another number than the other layouts.
+    pub earlier_place: Option<u32>,
+    /// The chapter and place that was shown last, which stays the place while
+    /// its words are on screen: a page seldom starts with them.
+    pub kept_place: Option<(usize, u32)>,
     pub word_freq: Arc<Vec<(String, u64)>>,
     pub char_freq: Arc<Vec<(char, u64)>>,
     pub images: Arc<DecodedImageMap>,
@@ -341,6 +347,13 @@ impl OpenBook {
                 }
             }
         }
+    }
+
+    /// The place that waits to be shown, now that it is.
+    pub fn take_pending_place(&mut self) -> Option<u32> {
+        let source = self.pending_place.take()?;
+        self.kept_place = Some((self.current_chapter, source));
+        Some(source)
     }
 
     pub fn chars_before_chapter(&self, ch_idx: usize) -> u64 {
@@ -601,17 +614,20 @@ pub struct ChapterView {
     pub char_count: usize,
     /// Whether this chapter's DOM/blocks have been parsed (false for lazy EPUB stubs).
     pub loaded: bool,
-    /// Portable `tree::Chapter::chars` source index of each counted character in this chapter
-    /// (empty when unloaded or non-tree fallback).
+    /// Portable `tree::Chapter::chars` source index of each counted character, or
+    /// counted word, in this chapter (empty when unloaded).
     pub counted_to_source: Vec<u32>,
     /// Total length of `tree::Chapter::chars` when built from the shared chapter tree.
     pub source_len: u32,
+    /// The source positions of the characters that take two UTF-16 units.
+    pub wide: Vec<u32>,
     /// The book's own text while the 简/繁 switch shows this chapter converted
     /// (`script_view`); the fields above then hold the converted text.
     pub original: Option<Arc<crate::script_view::ChapterText>>,
     /// Element `#fragment` anchor id -> paragraph index in `paragraphs` (for EPUB links & TOC fragments).
     pub anchors: HashMap<String, usize>,
-    /// UTF-16 offset of each paragraph start within this chapter (for exact cross-mode save/restore).
+    /// UTF-16 offset of each paragraph start in the chapter's shared text, as on
+    /// Android: the headings, which are no paragraphs here, count too.
     pub para_utf16_starts: Vec<u32>,
     /// Rich EPUB CSS metadata for `ChapterBlock::Image` entries, keyed by block index.
     pub image_meta: HashMap<usize, hanstat_reading_core::chapter::ReaderImage>,
@@ -697,6 +713,27 @@ impl ChapterView {
             })
             .unwrap_or(0);
         base.saturating_add(within)
+    }
+
+    /// Where a saved passage is, in chapter-wide UTF-16 offsets. The computer
+    /// stored them too far along until 2026.12.31, so its text decides.
+    pub fn passage_range(&self, start: u32, end: u32, text: &str) -> (u32, u32) {
+        let text = text.trim();
+        if text.is_empty() || self.paragraphs.is_empty() {
+            return (start, end);
+        }
+        let (para, byte) = self.para_and_byte_for_utf16(start);
+        if self.paragraphs[para][byte..].starts_with(text) {
+            return (start, end);
+        }
+        let found = self.paragraphs.iter().enumerate().flat_map(|(i, p)| {
+            p.match_indices(text)
+                .map(move |(at, _)| self.utf16_for_para_byte(i, at))
+        });
+        let len = text.encode_utf16().count() as u32;
+        found
+            .min_by_key(|at| at.abs_diff(start))
+            .map_or((start, end), |at| (at, at + len))
     }
 
     /// Convert a chapter-wide UTF-16 offset into `(para_idx, utf8_byte_offset)`.
@@ -864,38 +901,6 @@ impl ChapterView {
         })
     }
 
-    /// Convert a counted-character offset (`PageSlice::chars_before`) to a portable
-    /// `hanstat_reading_core::tree::Chapter::chars` source index.
-    pub fn source_for_counted_offset(&self, offset: usize) -> Option<u32> {
-        if !self.loaded
-            || (self.counted_to_source.is_empty()
-                && self.source_len == 0
-                && self.spine_href.is_none())
-        {
-            return None;
-        }
-        if offset == 0 {
-            return Some(0);
-        }
-        Some(
-            self.counted_to_source
-                .get(offset)
-                .copied()
-                .unwrap_or(self.source_len),
-        )
-    }
-
-    /// Convert a portable source index to a counted-character offset for page restoration.
-    pub fn counted_offset_for_source(&self, source: u32) -> Option<usize> {
-        if !self.loaded
-            || (self.counted_to_source.is_empty()
-                && self.source_len == 0
-                && self.spine_href.is_none())
-        {
-            return None;
-        }
-        Some(self.counted_to_source.partition_point(|&src| src < source))
-    }
     /// Paragraphs aligned by original `para_idx` with spoiler translations and
     /// non-target-language paragraphs blanked out so Read Aloud never reads
     /// English translations while keeping exact `para_idx` highlighting aligned.
@@ -1171,10 +1176,10 @@ impl YeduStore {
 
     /// Return `(book_id, file_path, spine, offset)` for books that have a saved
     /// reader place without a cached book-progress fraction, prioritized by recency.
-    pub fn missing_place_progress_targets(&self) -> Vec<(String, PathBuf, u32, u64)> {
+    pub fn missing_place_progress_targets(&self) -> Vec<(String, PathBuf, rs::LeftAt)> {
         let places = rs::with(|st| st.places.clone());
         let books_dir = hanstat::books::dir_in(&History::path());
-        let mut items: Vec<(u64, String, PathBuf, u32, u64)> = self
+        let mut items: Vec<(u64, String, PathBuf, rs::LeftAt)> = self
             .books
             .iter()
             .filter_map(|row| {
@@ -1191,15 +1196,14 @@ impl YeduStore {
                     row.last_read.unwrap_or(place.saved),
                     row.id.clone(),
                     path,
-                    place.spine,
-                    place.offset,
+                    *place,
                 ))
             })
             .collect();
         items.sort_by_key(|a| std::cmp::Reverse(a.0));
         items
             .into_iter()
-            .map(|(_, id, path, spine, offset)| (id, path, spine, offset))
+            .map(|(_, id, path, place)| (id, path, place))
             .collect()
     }
 
@@ -1544,10 +1548,10 @@ impl YeduStore {
         self.covers.get(id)
     }
 
-    /// Migrate a Library book's history entry, reading stats/place, known-read
-    /// record, and in-memory row from `old` to `new` after an EPUB was rebuilt
-    /// in place (e.g. adding chapters to a JJWXC novel).
-    pub fn rekey_book(&mut self, old: &str, new: &str, spine_map: &[u32]) {
+    /// The part of [`crate::replace::Kept::move_book`] that this store and the
+    /// files next to it keep: history entry, reading stats, place, saved items,
+    /// read mark and more.
+    pub fn rekey_book(&mut self, old: &str, new: &str, moved: crate::replace::Moved<'_>) {
         if old.is_empty() || new.is_empty() || old == new {
             return;
         }
@@ -1570,7 +1574,9 @@ impl YeduStore {
             self.columns_rev = self.columns_rev.wrapping_add(1);
             let _ = self.columns.save();
         }
-        let _ = hanstat::android_lan_core::saved::rekey_book(old, new, spine_map);
+        let _ = hanstat::android_lan_core::saved::rekey_book(old, new, |items| {
+            moved.items(items);
+        });
         let _ = hanstat::android_lan_core::revisions::Revisions::update(|revs| {
             revs.rekey(old, new);
         });
@@ -1578,7 +1584,11 @@ impl YeduStore {
         let _ = crate::script_view::SavedState::rekey(old, new);
         // Migrate settings overrides (book_inputs, book_series, timestamps) without touching history/row.rs.
         let mut settings_changed = false;
-        if let Some(inp) = self.settings.book_inputs.remove(old) {
+        if let Some(mut inp) = self.settings.book_inputs.remove(old) {
+            if let crate::replace::Moved::Text(_) = moved {
+                // The encoding was that of the old file.
+                inp.encoding = Default::default();
+            }
             self.settings
                 .book_inputs
                 .entry(new.to_owned())
@@ -1619,33 +1629,48 @@ impl YeduStore {
         if settings_changed {
             let _ = self.settings.save();
         }
-        hanstat::books::delete(&hanstat::books::dir_in(&History::path()), old);
-        rs::rekey(old, new, |s| {
-            spine_map.get(s as usize).copied().unwrap_or(s)
-        });
-        let _ = rs::save();
-        let mut known_changed = false;
-        for r in &mut self.known.read {
-            if r.id == old {
-                r.id = new.to_owned();
-                known_changed = true;
-            }
+        rs::rekey(old, new, |place| moved.place(place));
+        if let Some(entry) = self.history.find(new) {
+            rs::edit(|s| {
+                let Some(book) = s.books.get_mut(new) else {
+                    return;
+                };
+                // The time it takes to read goes by the length of the new file.
+                book.title.clone_from(&entry.title);
+                if entry.stats.han_total > 0 {
+                    book.han_total = entry.stats.han_total
+                }
+            });
         }
-        if known_changed {
-            let hist_path = History::path();
-            let old_copy = hanstat::profile::read_copy_path_in(&hist_path, old);
-            if old_copy.is_file() {
-                let new_copy = hanstat::profile::read_copy_path_in(&hist_path, new);
-                let _ = std::fs::rename(&old_copy, &new_copy);
+        let _ = rs::save();
+        let copy = |id| hanstat::profile::read_copy_path_in(&History::path(), id);
+        if self.known.read_book(new).is_some() {
+            // Both were marked read. The mark of the file that stays is kept.
+            if self.known.unset_read(old) {
+                let _ = std::fs::remove_file(copy(old));
+                let _ = self.known.save();
+            }
+        } else if let Some(mark) = self.known.read.iter_mut().find(|r| r.id == old) {
+            mark.id = new.to_owned();
+            if copy(old).is_file() {
+                let _ = std::fs::rename(copy(old), copy(new));
             }
             let _ = self.known.save();
         }
         if let Some(cov) = self.covers.remove(old) {
             self.covers.insert(new.to_owned(), cov);
         }
-        if let Some(row) = self.books.iter_mut().find(|b| b.id == old) {
+        if self.books.iter().any(|b| b.id == new) {
+            self.books.retain(|b| b.id != old);
+        } else if let Some(row) = self.books.iter_mut().find(|b| b.id == old) {
             row.id = new.to_owned();
-            self.books_rev = self.books_rev.wrapping_add(1);
+        }
+        self.books_rev = self.books_rev.wrapping_add(1);
+        // The old file goes last. Until here a crash leaves both books.
+        if self.history.find(old).is_some() {
+            let _ = self.history.remove(old);
+        } else {
+            hanstat::books::delete(&hanstat::books::dir_in(&History::path()), old);
         }
         self.refresh_reading_summary();
     }
@@ -1712,7 +1737,8 @@ pub fn compute_book_progress(
 
 /// Compute exact book-position progress (`0.0..=1.0`) for a saved `(spine, offset)`
 /// place by counting chapter characters off the UI thread.
-pub fn compute_place_progress_blocking(path: &Path, spine: u32, offset: u64) -> Option<f32> {
+pub fn compute_place_progress_blocking(path: &Path, place: &rs::LeftAt) -> Option<f32> {
+    let (spine, mut offset) = (place.spine, place.offset);
     let target_spine = spine as usize;
     if let Ok(epub) = Epub::open(path, EncodingChoice::Auto, LanguageChoice::Auto) {
         if epub.spine.is_empty() {
@@ -1723,11 +1749,17 @@ pub fn compute_place_progress_blocking(path: &Path, spine: u32, offset: u64) -> 
         let mut chars_before: u64 = 0;
         let mut target_chars: u64 = 0;
         for (si, spine_path) in epub.spine.iter().enumerate() {
-            let len = tree::build(&epub, spine_path, &mut sheets).unit_count() as u64;
+            let chapter = tree::build(&epub, spine_path, &mut sheets);
+            let len = chapter.unit_count() as u64;
             if si < target_spine {
                 chars_before += len;
             } else if si == target_spine {
                 target_chars = len;
+                // The offset of a place from another device is not a count.
+                if let Some(source) = place.source {
+                    let counted = chapter.counted_sources(chapter.lang);
+                    offset = counted.partition_point(|&at| at < source) as u64;
+                }
             }
             total_chars += len;
         }
@@ -2111,7 +2143,7 @@ pub fn load_open_book_blocking(
             let page_header = (!explicit_label.is_empty()
                 && !leading_paragraph_matches_label(explicit_label, &blocks, &sec.paragraphs))
             .then(|| explicit_label.to_owned());
-            chapters.push(ChapterView {
+            let mut view = ChapterView {
                 spine_idx: si,
                 spine_href: None,
                 label,
@@ -2123,11 +2155,10 @@ pub fn load_open_book_blocking(
                 blocks,
                 char_count,
                 loaded: true,
-                counted_to_source: Vec::new(),
-                source_len: 0,
-                original: None,
                 ..Default::default()
-            });
+            };
+            view.index_own_text(book.lang);
+            chapters.push(view);
         }
     }
 
@@ -2185,7 +2216,9 @@ pub fn load_open_book_blocking(
         chapter_prefix_chars: Arc::new(chapter_prefix_chars),
         current_chapter: 0,
         current_page: 0,
-        pending_restore_offset: None,
+        pending_place: None,
+        earlier_place: None,
+        kept_place: None,
         word_freq: Arc::new(Vec::new()),
         char_freq: Arc::new(Vec::new()),
         images: Arc::new(HashMap::new()),
@@ -2203,11 +2236,21 @@ pub fn load_open_book_blocking(
             .unwrap_or_else(|| spine.min(open.chapters.len().saturating_sub(1)));
         open.current_chapter = ch_idx;
         open.current_page = 0;
-        let restore_off = place
-            .source
-            .and_then(|src| open.chapters[ch_idx].counted_offset_for_source(src))
-            .unwrap_or(place.offset as usize);
-        open.pending_restore_offset = Some(restore_off);
+        let ch = &open.chapters[ch_idx];
+        let counted = ch.source_for_counted(place.offset);
+        let source = place.source.filter(|_| ch.is_shared());
+        let earlier = !place.exact && place.offset > 0 && ch.spine_idx == spine;
+        // A place from another device has a right source position.
+        let earlier = earlier
+            && source.is_none_or(|source| {
+                let (Some(epub), Some(href)) = (&open.epub, &ch.spine_href) else {
+                    return false;
+                };
+                let tree = tree::build(epub, href, &mut SheetCache::default());
+                source == crate::place::earlier_source(&tree, open.lang, place.offset)
+            });
+        open.pending_place = Some(source.filter(|_| !earlier).unwrap_or(counted));
+        open.earlier_place = earlier.then(|| ch.source_for_utf16(place.offset as u32));
     } else if let Some(first_non_empty) = open
         .chapters
         .iter()
@@ -2326,10 +2369,13 @@ pub fn build_epub_chapter_view(
     let mut para_utf16_starts = Vec::with_capacity(paragraphs.len());
     let mut acc_u16 = 0u32;
     for (pi, p) in paragraphs.iter().enumerate() {
-        para_utf16_starts.push(acc_u16);
-        acc_u16 = acc_u16.saturating_add(p.encode_utf16().count() as u32 + 1);
+        let shared_start = offsets.to_utf16(para_src[pi]);
+        // Never before the paragraph above it, as lookups search this list.
+        let start_u16 = shared_start.unwrap_or(acc_u16).max(acc_u16);
+        para_utf16_starts.push(start_u16);
+        acc_u16 = start_u16.saturating_add(p.encode_utf16().count() as u32);
         // The shared list has the headings too, so by place and not by number.
-        let dpara = offsets.to_utf16(para_src[pi]).and_then(|start| {
+        let dpara = shared_start.and_then(|start| {
             let at = details.paragraphs.binary_search_by_key(&start, |d| d.start);
             details.paragraphs.get(at.ok()?)
         });
@@ -2428,21 +2474,7 @@ pub fn build_epub_chapter_view(
         }
     });
 
-    let counted_to_source: Vec<u32> = ch_dom
-        .chars
-        .iter()
-        .enumerate()
-        .filter_map(|(src, &c)| {
-            let src_u32 = src as u32;
-            (hanstat_reading_core::tree::counted(lang, c)
-                && !hanstat_reading_core::tree::in_ranges(&ch_dom.uncounted_ranges, src_u32)
-                && !hanstat_reading_core::tree::in_ranges(&ch_dom.spoiler_ranges, src_u32))
-            .then_some(src_u32)
-        })
-        .collect();
-    let source_len = ch_dom.chars.len() as u32;
-
-    ChapterView {
+    let mut view = ChapterView {
         spine_idx,
         spine_href: Some(spine_path.to_owned()),
         label,
@@ -2454,14 +2486,14 @@ pub fn build_epub_chapter_view(
         blocks,
         char_count,
         loaded: true,
-        counted_to_source,
-        source_len,
-        original: None,
         anchors,
         para_utf16_starts,
         image_meta,
         rule_meta,
-    }
+        ..Default::default()
+    };
+    view.index_text(&ch_dom.chars, ch_dom.counted_sources(lang));
+    view
 }
 
 /// Background-hydrate any remaining unloaded EPUB chapters in a single pass with a shared `SheetCache`.
@@ -3714,7 +3746,9 @@ pub(crate) mod tests {
             chapter_prefix_chars: Arc::new(vec![0]),
             current_chapter: 0,
             current_page: 0,
-            pending_restore_offset: None,
+            pending_place: None,
+            earlier_place: None,
+            kept_place: None,
             word_freq: Arc::new(Vec::new()),
             char_freq: Arc::new(Vec::new()),
             images: Arc::new(HashMap::new()),
@@ -3898,7 +3932,7 @@ pub(crate) mod tests {
     }
 
     /// Its first document holds `opening`.
-    fn spine_epub(dir: &std::path::Path, opening: &str) -> OpenBook {
+    pub(crate) fn spine_epub(dir: &std::path::Path, opening: &str) -> OpenBook {
         let epub_path = dir.join("novel.epub");
 
         // Build a 14-spine EPUB (> 8 so lazy stubs + hydration run too) where Chapter 3
@@ -3998,6 +4032,39 @@ pub(crate) mod tests {
         assert!(ch.layout_of(1).quote);
         assert_eq!(ch.layout_of(1).line_height, 2.0);
         assert!(!ch.layout_of(2).quote && ch.layout_of(2).line_height != 2.0);
+    }
+
+    /// A highlight made here is on the same words on the phone, and the other way round.
+    #[test]
+    fn passages_are_where_the_shared_text_has_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = "<h2>第一章 雨夜</h2><p>雨停了，他走出门去。</p><h3>𠮷野</h3><p>她说：“雨停了。”雨停了。</p>";
+        let mut open = spine_epub(dir.path(), text);
+        open.ensure_chapter_loaded(0);
+        let ch = &open.chapters[0];
+        let path = dir.path().join("novel.epub");
+        let open = hanstat_reading_core::epub::Epub::open;
+        let epub = open(&path, Default::default(), Default::default()).unwrap();
+        let mut sheets = Default::default();
+        let shared = hanstat_reading_core::tree::build(&epub, &epub.spine[0], &mut sheets).chars;
+        let shared: String = shared.iter().collect();
+        let utf16 = |byte: usize| shared[..byte].encode_utf16().count() as u32;
+        for word in ["走出门去", "她说：“雨停了"] {
+            let at = utf16(shared.find(word).unwrap());
+            let end = at + word.encode_utf16().count() as u32;
+            let find = |p: &String| p.find(word);
+            let para = ch.paragraphs.iter().position(|p| find(p).is_some());
+            let para = para.unwrap();
+            let byte = find(&ch.paragraphs[para]).unwrap();
+            assert_eq!(ch.utf16_for_para_byte(para, byte), at, "{word}");
+            assert_eq!(ch.para_and_byte_for_utf16(at), (para, byte));
+            assert_eq!(ch.passage_range(at, end, word), (at, end));
+            // One that an earlier version stored too far along.
+            assert_eq!(ch.passage_range(at + 3, end + 3, word), (at, end));
+        }
+        // Of equal words, the one it was made on.
+        let last = utf16(shared.rfind("雨停了").unwrap());
+        assert_eq!(ch.passage_range(last, last + 3, "雨停了"), (last, last + 3));
     }
 
     #[test]

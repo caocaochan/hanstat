@@ -1684,3 +1684,58 @@ fn reader_presets_sync_lww_tombstones_per_book_and_ereader_roundtrip() {
     assert!(desktop.merge(&inc));
     assert_eq!(desktop.presets.len(), 1);
 }
+
+#[test]
+fn a_replaced_book_can_get_its_first_file_back() {
+    let id = |c: char| c.to_string().repeat(64);
+    let (a, b, c) = (id('a'), id('b'), id('c'));
+    let mut here = LocalSyncTombstones::default();
+    here.record_book_rekeyed(&a, &b, 1_000);
+    assert_eq!(here.synced.resolve_rekey_target(&a), Some(b.as_str()));
+    assert_eq!(
+        here.replaced_books().collect::<Vec<_>>(),
+        [(a.as_str(), b.as_str())]
+    );
+    // Another device, whose clock is behind, puts the first file back.
+    let mut there = LocalSyncTombstones::default();
+    there.merge_remote(&here.synced);
+    there.record_book_rekeyed(&b, &a, 500);
+    assert!(!there.should_delete_local_book(&a));
+    here.merge_remote(&there.synced);
+    // The second file stays until the first is here, though that was deleted once.
+    assert!(!here.should_delete_local_book(&b));
+    let mut deleted = here.clone();
+    deleted.record_book_deleted_all(&a, 5_000);
+    assert!(deleted.should_delete_local_book(&b));
+    for d in [&here, &there] {
+        assert_eq!(d.synced.resolve_rekey_target(&a), None);
+        assert_eq!(d.synced.resolve_rekey_target(&b), Some(a.as_str()));
+        assert!(d.replaced_books().eq([(b.as_str(), a.as_str())]));
+    }
+    // And a third file afterwards.
+    here.record_book_rekeyed(&a, &c, 9_000);
+    assert_eq!(here.synced.resolve_rekey_target(&b), Some(c.as_str()));
+    assert_eq!(here.synced.resolve_rekey_target(&a), Some(c.as_str()));
+    assert_eq!(here.synced.resolve_rekey_target(&c), None);
+    validate_tombstones(&here.synced).unwrap();
+}
+
+#[test]
+fn the_old_file_added_again_is_a_book_of_its_own() {
+    let id = |c: char| c.to_string().repeat(64);
+    let (a, b) = (id('a'), id('b'));
+    let mut here = LocalSyncTombstones::default();
+    here.record_book_rekeyed(&a, &b, 1_000);
+    here.record_book_added_manual(&a, 2_000);
+    assert!(here.replaced_books().all(|(old, _)| old != a));
+    assert!(!here.should_delete_local_book(&a));
+    // The other devices hear of it, in marks that every version accepts.
+    let mut there = LocalSyncTombstones::default();
+    there.record_book_rekeyed(&a, &b, 1_000);
+    there.merge_remote(&here.synced);
+    assert_eq!(there.synced.resolve_rekey_target(&a), None);
+    validate_tombstones(&there.synced).unwrap();
+    // It can be replaced again.
+    there.record_book_rekeyed(&a, &b, 1_500);
+    assert_eq!(there.synced.resolve_rekey_target(&a), Some(b.as_str()));
+}

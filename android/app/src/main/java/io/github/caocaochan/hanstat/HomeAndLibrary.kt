@@ -784,7 +784,10 @@ private fun HomeBookMenu(
             leadingIcon = { Symbol(Glyph.BookAnalysis, p.text, 18) },
             onClick = onOverview,
         )
-        book.imported?.let { EditBookItem(it, onDismiss) }
+        book.imported?.let {
+            EditBookItem(it, onDismiss)
+            ReplaceFileItem(it, onDismiss)
+        }
         onLastingTales?.let { fn ->
             DropdownMenuItem(
                 text = {
@@ -1772,6 +1775,7 @@ internal fun LibraryScreen(
                                                     onClick = { rowMenuOpen = false; onBook(book) },
                                                 )
                                                 EditBookItem(imp) { rowMenuOpen = false }
+                                                ReplaceFileItem(imp) { rowMenuOpen = false }
                                                 onPrepare?.let { fn ->
                                                     DropdownMenuItem(
                                                         text = { Text("Prepare to read") },
@@ -2497,6 +2501,7 @@ internal fun BookScreen(
 ) {
     val p = LocalYedu.current
     val editor = LocalEditBook.current
+    val replaceFile = LocalReplaceFile.current
     val edit: (() -> Unit)? = if (editor == null || book.imported == null) null else ({ editor(book.imported) })
     var editingColumnId by rememberSaveable(book.id) { mutableStateOf<String?>(null) }
     var columnDraft by rememberSaveable(book.id) { mutableStateOf("") }
@@ -2806,6 +2811,9 @@ internal fun BookScreen(
         }
         book.imported?.let { imported ->
             item { ActionRow("Reading options", imported.filename, Glyph.Settings, onClick = onOptions) }
+            replaceFile?.let { replace ->
+                item { ActionRow("Replace file…", "Another file of this book. Your history stays.", Glyph.Refresh) { replace(imported) } }
+            }
             if (onResetReadingData != null || onDelete != null) {
                 item {
                     HorizontalDivider(color = p.border.soft(0.5f))
