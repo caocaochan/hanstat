@@ -309,6 +309,7 @@ class SyncHardeningTest {
             val merged = statsMergeBookSessions(
                 saved.map {
                     RawBookSessionRecord(
+                        id = it.id,
                         startSecs = (it.startedMs / 1000L).toULong(),
                         endSecs = (it.endedMs / 1000L).toULong(),
                         readSecs = it.seconds.toDouble(),
@@ -325,11 +326,20 @@ class SyncHardeningTest {
                 900uL,
             )
             assertEquals(1, merged.size)
+            assertEquals(2, merged[0].sessionIds.size)
             assertEquals(2u, merged[0].segmentCount)
             assertEquals(950.0, merged[0].readSecs, 0.01)
             assertEquals(3_800uL, merged[0].readChars)
             assertEquals(0.10f, merged[0].startProgress!!, 0.001f)
             assertEquals(0.19f, merged[0].endProgress!!, 0.001f)
+
+            // 4b. deleteSessionsExact deletes only the requested session ID(s), leaving split/sibling rows intact.
+            val firstId = merged[0].sessionIds.first()
+            val secondId = merged[0].sessionIds.last()
+            assertTrue(store.deleteSessionsExact(listOf(firstId)))
+            assertEquals(listOf(secondId), store.bookSessions(bookId).map { it.id })
+            assertTrue(store.deleteSessionsExact(listOf(secondId)))
+            assertTrue(store.bookSessions(bookId).isEmpty())
 
             // 5. SQLite v6 -> v7 schema migration preserves existing rows and adds progress columns.
             val v6DbName = "test_session_v6_upgrade_${System.nanoTime()}.db"

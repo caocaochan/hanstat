@@ -236,6 +236,7 @@ impl YeduApp {
         }
         self.reset_stats_armed = false;
         self.reset_book_confirm = None;
+        self.remove_session_confirm = None;
         self.duplicate_book = None;
         self.replace_file = None;
         self.comic_epub = None;

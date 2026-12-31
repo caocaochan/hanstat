@@ -281,6 +281,7 @@ impl YeduApp {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn build_session_summary_dialog(
         &self,
+        session_ids: Vec<String>,
         book_id: String,
         book_title: String,
         lang: hanstat_reading_core::lang::Lang,
@@ -347,6 +348,7 @@ impl YeduApp {
         };
 
         SessionSummaryDialogData {
+            session_ids,
             book_id,
             book_title,
             lang,
@@ -459,6 +461,7 @@ impl YeduApp {
                 && hanstat_stats::stats::should_show_session_summary(&totals, goal_listening)
             {
                 let data = self.build_session_summary_dialog(
+                    Vec::new(),
                     book_id,
                     book_title,
                     lang,
@@ -605,6 +608,7 @@ impl YeduApp {
         });
         let end_prog = merged.end_progress.unwrap_or(cur_prog);
         let data = self.build_session_summary_dialog(
+            merged.session_ids,
             book_id,
             book_title,
             book_lang,
@@ -620,6 +624,54 @@ impl YeduApp {
         );
         self.session_summary_dialog = Some(data);
         self.push_modal(ActiveModal::SessionSummary);
+        cx.notify();
+    }
+
+    pub fn request_remove_sessions(
+        &mut self,
+        info: RemoveSessionConfirm,
+        cx: &mut Context<Self>,
+    ) {
+        if info.session_ids.is_empty() {
+            return;
+        }
+        let from_summary = info.from_summary;
+        self.remove_session_confirm = Some(info);
+        self.push_modal(ActiveModal::RemoveSessionConfirm);
+        if from_summary {
+            self.modal_return = Some(ActiveModal::SessionSummary);
+        }
+        cx.notify();
+    }
+
+    pub fn confirm_remove_sessions(&mut self, cx: &mut Context<Self>) {
+        let Some(info) = self.remove_session_confirm.take() else {
+            return;
+        };
+        self.active_modal = None;
+        self.modal_return = None;
+        if self.session_summary_dialog.as_ref().is_some_and(|d| {
+            d.session_ids
+                .iter()
+                .any(|id| info.session_ids.iter().any(|r| r == id))
+        }) {
+            self.session_summary_dialog = None;
+        }
+        let removed = rs::remove_sessions(&info.session_ids);
+        // Ensure both reading-stats.sqlite and progress.sqlite have processed the removal
+        // before Progress reloads.
+        rs::flush();
+        self.store.refresh_reading_summary();
+        crate::views::progress::vocabulary::on_sessions_removed(self, &info.session_ids, cx);
+        if removed > 0 {
+            self.trigger_dropbox_sync_soon(cx);
+        }
+        let toast = if removed <= 1 {
+            "Reading session removed".to_owned()
+        } else {
+            format!("{removed} reading sessions removed")
+        };
+        self.push_toast(toast, cx);
         cx.notify();
     }
 }

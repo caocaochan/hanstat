@@ -2498,6 +2498,7 @@ internal fun BookScreen(
     trackerSettings: ReadingTrackerSettings = ReadingTrackerSettings(),
     mergedSessions: List<io.github.caocaochan.hanstat.readerbridge.MergedBookSessionRecord> = emptyList(),
     onSelectSession: ((io.github.caocaochan.hanstat.readerbridge.MergedBookSessionRecord) -> Unit)? = null,
+    onRemoveSession: ((io.github.caocaochan.hanstat.readerbridge.MergedBookSessionRecord) -> Unit)? = null,
 ) {
     val p = LocalYedu.current
     val editor = LocalEditBook.current
@@ -2682,6 +2683,7 @@ internal fun BookScreen(
                     bookTotalChars = summary?.totalCharacters?.toInt() ?: 0,
                     trackerSettings = trackerSettings,
                     onSelectSession = onSelectSession,
+                    onRemoveSession = onRemoveSession,
                 )
             }
         }

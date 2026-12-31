@@ -148,13 +148,14 @@ internal fun BookAnalysisScreen(
     names: Set<String>,
     onKnown: (PreviewWord, Boolean) -> Unit,
     onSelectSession: ((io.github.caocaochan.hanstat.readerbridge.MergedBookSessionRecord) -> Unit)? = null,
+    onRemoveSession: ((io.github.caocaochan.hanstat.readerbridge.MergedBookSessionRecord) -> Unit)? = null,
     onOpenReaderAtChapter: ((Int) -> Unit)? = null,
     onOpenAudioExports: (() -> Unit)? = null,
     onAddNames: (Set<String>) -> Unit,
 ) {
     val imported = book.imported
     if (imported != null) {
-        RealBookAnalysisScreen(book, imported, offlineLibrary, onSelectSession, onOpenReaderAtChapter, onOpenAudioExports)
+        RealBookAnalysisScreen(book, imported, offlineLibrary, onSelectSession, onRemoveSession, onOpenReaderAtChapter, onOpenAudioExports)
     } else {
         SampleBookAnalysisScreen(book, known, names, onKnown, onAddNames)
     }
@@ -167,6 +168,7 @@ private fun RealBookAnalysisScreen(
     imported: ImportedBook,
     offlineLibrary: OfflineLibraryModel,
     onSelectSession: ((io.github.caocaochan.hanstat.readerbridge.MergedBookSessionRecord) -> Unit)? = null,
+    onRemoveSession: ((io.github.caocaochan.hanstat.readerbridge.MergedBookSessionRecord) -> Unit)? = null,
     onOpenReaderAtChapter: ((Int) -> Unit)? = null,
     onOpenAudioExports: (() -> Unit)? = null,
 ) {
@@ -678,6 +680,7 @@ private fun RealBookAnalysisScreen(
                             bookTotalChars = current.totalCharacters.toInt(),
                             trackerSettings = offlineLibrary.trackerSettings,
                             onSelectSession = onSelectSession,
+                            onRemoveSession = onRemoveSession,
                         )
                     }
                 }

@@ -115,6 +115,7 @@ pub(super) fn detail(x: &Ctx, d: &Data, rows: &mut Vec<Value>) -> Result<Option<
     rows.push(buttons(vec![
         button("All sessions", json!({"open":"","page":0}), false),
         button("Whole day", json!({"day":s.day}), false),
+        boards::remove_session_button(s),
     ]));
     rows.push(head(&s.title));
     rows.push(line(row(s, unit)["label"].as_str().unwrap_or_default()));

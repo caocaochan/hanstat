@@ -91,7 +91,7 @@ impl YeduApp {
                 DeleteBooksConfirm => ("library", None),
                 ComicDetails | RemoveComics => ("comics", None),
                 SetupWizard | CustomThemeEditor => ("settings", Some("Appearance & setup")),
-                SessionSummary => ("reader", Some("Session")),
+                SessionSummary | RemoveSessionConfirm => ("reader", Some("Session")),
                 AnkiCardPreview => ("settings", Some("Anki")),
                 WhatsNew | DeleteFileConfirm => ("settings", Some("Storage & updates")),
                 CardEditor => ("review", Some("Editor & images")),

@@ -839,8 +839,10 @@ pub fn dated_book_through(start: i32, end: i32, extra: u64, exclusive: i32) -> u
 // ---------------------------------------------------------------------------
 
 /// Input record for [`merge_nearby_sessions`] (one raw stored session segment).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct RawBookSession {
+    /// Stable session ID (or synthesized legacy key) for removing this segment.
+    pub id: String,
     pub start_secs: u64,
     pub end_secs: u64,
     pub totals: SessionTotals,
@@ -850,8 +852,10 @@ pub struct RawBookSession {
 }
 
 /// One or more nearby sessions of the same book merged into a single reading sitting.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct MergedBookSession {
+    /// Individual session IDs combined into this row (chronological order).
+    pub session_ids: Vec<String>,
     pub start_secs: u64,
     pub end_secs: u64,
     pub segment_count: u32,
@@ -915,8 +919,8 @@ pub fn merge_nearby_sessions(
 ) -> Vec<MergedBookSession> {
     let mut items: Vec<RawBookSession> = sessions
         .iter()
-        .copied()
         .filter(|s| !raw_session_empty(s))
+        .cloned()
         .map(|mut s| {
             s.end_secs = s.end_secs.max(s.start_secs);
             s
@@ -925,7 +929,11 @@ pub fn merge_nearby_sessions(
     if items.is_empty() {
         return Vec::new();
     }
-    items.sort_by_key(|s| (s.start_secs, s.end_secs));
+    items.sort_by(|a, b| {
+        (a.start_secs, a.end_secs)
+            .cmp(&(b.start_secs, b.end_secs))
+            .then_with(|| a.id.cmp(&b.id))
+    });
 
     let mut merged: Vec<MergedBookSession> = Vec::with_capacity(items.len());
     for s in items {
@@ -936,6 +944,9 @@ pub fn merge_nearby_sessions(
         });
         if should_merge {
             let cur = merged.last_mut().expect("checked above");
+            if !s.id.is_empty() {
+                cur.session_ids.push(s.id);
+            }
             cur.end_secs = cur.end_secs.max(s.end_secs);
             cur.segment_count = cur.segment_count.saturating_add(1);
             cur.totals.add(&s.totals);
@@ -947,7 +958,13 @@ pub fn merge_nearby_sessions(
                 cur.end_progress = s.end_progress;
             }
         } else {
+            let session_ids = if s.id.is_empty() {
+                Vec::new()
+            } else {
+                vec![s.id]
+            };
             merged.push(MergedBookSession {
+                session_ids,
                 start_secs: s.start_secs,
                 end_secs: s.end_secs,
                 segment_count: 1,
@@ -1206,8 +1223,15 @@ mod tests {
 
     #[test]
     fn merge_nearby_sessions_combines_under_15m_gaps_and_orders_newest_first() {
-        let mk = |start: u64, end: u64, secs: f64, chars: u64, sp: Option<f32>, ep: Option<f32>| {
+        let mk = |id: &str,
+                  start: u64,
+                  end: u64,
+                  secs: f64,
+                  chars: u64,
+                  sp: Option<f32>,
+                  ep: Option<f32>| {
             RawBookSession {
+                id: id.to_owned(),
                 start_secs: start,
                 end_secs: end,
                 totals: SessionTotals {
@@ -1223,6 +1247,7 @@ mod tests {
         let input = vec![
             // Out-of-order newer sitting (gap = 900s = exactly 15m after chain -> stays separate)
             mk(
+                "s-new",
                 10_000 + 600 + 899 + 600 + 900,
                 10_000 + 600 + 899 + 600 + 900 + 400,
                 400.0,
@@ -1232,6 +1257,7 @@ mod tests {
             ),
             // Earlier sitting, 2nd segment (gap = 899s < 900s -> merges with 1st)
             mk(
+                "s-2",
                 10_000 + 600 + 899,
                 10_000 + 600 + 899 + 600,
                 500.0,
@@ -1240,10 +1266,10 @@ mod tests {
                 Some(0.32),
             ),
             // Earlier sitting, 1st segment + day-boundary 0s split
-            mk(10_000, 10_000 + 300, 300.0, 1_000, Some(0.10), Some(0.16)),
-            mk(10_000 + 300, 10_000 + 600, 250.0, 900, None, Some(0.21)),
+            mk("s-1a", 10_000, 10_000 + 300, 300.0, 1_000, Some(0.10), Some(0.16)),
+            mk("s-1b", 10_000 + 300, 10_000 + 600, 250.0, 900, None, Some(0.21)),
             // Empty session ignored
-            mk(5_000, 5_000, 0.0, 0, None, None),
+            mk("s-empty", 5_000, 5_000, 0.0, 0, None, None),
         ];
 
         let merged = merge_nearby_sessions(&input, SESSION_MERGE_GAP_SECS);
@@ -1251,12 +1277,14 @@ mod tests {
 
         // Newest first
         assert_eq!(merged[0].segment_count, 1);
+        assert_eq!(merged[0].session_ids, vec!["s-new"]);
         assert_eq!(merged[0].totals.read_secs, 400.0);
         assert_eq!(merged[0].start_progress, Some(0.40));
         assert_eq!(merged[0].end_progress, Some(0.45));
 
         // 3 chained segments merged into one sitting
         assert_eq!(merged[1].segment_count, 3);
+        assert_eq!(merged[1].session_ids, vec!["s-1a", "s-1b", "s-2"]);
         assert_eq!(merged[1].start_secs, 10_000);
         assert_eq!(merged[1].end_secs, 10_000 + 600 + 899 + 600);
         assert_eq!(merged[1].totals.read_secs, 1_050.0);

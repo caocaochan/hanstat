@@ -3,7 +3,8 @@
 use crate::app::YeduApp;
 use crate::charts::progress_ring;
 use crate::components::{
-    ButtonVariant, book_cover, button, card, icon_button, kicker, pill_badge, progress_bar,
+    ButtonVariant, book_cover, button, card, icon_button, kicker, modal_frame, pill_badge,
+    progress_bar,
 };
 use crate::icons::{Icon, icon};
 use crate::store::{fmt_duration, fmt_int};
@@ -52,7 +53,7 @@ fn month_short(m: u32) -> &'static str {
     }
 }
 
-fn format_session_date_label(start_unix: u64, end_unix: u64) -> String {
+pub(crate) fn format_session_date_label(start_unix: u64, end_unix: u64) -> String {
     let ts = if start_unix > 0 { start_unix } else { end_unix };
     if ts == 0 {
         return "Recorded session".to_owned();
@@ -80,6 +81,31 @@ fn format_session_date_label(start_unix: u64, end_unix: u64) -> String {
     } else {
         format!("{day_str} · {sh:02}:{sm:02} – {eh:02}:{em:02}")
     }
+}
+
+pub(crate) fn format_session_date_for_confirm(
+    start_unix: u64,
+    end_unix: u64,
+    fallback_day: Option<i32>,
+) -> String {
+    if start_unix > 0 || end_unix > 0 {
+        return format_session_date_label(start_unix, end_unix);
+    }
+    if let Some(day) = fallback_day {
+        let today_cal = rs::local_calendar_day(crate::store::now_unix());
+        let (now_y, _, _) = rs::civil(i64::from(today_cal));
+        let (y, m, d) = rs::civil(i64::from(day));
+        return if day == today_cal {
+            "Today".to_owned()
+        } else if day == today_cal - 1 {
+            "Yesterday".to_owned()
+        } else if y == now_y {
+            format!("{} {d}", month_short(m))
+        } else {
+            format!("{} {d}, {y}", month_short(m))
+        };
+    }
+    "Recorded session".to_owned()
 }
 
 fn format_short_day_name(unix_secs: u64) -> String {
@@ -303,7 +329,7 @@ pub fn render_session_summary_modal(
                             .text_size(gpui::rems(12.5 / 16.0))
                             .text_color(th.subtext1)
                             .child(icon(Icon::Calendar, 13.0, false, th.muted))
-                            .child(date_line),
+                            .child(date_line.clone()),
                     ),
             )
             .child(
@@ -614,6 +640,17 @@ pub fn render_session_summary_modal(
     shell = shell.child(body);
 
     // 3. Footer actions
+    let can_remove = data.is_past_session && !data.session_ids.is_empty();
+    let remove_info = can_remove.then(|| crate::app::RemoveSessionConfirm {
+        session_ids: data.session_ids.clone(),
+        book_title: data.book_title.clone(),
+        lang: data.lang,
+        date_label: date_line,
+        duration_secs: eff_secs,
+        chars: eff_chars,
+        segment_count: data.segment_count.max(1),
+        from_summary: true,
+    });
     shell = shell.child(
         div()
             .px(px(22.0))
@@ -626,7 +663,21 @@ pub fn render_session_summary_modal(
             .items_center()
             .justify_between()
             .gap(px(10.0))
-            .child(
+            .child(if let Some(info) = remove_info {
+                button(
+                    "session-summary-remove",
+                    "Remove…",
+                    Some(Icon::Delete),
+                    ButtonVariant::Ghost,
+                    false,
+                    th,
+                )
+                .text_color(th.red_ink)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.request_remove_sessions(info.clone(), cx);
+                }))
+                .into_any_element()
+            } else {
                 div()
                     .text_size(gpui::rems(11.5 / 16.0))
                     .text_color(th.muted)
@@ -634,8 +685,9 @@ pub fn render_session_summary_modal(
                         "Merged sessions < 15 min apart"
                     } else {
                         "Sessions > 5 min · toggle in Settings"
-                    }),
-            )
+                    })
+                    .into_any_element()
+            })
             .child(
                 div()
                     .flex()
@@ -728,7 +780,7 @@ pub fn render_book_sessions_card(
 
     let mut list = div().flex().flex_col().gap(px(4.0));
     for (idx, sess) in merged.iter().take(visible_limit).enumerate() {
-        let sess_copy: MergedBookSession = *sess;
+        let sess_copy: MergedBookSession = sess.clone();
         let bid = book_id.to_owned();
         let btitle = book_title.to_owned();
         let eff_secs = session_effective_secs(&sess.totals, goal_listening);
@@ -742,6 +794,16 @@ pub fn render_book_sessions_card(
             _ => None,
         };
         let date_str = format_session_date_label(sess.start_secs, sess.end_secs);
+        let remove_info = (!sess.session_ids.is_empty()).then(|| crate::app::RemoveSessionConfirm {
+            session_ids: sess.session_ids.clone(),
+            book_title: book_title.to_owned(),
+            lang: book_lang,
+            date_label: date_str.clone(),
+            duration_secs: eff_secs,
+            chars: eff_chars,
+            segment_count: sess.segment_count.max(1),
+            from_summary: false,
+        });
 
         let mut meta_parts = Vec::new();
         if eff_chars > 0 {
@@ -754,6 +816,7 @@ pub fn render_book_sessions_card(
             meta_parts.push(format!("+{g:.1}%"));
         }
 
+        let red_hover = with_alpha(th.red, if th.dark { 0.16 } else { 0.12 });
         list = list.child(
             div()
                 .id(("book-session-row", idx))
@@ -769,7 +832,7 @@ pub fn render_book_sessions_card(
                         btitle.clone(),
                         book_lang,
                         book_total_chars,
-                        sess_copy,
+                        sess_copy.clone(),
                         cx,
                     );
                 }))
@@ -826,6 +889,28 @@ pub fn render_book_sessions_card(
                                 .whitespace_nowrap()
                                 .child(fmt_duration(eff_secs)),
                         )
+                        .when_some(remove_info, |row, info| {
+                            row.child(
+                                div()
+                                    .id(("book-session-remove", idx))
+                                    .w(px(26.0))
+                                    .h(px(26.0))
+                                    .rounded(px(7.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor(CursorStyle::PointingHand)
+                                    .hover(move |s| s.bg(red_hover))
+                                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.request_remove_sessions(info.clone(), cx);
+                                    }))
+                                    .child(icon(Icon::Delete, 13.0, false, th.muted)),
+                            )
+                        })
                         .child(icon(Icon::Next, 13.0, false, th.muted)),
                 ),
         );
@@ -908,5 +993,183 @@ pub fn render_book_sessions_card(
                     }),
             )
             .child(list),
+    )
+}
+
+/// Confirmation modal before permanently removing one or more past reading sessions.
+pub fn render_remove_session_confirm_modal(
+    app: &YeduApp,
+    th: &YeduTheme,
+    cx: &mut Context<YeduApp>,
+) -> Div {
+    let Some(info) = app.remove_session_confirm.clone() else {
+        return div();
+    };
+    let count = info.segment_count.max(info.session_ids.len() as u32).max(1);
+    let heading = if count > 1 {
+        format!("Remove {count} reading sessions?")
+    } else {
+        "Remove reading session?".to_owned()
+    };
+    let confirm_label = if count > 1 {
+        format!("Remove {count} sessions")
+    } else {
+        "Remove".to_owned()
+    };
+    let (unit_lbl, _) = unit_labels(info.lang);
+    let unit_plural = info.lang.spec().count_unit.plural();
+    let chars_str = if info.chars > 0 {
+        format!("{} {unit_plural}", fmt_int(info.chars))
+    } else {
+        format!("0 {unit_plural}")
+    };
+    let dur_str = fmt_duration(info.duration_secs.max(0.0));
+
+    let fact_row = |label: &'static str, val: String, is_zh_title: bool| {
+        div()
+            .w_full()
+            .flex()
+            .items_baseline()
+            .justify_between()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .text_size(th.sz(12.0))
+                    .text_color(th.muted)
+                    .flex_none()
+                    .child(label),
+            )
+            .child(
+                div()
+                    .min_w(px(0.0))
+                    .text_right()
+                    .text_size(th.sz(13.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(th.text)
+                    .truncate()
+                    .when_some(
+                        (is_zh_title && info.lang.is_zh())
+                            .then(|| app.chinese_ui_font_family())
+                            .flatten(),
+                        |d, f| d.font_family(f),
+                    )
+                    .child(val),
+            )
+    };
+
+    let summary_box = div()
+        .w_full()
+        .p(px(12.0))
+        .rounded(px(10.0))
+        .bg(th.mantle)
+        .border_1()
+        .border_color(th.hairline)
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(fact_row("Book", info.book_title.clone(), true))
+        .child(fact_row("Date", info.date_label.clone(), false))
+        .child(fact_row("Duration", dur_str, false))
+        .child(fact_row(unit_lbl, chars_str, false));
+
+    let kept_note = if count > 1 {
+        "This can’t be undone. Only these reading sessions are removed — the book, reading position, read mark, notes, saved words, known words and flashcards are kept."
+    } else {
+        "This can’t be undone. Only this reading session is removed — the book, reading position, read mark, notes, saved words, known words and flashcards are kept."
+    };
+
+    let sync_note = app.is_sync_active().then_some(if count > 1 {
+        "These sessions will also be removed on synced devices."
+    } else {
+        "This session will also be removed on synced devices."
+    });
+
+    let mut content = div()
+        .p(px(20.0))
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .child(summary_box);
+
+    if count > 1 {
+        content = content.child(
+            div()
+                .p(px(10.0))
+                .rounded(px(8.0))
+                .bg(with_alpha(th.blue, if th.dark { 0.14 } else { 0.10 }))
+                .border_1()
+                .border_color(with_alpha(th.blue, if th.dark { 0.30 } else { 0.25 }))
+                .text_size(th.sz(12.0))
+                .line_height(th.sz(18.0))
+                .text_color(th.subtext1)
+                .child(format!(
+                    "This row combines {count} sessions less than 15 minutes apart. All {count} sessions will be removed. To remove a single session, open it in Progress."
+                )),
+        );
+    }
+
+    content = content.child(
+        div()
+            .text_size(th.sz(12.5))
+            .line_height(th.sz(19.0))
+            .text_color(th.subtext1)
+            .child(kept_note),
+    );
+
+    if let Some(sn) = sync_note {
+        content = content.child(
+            div()
+                .text_size(th.sz(12.0))
+                .text_color(th.muted)
+                .child(sn),
+        );
+    }
+
+    let footer = div()
+        .flex()
+        .justify_end()
+        .gap(px(8.0))
+        .child(
+            button(
+                "remove-sess-cancel",
+                "Cancel",
+                None,
+                ButtonVariant::Secondary,
+                false,
+                th,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.close_active_modal(Some(window), cx);
+            })),
+        )
+        .child(
+            button(
+                "remove-sess-confirm",
+                confirm_label,
+                Some(Icon::Delete),
+                ButtonVariant::Danger,
+                false,
+                th,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.confirm_remove_sessions(cx);
+            })),
+        );
+
+    let close_btn = icon_button("remove-sess-x", Icon::Close, false, None, th)
+        .on_click(cx.listener(|this, _, window, cx| {
+            this.close_active_modal(Some(window), cx);
+        }))
+        .into_any_element();
+
+    modal_frame(
+        460.0,
+        None,
+        heading,
+        None,
+        close_btn,
+        content.into_any_element(),
+        Some(footer.into_any_element()),
+        th,
     )
 }

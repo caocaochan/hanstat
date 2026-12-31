@@ -272,6 +272,7 @@ pub enum ActiveModal {
     DeleteFileConfirm,
     SetupWizard,
     SessionSummary,
+    RemoveSessionConfirm,
     AnkiCardPreview,
     BookAudioDashboard,
     BookAnalysisOptions,
@@ -376,6 +377,7 @@ pub struct FileDelete {
 
 #[derive(Clone, Debug)]
 pub struct SessionSummaryDialogData {
+    pub session_ids: Vec<String>,
     pub book_id: String,
     pub book_title: String,
     pub lang: hanstat_reading_core::lang::Lang,
@@ -398,6 +400,18 @@ pub struct SessionSummaryDialogData {
     pub day_goal_met: bool,
     pub streak_current: u32,
     pub streak_longest: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct RemoveSessionConfirm {
+    pub session_ids: Vec<String>,
+    pub book_title: String,
+    pub lang: hanstat_reading_core::lang::Lang,
+    pub date_label: String,
+    pub duration_secs: f64,
+    pub chars: u64,
+    pub segment_count: u32,
+    pub from_summary: bool,
 }
 
 #[derive(Clone, Debug)]

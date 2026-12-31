@@ -397,9 +397,7 @@ pub(crate) fn snapshot(id: &str, b: &rs::BookStats, hour: u32) -> Value {
         rows.push(json!({"day":day,"ms":(d.read_secs*1000.).round() as u64,"listening":(d.listen_secs*1000.).round() as u64,"units":d.read_chars,"heard":d.listen_chars}));
     }
     for (i, s) in b.sessions.iter().enumerate() {
-        let sid =
-            s.id.clone()
-                .unwrap_or_else(|| format!("legacy-{id}-{}-{i}", s.start));
+        let sid = rs::session_key(id, s, i);
         let mut day =
             s.id.as_deref()
                 .and_then(|id| id.rsplit_once("-d"))

@@ -4903,6 +4903,45 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
     }
 
+    /**
+     * Permanently remove one or more past reading sessions by exact session ID,
+     * keeping the book, reading position, read mark, notes, saved words, known words,
+     * and flashcards intact. Reconciles Progress history before returning so open
+     * Progress pages immediately reflect the removal.
+     */
+    suspend fun removePastSessions(sessionIds: Collection<String>): Int {
+        val ids = sessionIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (ids.isEmpty()) return 0
+        discardedSessionIds.addAll(ids)
+        sessionWriteSeq.incrementAndGet()
+        val ts = trackerSettings
+        val todayEpoch = localReadingDayEpoch(ts.dayStartHour)
+        val (deleted, summaries) = withContext(Dispatchers.IO) {
+            synchronized(statsWriteLock) {
+                val removedAny = stats.deleteSessionsExact(ids)
+                for (sid in ids) {
+                    history.send(JSONObject().put("op", "erase").put("session", sid))
+                    tombstonesStore.recordSessionDeleted(sid)
+                }
+                history.drain()
+                history.reconcileNow()
+                removedAny to Triple(
+                    stats.todaySummary(todayEpoch, ts.goalListening),
+                    stats.allTimeTotals(),
+                    stats.allBookSeconds(),
+                )
+            }
+        }
+        todayStats = summaries.first
+        allTimeTotals = summaries.second
+        bookSeconds = summaries.third
+        statsVersion++
+        refreshMeasuredSpeedsAsync(ts)
+        lan.notifyLocalChange()
+        dropbox.notifyLocalChange()
+        return if (deleted) ids.size else 0
+    }
+
     fun resetBookReadingData(book: ImportedBook) {
         resetBooksReadingData(listOf(book))
     }
@@ -5240,6 +5279,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 val startSecs = (rec.startedMs / 1000L).coerceAtLeast(0L).toULong()
                 val endSecs = (rec.endedMs / 1000L).coerceAtLeast(startSecs.toLong()).toULong()
                 RawBookSessionRecord(
+                    id = rec.id,
                     startSecs = startSecs,
                     endSecs = endSecs,
                     readSecs = rec.seconds.coerceAtLeast(0).toDouble(),

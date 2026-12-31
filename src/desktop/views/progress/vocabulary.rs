@@ -1473,6 +1473,35 @@ pub(super) fn activate(app: &mut YeduApp, b: &Value, cx: &mut Context<YeduApp>) 
             return app.navigate(Route::Library, cx);
         }
         "export" if b["text"].is_string() => return export(b.clone(), cx),
+        "remove_session" => {
+            let sid = b["session"].as_str().unwrap_or_default().to_owned();
+            if sid.is_empty() {
+                return;
+            }
+            let book_title = b["title"].as_str().unwrap_or("Removed book").to_owned();
+            let start_secs = b["start_ms"].as_u64().unwrap_or(0) / 1000;
+            let end_secs = b["end_ms"].as_u64().unwrap_or(0) / 1000;
+            let day = b["day"].as_i64().map(|d| d as i32);
+            let date_label = crate::views::session_summary::format_session_date_for_confirm(
+                start_secs, end_secs, day,
+            );
+            let duration_secs = b["ms"].as_f64().unwrap_or(0.0).max(0.0) / 1000.0;
+            let chars = b["units"].as_u64().unwrap_or(0);
+            app.request_remove_sessions(
+                crate::app::RemoveSessionConfirm {
+                    session_ids: vec![sid],
+                    book_title,
+                    lang,
+                    date_label,
+                    duration_secs,
+                    chars,
+                    segment_count: 1,
+                    from_summary: false,
+                },
+                cx,
+            );
+            return;
+        }
         _ => {}
     }
     if b["patch"].is_object() || b["send"].is_object() {
@@ -1693,6 +1722,34 @@ pub(super) fn lead(app: &mut YeduApp) {
 /// The page again, once what it is answering now is there.
 pub(super) fn refresh(app: &mut YeduApp, cx: &mut Context<YeduApp>) {
     load(app, "", cx)
+}
+
+/// Update Progress state right after one or more reading sessions are removed.
+pub(crate) fn on_sessions_removed(
+    app: &mut YeduApp,
+    removed_ids: &[String],
+    cx: &mut Context<YeduApp>,
+) {
+    let h = &mut app.progress.vocab;
+    h.made = None;
+    let viewing_removed = h
+        .query
+        .get("open")
+        .and_then(Value::as_str)
+        .is_some_and(|open| removed_ids.iter().any(|id| id == open));
+    if viewing_removed {
+        if let Some((q, scroll)) = h.back.pop() {
+            h.coming = Some(scroll);
+            h.stop = None;
+            h.query = q;
+        } else {
+            h.query["open"] = Value::Null;
+            h.stop = None;
+        }
+    }
+    if app.route == Route::Progress {
+        load(app, "", cx);
+    }
 }
 /// Keys of a page drawn from a board. Its rows below keep their own.
 pub(super) fn board_key(

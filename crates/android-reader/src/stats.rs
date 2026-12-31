@@ -153,8 +153,9 @@ pub fn stats_format_compact_count(value: f64) -> String {
     stats::format_compact_count(value)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct RawBookSessionRecord {
+    pub id: String,
     pub start_secs: u64,
     pub end_secs: u64,
     pub read_secs: f64,
@@ -168,8 +169,9 @@ pub struct RawBookSessionRecord {
     pub end_progress: Option<f32>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct MergedBookSessionRecord {
+    pub session_ids: Vec<String>,
     pub start_secs: u64,
     pub end_secs: u64,
     pub segment_count: u32,
@@ -192,6 +194,7 @@ pub fn stats_merge_book_sessions(
     let raw: Vec<stats::RawBookSession> = sessions
         .into_iter()
         .map(|s| stats::RawBookSession {
+            id: s.id,
             start_secs: s.start_secs,
             end_secs: s.end_secs,
             totals: stats::SessionTotals {
@@ -210,6 +213,7 @@ pub fn stats_merge_book_sessions(
     stats::merge_nearby_sessions(&raw, max_gap_secs)
         .into_iter()
         .map(|m| MergedBookSessionRecord {
+            session_ids: m.session_ids,
             start_secs: m.start_secs,
             end_secs: m.end_secs,
             segment_count: m.segment_count,
@@ -360,6 +364,7 @@ mod tests {
         let merged = stats_merge_book_sessions(
             vec![
                 RawBookSessionRecord {
+                    id: "sess-1".into(),
                     start_secs: 1_000,
                     end_secs: 1_400,
                     read_secs: 360.0,
@@ -373,6 +378,7 @@ mod tests {
                     end_progress: Some(0.15),
                 },
                 RawBookSessionRecord {
+                    id: "sess-2".into(),
                     start_secs: 2_000, // 600s gap (< 900s)
                     end_secs: 2_400,
                     read_secs: 380.0,
@@ -389,6 +395,7 @@ mod tests {
             stats::SESSION_MERGE_GAP_SECS,
         );
         assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].session_ids, vec!["sess-1", "sess-2"]);
         assert_eq!(merged[0].segment_count, 2);
         assert_eq!(merged[0].read_secs, 740.0);
         assert_eq!(merged[0].read_chars, 2_600);

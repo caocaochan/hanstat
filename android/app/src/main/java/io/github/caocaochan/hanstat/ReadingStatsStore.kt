@@ -600,6 +600,26 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
         return changed
     }
 
+    /** Delete only the exact session rows named in [sessionIds] (without LIKE-expanding split days). */
+    fun deleteSessionsExact(sessionIds: Collection<String>): Boolean {
+        if (sessionIds.isEmpty()) return false
+        var changed = false
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for (sid in sessionIds) {
+                if (sid.isBlank()) continue
+                if (db.delete("sessions", "id = ?", arrayOf(sid)) > 0) {
+                    changed = true
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return changed
+    }
+
     fun resetBookStats(bookId: String) {
         writableDatabase.delete("sessions", "book_id = ?", arrayOf(bookId))
     }

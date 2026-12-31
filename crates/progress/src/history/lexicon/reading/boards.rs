@@ -411,6 +411,23 @@ pub(super) fn lookups(
     );
     b.0
 }
+/// Action payload for removing one past reading session (hosts show a confirmation dialog first).
+pub(super) fn remove_session_button(s: &Session) -> Value {
+    json!({
+        "label": "Remove session…",
+        "action": "remove_session",
+        "danger": true,
+        "session": s.id,
+        "book": s.book,
+        "title": s.title,
+        "day": s.day,
+        "start_ms": s.start,
+        "end_ms": s.end,
+        "ms": s.ms,
+        "units": s.units,
+    })
+}
+
 /// One session: its figures, then the words looked up in it.
 pub(super) fn session(x: &Ctx, d: &Data, s: &Session, title: &str, longest: Option<f64>) -> Value {
     let unit = x.l.spec().count_unit;
@@ -508,6 +525,7 @@ pub(super) fn session(x: &Ctx, d: &Data, s: &Session, title: &str, longest: Opti
                         passage(&s.book, p)
                     }),
             ),
+            tool("trash", "Remove session…", remove_session_button(s)),
         ],
     );
     let words = s

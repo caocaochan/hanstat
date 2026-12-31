@@ -615,6 +615,7 @@ internal fun ProgressActions(x: ProgressPanel, model: OfflineLibraryModel, go: (
         }
     }
     val said by rememberUpdatedState(go)
+    var pendingRemoveSession by remember { mutableStateOf<RemoveSessionConfirmModel?>(null) }
     x.outside = { action, b ->
         fun attempt(failed: String, act: suspend () -> Unit) { scope.launch { try { act() } catch (e: CancellationException) { throw e } catch (e: Exception) { x.toast = e.told ?: failed } } }
         when (action) {
@@ -649,7 +650,51 @@ internal fun ProgressActions(x: ProgressPanel, model: OfflineLibraryModel, go: (
                 model.readerThen = then
             }
             "passage" -> attempt("Passage unavailable") { passage(b) }
+            "remove_session" -> {
+                val sid = b.str("session")
+                if (sid.isNotEmpty()) {
+                    val startSecs = b.optLong("start_ms", 0L).coerceAtLeast(0L) / 1000L
+                    val endSecs = b.optLong("end_ms", 0L).coerceAtLeast(0L) / 1000L
+                    val dayEpoch = b.num("day")?.toLong()
+                    pendingRemoveSession = RemoveSessionConfirmModel(
+                        sessionIds = listOf(sid),
+                        bookTitle = b.str("title").ifEmpty { "Removed book" },
+                        language = x.language,
+                        dateLabel = formatSessionDateForConfirm(startSecs, endSecs, dayEpoch),
+                        durationSeconds = (b.optLong("ms", 0L).coerceAtLeast(0L) / 1000L).toInt(),
+                        chars = b.optLong("units", 0L).coerceAtLeast(0L),
+                        segmentCount = 1,
+                    )
+                }
+            }
             else -> said(action, b.copy { put("language", x.language.name) })
         }
+    }
+    pendingRemoveSession?.let { target ->
+        RemoveSessionConfirmDialog(
+            model = target,
+            syncActive = model.isSyncActive,
+            onDismiss = { pendingRemoveSession = null },
+            onConfirm = {
+                pendingRemoveSession = null
+                scope.launch {
+                    try {
+                        model.removePastSessions(target.sessionIds)
+                        if (x.query.str("open") in target.sessionIds) {
+                            if (!x.goBack()) {
+                                x.activate(json("patch" to json("open" to "", "page" to 0)))
+                            }
+                        } else {
+                            x.fresh()
+                        }
+                        x.toast = "Reading session removed"
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        x.toast = e.told ?: "Could not remove session"
+                    }
+                }
+            },
+        )
     }
 }

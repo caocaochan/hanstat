@@ -56,6 +56,7 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 internal data class SessionSummaryUiModel(
+    val sessionIds: List<String> = emptyList(),
     val bookId: String,
     val bookTitle: String,
     val language: BookLanguage,
@@ -113,10 +114,47 @@ internal data class SessionSummaryUiModel(
             (dayGoalChars <= 0 || dayTotalChars >= dayGoalChars)
 }
 
+internal data class RemoveSessionConfirmModel(
+    val sessionIds: List<String>,
+    val bookTitle: String,
+    val language: BookLanguage,
+    val dateLabel: String,
+    val durationSeconds: Int,
+    val chars: Long,
+    val segmentCount: Int = sessionIds.size.coerceAtLeast(1),
+)
+
+internal fun removeSessionConfirmFromMerged(
+    bookTitle: String,
+    language: BookLanguage,
+    merged: MergedBookSessionRecord,
+    goalListening: Boolean,
+): RemoveSessionConfirmModel {
+    val effSecs = (merged.readSecs.coerceAtLeast(0.0) +
+        if (goalListening) merged.listenSecs.coerceAtLeast(0.0) else 0.0).roundToInt()
+    val effChars = merged.readChars.toLong() +
+        if (goalListening) merged.listenChars.toLong() else 0L
+    return RemoveSessionConfirmModel(
+        sessionIds = merged.sessionIds,
+        bookTitle = bookTitle,
+        language = language,
+        dateLabel = formatSessionDateRange(merged.startSecs.toLong(), merged.endSecs.toLong()),
+        durationSeconds = effSecs,
+        chars = effChars,
+        segmentCount = merged.segmentCount.toInt().coerceAtLeast(merged.sessionIds.size).coerceAtLeast(1),
+    )
+}
+
 private fun sessionUnitLabels(lang: BookLanguage): Triple<String, String, String> = when {
     lang == BookLanguage.Korean -> Triple("Syllables read", "spm", "syl")
     lang.isLatin -> Triple("Words read", "wpm", "words")
     else -> Triple("Characters read", "cpm", "ch")
+}
+
+private fun sessionUnitPlural(lang: BookLanguage): String = when {
+    lang == BookLanguage.Korean -> "syllables"
+    lang.isLatin -> "words"
+    else -> "characters"
 }
 
 private fun sessionUnitHeader(lang: BookLanguage): String = when {
@@ -125,7 +163,7 @@ private fun sessionUnitHeader(lang: BookLanguage): String = when {
     else -> "CHARACTERS"
 }
 
-private fun formatSessionDateRange(startSecs: Long, endSecs: Long, zone: ZoneId = ZoneId.systemDefault()): String {
+internal fun formatSessionDateRange(startSecs: Long, endSecs: Long, zone: ZoneId = ZoneId.systemDefault()): String {
     val ts = if (startSecs > 0L) startSecs else endSecs
     if (ts <= 0L) return "Recorded session"
     val today = LocalDate.now(zone)
@@ -149,6 +187,30 @@ private fun formatSessionDateRange(startSecs: Long, endSecs: Long, zone: ZoneId 
     } else {
         "$dayStr · $sHm – $eHm"
     }
+}
+
+internal fun formatSessionDateForConfirm(
+    startSecs: Long,
+    endSecs: Long,
+    fallbackDayEpoch: Long?,
+    zone: ZoneId = ZoneId.systemDefault(),
+): String {
+    if (startSecs > 0L || endSecs > 0L) {
+        return formatSessionDateRange(startSecs, endSecs, zone)
+    }
+    if (fallbackDayEpoch != null) {
+        val today = LocalDate.now(zone)
+        val date = LocalDate.ofEpochDay(fallbackDayEpoch)
+        return when (date) {
+            today -> "Today"
+            today.minusDays(1) -> "Yesterday"
+            else -> {
+                val pat = if (date.year == today.year) "MMM d" else "MMM d, yyyy"
+                date.format(DateTimeFormatter.ofPattern(pat, Locale.getDefault()))
+            }
+        }
+    }
+    return "Recorded session"
 }
 
 private fun formatShortDayLabel(unixSecs: Long, zone: ZoneId = ZoneId.systemDefault()): String {
@@ -231,6 +293,7 @@ internal fun ReadingSessionSummaryDialog(
     onDismiss: () -> Unit,
     onResumeReading: (() -> Unit)? = null,
     onWords: (() -> Unit)? = null,
+    onRemove: (() -> Unit)? = null,
     achievement: String? = null,
 ) {
     val p = LocalYedu.current
@@ -520,6 +583,7 @@ internal fun ReadingSessionSummaryDialog(
 
             // 3. Footer actions
             HorizontalDivider(color = p.border.soft(0.6f))
+            val canRemove = model.isPastSession && onRemove != null && model.sessionIds.isNotEmpty()
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -528,13 +592,30 @@ internal fun ReadingSessionSummaryDialog(
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    if (model.isPastSession) "Merged < 15 min apart" else "Toggle in Settings",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = p.muted,
-                    modifier = Modifier.weight(1f),
-                )
-                onWords?.let { TextButton(it) { Text("Words learned") } }
+                if (canRemove) {
+                    TextButton(
+                        onClick = onRemove,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    ) {
+                        Text("Remove", color = p.red)
+                    }
+                    Box(Modifier.weight(1f))
+                } else {
+                    Text(
+                        if (model.isPastSession) "Merged < 15 min apart" else "Toggle in Settings",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = p.muted,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                onWords?.let {
+                    TextButton(
+                        onClick = it,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    ) {
+                        Text(if (canRemove) "Words" else "Words learned")
+                    }
+                }
                 if (model.canResumeReader && onResumeReading != null) {
                     OutlinedButton(
                         onClick = onResumeReading,
@@ -598,6 +679,7 @@ internal fun BookReadingSessionsCard(
     bookTotalChars: Int,
     trackerSettings: ReadingTrackerSettings,
     onSelectSession: (MergedBookSessionRecord) -> Unit,
+    onRemoveSession: ((MergedBookSessionRecord) -> Unit)? = null,
 ) {
     if (sessions.isEmpty()) return
     val p = LocalYedu.current
@@ -672,6 +754,7 @@ internal fun BookReadingSessionsCard(
                 bookTotalChars = bookTotalChars,
                 trackerSettings = trackerSettings,
                 onClick = { onSelectSession(sess) },
+                onRemove = onRemoveSession?.takeIf { sess.sessionIds.isNotEmpty() }?.let { fn -> { fn(sess) } },
             )
         }
     }
@@ -719,6 +802,12 @@ internal fun BookReadingSessionsCard(
                                 allOpen = false
                                 onSelectSession(sess)
                             },
+                            onRemove = onRemoveSession?.takeIf { sess.sessionIds.isNotEmpty() }?.let { fn ->
+                                {
+                                    allOpen = false
+                                    fn(sess)
+                                }
+                            },
                         )
                     }
                 }
@@ -734,6 +823,7 @@ private fun BookSessionListRow(
     bookTotalChars: Int,
     trackerSettings: ReadingTrackerSettings,
     onClick: () -> Unit,
+    onRemove: (() -> Unit)? = null,
 ) {
     val p = LocalYedu.current
     val nf = remember { NumberFormat.getIntegerInstance() }
@@ -772,7 +862,7 @@ private fun BookSessionListRow(
             .clip(RoundedCornerShape(8.dp))
             .clickable(onClick = onClick)
             .padding(vertical = 8.dp, horizontal = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Symbol(Glyph.Duration, p.accentText, size = 16)
@@ -799,6 +889,117 @@ private fun BookSessionListRow(
             style = MaterialTheme.typography.labelLarge,
             color = p.accentText,
         )
+        if (onRemove != null) {
+            GlyphButton(Glyph.Delete, "Remove session", onClick = onRemove)
+        }
         Symbol(Glyph.Next, p.muted, size = 16)
     }
+}
+
+@Composable
+internal fun RemoveSessionConfirmDialog(
+    model: RemoveSessionConfirmModel,
+    syncActive: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val p = LocalYedu.current
+    val eink = BuildConfig.EREADER_BUILD
+    val nf = remember { NumberFormat.getIntegerInstance() }
+    val count = model.segmentCount.coerceAtLeast(model.sessionIds.size).coerceAtLeast(1)
+    val (unitLbl, _, _) = sessionUnitLabels(model.language)
+    val unitPlural = sessionUnitPlural(model.language)
+    val charsText = "${nf.format(model.chars.coerceAtLeast(0L))} $unitPlural"
+    val durText = formatReadingDuration(model.durationSeconds.coerceAtLeast(0))
+
+    @Composable
+    fun FactRow(label: String, value: String, isBookTitle: Boolean = false) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(label, style = MaterialTheme.typography.bodySmall, color = p.muted)
+            Text(
+                value,
+                style = MaterialTheme.typography.bodyMedium,
+                fontFamily = if (isBookTitle && model.language.isChinese) {
+                    LocalChineseUiFont.current ?: FontFamily.Serif
+                } else {
+                    null
+                },
+                color = p.text,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 12.dp),
+            )
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                if (count > 1) "Remove $count reading sessions?" else "Remove reading session?",
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (eink) p.base else p.mantle)
+                        .border(1.dp, p.border.soft(0.7f), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    FactRow("Book", model.bookTitle, isBookTitle = true)
+                    FactRow("Date", model.dateLabel)
+                    FactRow("Duration", durText)
+                    FactRow(unitLbl, charsText)
+                }
+                if (count > 1) {
+                    Text(
+                        "This row combines $count sessions less than 15 minutes apart. All $count sessions will be removed. To remove a single session, open it in Progress.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = p.text,
+                    )
+                }
+                Text(
+                    if (count > 1) {
+                        "This can’t be undone. Only these reading sessions are removed — the book, reading position, read mark, notes, saved words, known words and flashcards are kept."
+                    } else {
+                        "This can’t be undone. Only this reading session is removed — the book, reading position, read mark, notes, saved words, known words and flashcards are kept."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = p.muted,
+                )
+                if (syncActive) {
+                    Text(
+                        if (count > 1) {
+                            "These sessions will also be removed on synced devices."
+                        } else {
+                            "This session will also be removed on synced devices."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = p.muted,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text(
+                    if (count > 1) "Remove $count sessions" else "Remove",
+                    color = p.red,
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        },
+    )
 }

@@ -605,6 +605,7 @@ private fun YeduApp(
     val summaryScope = rememberCoroutineScope()
     var readerVisitNonce by rememberSaveable { mutableIntStateOf(0) }
     var activeSessionSummary by remember { mutableStateOf<SessionSummaryUiModel?>(null) }
+    var pendingRemoveSession by remember { mutableStateOf<RemoveSessionConfirmModel?>(null) }
     var resumeTrackingNonce by remember { mutableIntStateOf(0) }
     val readerExitHook = remember { arrayOf<(() -> Unit)?>(null) }
     val openPastSessionSummary: (LibraryBook, MergedBookSessionRecord) -> Unit = { targetBook, merged ->
@@ -621,6 +622,7 @@ private fun YeduApp(
             val totalChars = offlineLibrary.shelfSummaries[targetBook.id]?.totalCharacters?.toInt() ?: 0
             val curProg = if (targetBook.imported?.read == true) 1f else (targetBook.progress / 100f).coerceIn(0f, 1f)
             activeSessionSummary = SessionSummaryUiModel(
+                sessionIds = merged.sessionIds,
                 bookId = targetBook.id,
                 bookTitle = targetBook.title,
                 language = targetBook.language,
@@ -1493,6 +1495,14 @@ private fun YeduApp(
                 trackerSettings = offlineLibrary.trackerSettings,
                 mergedSessions = mergedBookSessions,
                 onSelectSession = { merged -> openPastSessionSummary(targetBook, merged) },
+                onRemoveSession = { merged ->
+                    pendingRemoveSession = removeSessionConfirmFromMerged(
+                        bookTitle = targetBook.title,
+                        language = targetBook.language,
+                        merged = merged,
+                        goalListening = offlineLibrary.trackerSettings.goalListening,
+                    )
+                },
             )
         }
 
@@ -2046,6 +2056,14 @@ private fun YeduApp(
                                         names,
                                         setKnown,
                                         onSelectSession = { merged -> openPastSessionSummary(selectedBook, merged) },
+                                        onRemoveSession = { merged ->
+                                            pendingRemoveSession = removeSessionConfirmFromMerged(
+                                                bookTitle = selectedBook.title,
+                                                language = selectedBook.language,
+                                                merged = merged,
+                                                goalListening = offlineLibrary.trackerSettings.goalListening,
+                                            )
+                                        },
                                         onOpenReaderAtChapter = { spine ->
                                             selectedBook.imported?.let { imp ->
                                                 offlineLibrary.savePosition(
@@ -2462,12 +2480,43 @@ private fun YeduApp(
                 activeSessionSummary = null
                 offlineLibrary.vocabularyHistory = summary.language to progressStart(null, "tab" to "Transfer", "book" to summary.bookId)
             } },
+            onRemove = if (summary.isPastSession && summary.sessionIds.isNotEmpty()) {
+                {
+                    pendingRemoveSession = RemoveSessionConfirmModel(
+                        sessionIds = summary.sessionIds,
+                        bookTitle = summary.bookTitle,
+                        language = summary.language,
+                        dateLabel = formatSessionDateRange(summary.startSecs, summary.endSecs),
+                        durationSeconds = summary.effectiveSeconds,
+                        chars = summary.effectiveChars.toLong(),
+                        segmentCount = summary.segmentCount.coerceAtLeast(summary.sessionIds.size).coerceAtLeast(1),
+                    )
+                }
+            } else null,
             onResumeReading = if (summary.canResumeReader && detail == DetailScreen.Reader) {
                 {
                     activeSessionSummary = null
                     resumeTrackingNonce++
                 }
             } else null,
+        )
+    }
+    pendingRemoveSession?.let { target ->
+        RemoveSessionConfirmDialog(
+            model = target,
+            syncActive = offlineLibrary.isSyncActive,
+            onDismiss = { pendingRemoveSession = null },
+            onConfirm = {
+                pendingRemoveSession = null
+                if (activeSessionSummary?.sessionIds?.any { it in target.sessionIds } == true) {
+                    activeSessionSummary = null
+                }
+                summaryScope.launch {
+                    val removed = offlineLibrary.removePastSessions(target.sessionIds)
+                    val msg = if (removed <= 1) "Reading session removed" else "$removed reading sessions removed"
+                    snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
+                }
+            },
         )
     }
 }

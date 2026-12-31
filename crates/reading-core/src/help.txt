@@ -63,7 +63,7 @@ settings|VN settings|Change the dialogue card width, timing and presentation.|Sw
 #Session
 duration|Session time|See how long you spent reading.||clock
 -|Discard session|Throw away this reading session without saving its statistics.|Check the session before confirming Discard.
-calendar|Reading sessions|Inspect recent sessions and their dates.|View all opens the full list.
+calendar|Reading sessions|Inspect recent sessions and their dates, or remove a past session.|View all opens the full list. Removing a session keeps your book, place and vocabulary.
 play reader|Resume reading|Return to the book at your saved position.
 learned|Words learned|Inspect vocabulary learned from this book.||words from this book
 complete|Mark as read|Record completion and review the proposed reading dates and vocabulary changes.
@@ -451,7 +451,7 @@ filter|Apply filters|Limit a report by date, language or book.|Custom range uses
 calendar|Reading by date|Inspect daily totals for the selected period.|Every date includes inactive days. Days with reading hides them. Group by week combines daily rows.
 previous next|Day before / day after|Move to the adjacent date.|Back to today returns to the current day. View days opens the date list.
 time|Time breakdown|See where your time went by activity.|Include listening and Show reviews include extra activities. Whole day restores the full day.|view whole day show the days
-reading-log|View session|Open a session to inspect its recorded times.|See all sessions returns to the list. Open day or View day shows the full date.
+reading-log|View session|Open a session to inspect its recorded times or remove it.|See all sessions returns to the list. Open day or View day shows the full date. Remove session deletes only that session.
 pace|Reading speed|Compare words or characters per minute for selected sessions.|This week and Up to today change the period.
 dictionary|Dictionary use|See how often you opened lookups while reading.
 words|Difficult words|Find words you repeatedly checked.|See all examples shows their contexts. All words removes the difficulty filter.

@@ -3631,6 +3631,7 @@ impl<'a> Page<'a> {
         );
         let tall = if rows.len() > 3 { 51. } else { 62. };
         for (i, r) in rows.iter().enumerate() {
+            let danger = r["button"]["danger"] == true;
             let face = |id: SharedString| {
                 div()
                     .id(id)
@@ -3644,12 +3645,18 @@ impl<'a> Page<'a> {
                     })
                     .text_size(th.sz(15.))
                     .hover(|s| s.bg(th.hover_fill))
-                    .child(icon(Icon::named(text(r, "icon")), 19., false, th.lavender))
+                    .child(icon(
+                        Icon::named(text(r, "icon")),
+                        19.,
+                        false,
+                        if danger { th.red_ink } else { th.lavender },
+                    ))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
+                            .when(danger, |d| d.text_color(th.red_ink))
                             .child(text(r, "title").to_owned()),
                     )
                     .child(icon(Icon::Next, 14., false, th.subtext1))

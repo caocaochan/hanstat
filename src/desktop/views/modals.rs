@@ -422,6 +422,9 @@ pub fn render_modal_overlay(
         ActiveModal::SessionSummary => {
             crate::views::session_summary::render_session_summary_modal(app, &th, cx)
         }
+        ActiveModal::RemoveSessionConfirm => {
+            crate::views::session_summary::render_remove_session_confirm_modal(app, &th, cx)
+        }
         ActiveModal::AnkiCardPreview => render_anki_card_preview_modal(app, &th, window, cx),
         ActiveModal::BookAudioDashboard => render_book_audio_dashboard_modal(app, &th, cx),
         ActiveModal::BookAnalysisOptions => render_book_analysis_options_modal(app, &th, cx),

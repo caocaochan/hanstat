@@ -1176,10 +1176,150 @@ pub fn deduplicate_sessions_once() -> bool {
     changed
 }
 
+/// Stable key identifying a stored session (real sync ID, or synthesized legacy key matching Progress).
+pub fn session_key(book_id: &str, sess: &Session, idx: usize) -> String {
+    sess.id
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("legacy-{book_id}-{}-{idx}", sess.start))
+}
+
+fn session_day_in_book(sess: &Session, days: &BTreeMap<i32, Day>, day_start_hour: u32) -> i32 {
+    let mut day = sess
+        .id
+        .as_deref()
+        .and_then(|id| id.rsplit_once("-d"))
+        .and_then(|(_, d)| d.parse::<i32>().ok())
+        .unwrap_or_else(|| {
+            let ts = if sess.start > 0 { sess.start } else { sess.end };
+            local_day(ts as f64, day_start_hour)
+        });
+    if !days.contains_key(&day) {
+        let end_day = local_day(sess.end.max(sess.start) as f64, day_start_hour);
+        if days.contains_key(&end_day) {
+            day = end_day;
+        } else if days.contains_key(&(day + 1)) {
+            day += 1;
+        } else if days.contains_key(&(day - 1)) {
+            day -= 1;
+        }
+    }
+    day
+}
+
+fn days_match_sessions(day: &Day, sum: &Day) -> bool {
+    (day.read_secs - sum.read_secs).abs() <= 1.0
+        && day.read_chars == sum.read_chars
+        && (day.listen_secs - sum.listen_secs).abs() <= 1.0
+        && day.listen_chars == sum.listen_chars
+        && (day.audio_secs - sum.audio_secs).abs() <= 1.0
+        && day.audio_chars == sum.audio_chars
+}
+
+/// Remove matching sessions from `book`, updating `book.days` and `book.first_read`
+/// without wiping pre-session legacy day entries or touching reading position / finished mark.
+/// Returns `(session_key, has_real_id)` for every removed session.
+fn remove_sessions_from_book(
+    book_id: &str,
+    book: &mut BookStats,
+    targets: &HashSet<String>,
+    day_start_hour: u32,
+) -> Vec<(String, bool)> {
+    if targets.is_empty() || book.sessions.is_empty() {
+        return Vec::new();
+    }
+    let mut before_by_day: BTreeMap<i32, Day> = BTreeMap::new();
+    let mut after_by_day: BTreeMap<i32, Day> = BTreeMap::new();
+    let mut removed_by_day: BTreeMap<i32, Day> = BTreeMap::new();
+    let mut removed = Vec::new();
+    let mut kept = Vec::with_capacity(book.sessions.len());
+
+    for (idx, sess) in book.sessions.drain(..).enumerate() {
+        let d_key = session_day_in_book(&sess, &book.days, day_start_hour);
+        before_by_day.entry(d_key).or_default().add(&sess.totals);
+        let key = session_key(book_id, &sess, idx);
+        let real_id = sess
+            .id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned);
+        let is_hit = targets.contains(&key) || real_id.as_deref().is_some_and(|id| targets.contains(id));
+        if is_hit {
+            removed_by_day.entry(d_key).or_default().add(&sess.totals);
+            removed.push((real_id.clone().unwrap_or(key), real_id.is_some()));
+        } else {
+            after_by_day.entry(d_key).or_default().add(&sess.totals);
+            kept.push(sess);
+        }
+    }
+    book.sessions = kept;
+    if removed.is_empty() {
+        return removed;
+    }
+
+    for (d_key, rem) in &removed_by_day {
+        let Some(cur) = book.days.get(d_key).copied() else {
+            continue;
+        };
+        let before = before_by_day.get(d_key).copied().unwrap_or_default();
+        if days_match_sessions(&cur, &before) {
+            match after_by_day.get(d_key).copied() {
+                Some(after) if !after.is_empty() => {
+                    book.days.insert(*d_key, after);
+                }
+                _ => {
+                    book.days.remove(d_key);
+                }
+            }
+        } else {
+            let mut next = cur;
+            next.read_secs = (next.read_secs - rem.read_secs).max(0.0);
+            next.read_chars = next.read_chars.saturating_sub(rem.read_chars);
+            next.listen_secs = (next.listen_secs - rem.listen_secs).max(0.0);
+            next.listen_chars = next.listen_chars.saturating_sub(rem.listen_chars);
+            next.audio_secs = (next.audio_secs - rem.audio_secs).max(0.0);
+            next.audio_chars = next.audio_chars.saturating_sub(rem.audio_chars);
+            if next.is_empty() {
+                book.days.remove(d_key);
+            } else {
+                book.days.insert(*d_key, next);
+            }
+        }
+    }
+
+    let earliest_sess = book
+        .sessions
+        .iter()
+        .filter_map(|s| {
+            let ts = if s.start > 0 { s.start } else { s.end };
+            (ts > 0).then_some(ts)
+        })
+        .min();
+    let earliest_day = book.days.keys().next().copied();
+    if book.sessions.is_empty() && book.days.is_empty() {
+        book.first_read = None;
+    } else if let Some(es) = earliest_sess {
+        let has_earlier_legacy_day =
+            earliest_day.is_some_and(|ed| ed < local_day(es as f64, day_start_hour));
+        if !has_earlier_legacy_day {
+            book.first_read = Some(es);
+        }
+    }
+
+    removed
+}
+
 /// Remove any individual reading sessions present in `deleted_sessions` across
-/// all books, rebuilding per-day totals cleanly. Returns whether anything changed.
+/// all books, updating per-day totals cleanly without wiping pre-session days.
+/// Returns whether anything changed.
 pub fn prune_deleted_sessions(deleted_sessions: &BTreeMap<String, u64>) -> bool {
-    if deleted_sessions.is_empty() {
+    let targets: HashSet<String> = deleted_sessions
+        .iter()
+        .filter(|(_, ts)| **ts > 0)
+        .map(|(sid, _)| sid.clone())
+        .collect();
+    if targets.is_empty() {
         return false;
     }
     let mut s = store();
@@ -1187,19 +1327,15 @@ pub fn prune_deleted_sessions(deleted_sessions: &BTreeMap<String, u64>) -> bool 
     let mut changed = false;
     let mut to_remove = Vec::new();
     let mut dirty = Vec::new();
+    let mut erased: Vec<String> = Vec::new();
     for (bid, book) in &mut s.stats.books {
-        let before = book.sessions.len();
-        book.sessions.retain(|sess| {
-            sess.id
-                .as_deref()
-                .is_none_or(|sid| !deleted_sessions.get(sid).copied().is_some_and(|ts| ts > 0))
-        });
-        if book.sessions.len() != before {
+        let removed = remove_sessions_from_book(bid, book, &targets, day_start);
+        if !removed.is_empty() {
             changed = true;
-            if book.sessions.is_empty() && book.finished.is_none() {
+            erased.extend(removed.into_iter().map(|(k, _)| k));
+            if book.sessions.is_empty() && book.days.is_empty() && book.finished.is_none() {
                 to_remove.push(bid.clone());
             } else {
-                rebuild_book_days(book, day_start);
                 dirty.push(bid.clone());
             }
         }
@@ -1216,26 +1352,86 @@ pub fn prune_deleted_sessions(deleted_sessions: &BTreeMap<String, u64>) -> bool 
     if changed {
         s.revision += 1;
     }
+    drop(s);
+    for sid in erased {
+        crate::progress_history::send(serde_json::json!({"op":"erase","session":sid}));
+    }
     changed
+}
+
+/// Remove one or more past reading sessions by session ID (or synthesized legacy key),
+/// preserving reading position, read mark, notes, saved words, known words, and flashcards.
+/// Persists to disk, erases from Progress history, and records cross-device `deleted_sessions`
+/// tombstones for synced sessions. Returns the number of sessions removed.
+pub fn remove_sessions(session_ids: &[String]) -> usize {
+    let targets: HashSet<String> = session_ids
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if targets.is_empty() {
+        return 0;
+    }
+    let mut s = store();
+    let day_start = s.stats.settings.day_start_hour;
+    let mut to_remove = Vec::new();
+    let mut dirty = Vec::new();
+    let mut removed_all: Vec<(String, bool)> = Vec::new();
+    for (bid, book) in &mut s.stats.books {
+        let removed = remove_sessions_from_book(bid, book, &targets, day_start);
+        if !removed.is_empty() {
+            removed_all.extend(removed);
+            if book.sessions.is_empty() && book.days.is_empty() && book.finished.is_none() {
+                to_remove.push(bid.clone());
+            } else {
+                dirty.push(bid.clone());
+            }
+        }
+    }
+    if removed_all.is_empty() {
+        return 0;
+    }
+    for bid in to_remove {
+        s.stats.books.remove(&bid);
+        s.dirty.remove(&bid);
+        s.removed.insert(bid);
+    }
+    for bid in dirty {
+        s.removed.remove(&bid);
+        s.dirty.insert(bid);
+    }
+    s.revision += 1;
+    drop(s);
+
+    let ts = now_ms().max(1);
+    let real_ids: Vec<String> = removed_all
+        .iter()
+        .filter(|(_, has_real_id)| *has_real_id)
+        .map(|(sid, _)| sid.clone())
+        .collect();
+    if !real_ids.is_empty() {
+        let _ = crate::android_lan_core::tombstones::LocalSyncTombstones::update(|t| {
+            for sid in &real_ids {
+                t.record_session_deleted(sid, ts);
+            }
+        });
+    }
+    let _ = save();
+    for (sid, _) in &removed_all {
+        crate::progress_history::send(serde_json::json!({"op":"erase","session":sid}));
+    }
+    removed_all.len()
 }
 
 /// Discard one reading session by `session_id`, rebuilding `days` and recording a
 /// cross-device `deleted_sessions` tombstone.
 pub fn discard_session(book_id: &str, session_id: &str) -> bool {
+    let _ = book_id;
     if session_id.trim().is_empty() {
         return false;
     }
-    crate::progress_history::send(serde_json::json!({"op":"erase","session":session_id}));
-    let mut deleted = BTreeMap::new();
-    deleted.insert(session_id.to_owned(), now_ms().max(1));
-    let changed = prune_deleted_sessions(&deleted);
-    if changed {
-        let _ = book_id;
-        let _ = crate::android_lan_core::tombstones::LocalSyncTombstones::update(|t| {
-            t.record_session_deleted(session_id, now_ms().max(1));
-        });
-    }
-    changed
+    remove_sessions(&[session_id.to_owned()]) > 0
 }
 
 /// Remove reading sessions for `book_id` that ended at or before `cutoff_ms` (Unix ms),
@@ -3460,16 +3656,21 @@ pub fn merged_book_sessions(book_id: &str) -> Vec<hanstat_stats::stats::MergedBo
         let Some(book) = st.books.get(book_id) else {
             return Vec::new();
         };
-        merged_sessions_of_book(book)
+        merged_sessions_of_book(book_id, book)
     })
 }
 
 /// Merge all sessions in `book` whose gap is strictly less than 15 minutes, newest-first.
-pub fn merged_sessions_of_book(book: &BookStats) -> Vec<hanstat_stats::stats::MergedBookSession> {
+pub fn merged_sessions_of_book(
+    book_id: &str,
+    book: &BookStats,
+) -> Vec<hanstat_stats::stats::MergedBookSession> {
     let raw: Vec<hanstat_stats::stats::RawBookSession> = book
         .sessions
         .iter()
-        .map(|s| hanstat_stats::stats::RawBookSession {
+        .enumerate()
+        .map(|(idx, s)| hanstat_stats::stats::RawBookSession {
+            id: session_key(book_id, s, idx),
             start_secs: s.start,
             end_secs: s.end,
             totals: hanstat_stats::stats::SessionTotals {
@@ -4667,7 +4868,7 @@ mod tests {
             end_progress_bps: Some(2_100),
         }];
         assert_eq!(merge_sessions_into(&mut stats, &nearby).len(), 1);
-        let merged = merged_sessions_of_book(&stats.books[&book_id]);
+        let merged = merged_sessions_of_book(&book_id, &stats.books[&book_id]);
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].segment_count, 2);
         assert_eq!(merged[0].totals.read_secs, 480.0);
@@ -5029,5 +5230,165 @@ mod tests {
         assert!(prune_book_sessions_before(&fin_book, 1_700_000_500_000));
         assert!(with(|s| !s.books.contains_key(&fin_book)));
         reset_book(&fin_book);
+    }
+
+    #[test]
+    fn remove_sessions_keeps_other_sessions_legacy_days_place_and_finished() {
+        let book_id = "e".repeat(64);
+        reset_book(&book_id);
+        let hour = with(|s| s.settings.day_start_hour);
+        let mon_start = 20_100 * 86_400 + 12 * 3600;
+        let tue_start = 20_101 * 86_400 + 12 * 3600;
+        let wed_start = 20_102 * 86_400 + 12 * 3600;
+        let sun_day = local_day(mon_start as f64, hour) - 1;
+        let mon_day = local_day(mon_start as f64, hour);
+        let tue_day = local_day(tue_start as f64, hour);
+        let wed_day = local_day(wed_start as f64, hour);
+
+        let mon_t = Day {
+            read_secs: 1800.0,
+            read_chars: 3000,
+            ..Default::default()
+        };
+        let tue_t = Day {
+            read_secs: 120.0,
+            read_chars: 9000,
+            ..Default::default()
+        };
+        let wed_t = Day {
+            read_secs: 1500.0,
+            read_chars: 2500,
+            ..Default::default()
+        };
+        let sun_t = Day {
+            read_secs: 1200.0,
+            read_chars: 2000,
+            ..Default::default()
+        };
+
+        edit(|st| {
+            let mut days = BTreeMap::new();
+            days.insert(sun_day, sun_t); // Pre-session legacy day with no Session entry
+            days.insert(mon_day, mon_t);
+            days.insert(tue_day, tue_t);
+            days.insert(wed_day, wed_t);
+            st.books.insert(
+                book_id.clone(),
+                BookStats {
+                    title: "Issue 11 Example".to_owned(),
+                    lang: Lang::Zh,
+                    first_read: Some(mon_start - 86_400),
+                    finished: Some(wed_start + 1500),
+                    days,
+                    sessions: vec![
+                        Session {
+                            id: Some("sess-mon".to_owned()),
+                            start: mon_start,
+                            end: mon_start + 1800,
+                            totals: mon_t,
+                            start_progress: Some(0.0),
+                            end_progress: Some(0.25),
+                        },
+                        Session {
+                            id: Some("sess-tue-bad".to_owned()),
+                            start: tue_start,
+                            end: tue_start + 120,
+                            totals: tue_t,
+                            start_progress: Some(0.25),
+                            end_progress: Some(0.95),
+                        },
+                        Session {
+                            id: Some("sess-wed".to_owned()),
+                            start: wed_start,
+                            end: wed_start + 1500,
+                            totals: wed_t,
+                            start_progress: Some(0.25),
+                            end_progress: Some(0.50),
+                        },
+                    ],
+                    ..BookStats::default()
+                },
+            );
+        });
+        set_left_at(&book_id, 5, 42, Some(100));
+
+        // Remove only Tuesday's bad session.
+        assert_eq!(remove_sessions(&["sess-tue-bad".to_owned()]), 1);
+
+        with(|st| {
+            let b = st.books.get(&book_id).expect("book kept");
+            assert_eq!(b.sessions.len(), 2);
+            assert!(b.sessions.iter().all(|s| s.id.as_deref() != Some("sess-tue-bad")));
+            // Tuesday is completely removed; Monday, Wednesday, and pre-session Sunday stay intact.
+            assert!(!b.days.contains_key(&tue_day));
+            assert_eq!(b.days.get(&sun_day), Some(&sun_t));
+            assert_eq!(b.days.get(&mon_day), Some(&mon_t));
+            assert_eq!(b.days.get(&wed_day), Some(&wed_t));
+            assert_eq!(b.finished, Some(wed_start + 1500));
+            // Reading position is untouched.
+            let place = st.places.get(&book_id).expect("reading position kept");
+            assert_eq!(place.spine, 5);
+            assert_eq!(place.offset, 42);
+        });
+        reset_book(&book_id);
+    }
+
+    #[test]
+    fn remove_sessions_handles_merged_row_and_legacy_idless_session() {
+        let book_id = "f".repeat(64);
+        reset_book(&book_id);
+        let hour = with(|s| s.settings.day_start_hour);
+        let s1_start = 20_110 * 86_400 + 14 * 3600;
+        let s2_start = s1_start + 600 + 300; // 5 min gap (< 15 min -> merged)
+        let day = local_day(s1_start as f64, hour);
+        let t1 = Day {
+            read_secs: 600.0,
+            read_chars: 1200,
+            ..Default::default()
+        };
+        let t2 = Day {
+            read_secs: 400.0,
+            read_chars: 800,
+            ..Default::default()
+        };
+        let mut combined = t1;
+        combined.add(&t2);
+        edit(|st| {
+            st.books.insert(
+                book_id.clone(),
+                BookStats {
+                    title: "Merged Legacy".to_owned(),
+                    lang: Lang::Zh,
+                    days: BTreeMap::from([(day, combined)]),
+                    sessions: vec![
+                        Session {
+                            id: None, // Legacy session without stored sync ID
+                            start: s1_start,
+                            end: s1_start + 600,
+                            totals: t1,
+                            ..Default::default()
+                        },
+                        Session {
+                            id: Some("sess-part2".to_owned()),
+                            start: s2_start,
+                            end: s2_start + 400,
+                            totals: t2,
+                            ..Default::default()
+                        },
+                    ],
+                    ..BookStats::default()
+                },
+            );
+        });
+
+        let merged = merged_book_sessions(&book_id);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].segment_count, 2);
+        assert_eq!(merged[0].session_ids.len(), 2);
+
+        assert_eq!(remove_sessions(&merged[0].session_ids), 2);
+        assert!(merged_book_sessions(&book_id).is_empty());
+        assert!(with(|st| !st.books.contains_key(&book_id)));
+        reset_book(&book_id);
     }
 }

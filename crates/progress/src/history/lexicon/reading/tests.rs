@@ -1038,3 +1038,87 @@ fn progress_reading_large() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn session_view_exposes_remove_action_and_removal_clears_reports() -> Result<()> {
+    let mut m = Sim::new()?;
+    let s = shelf(&["水", "火"]);
+    m.sit(Sit {
+        day: DAY + 1,
+        book: "a",
+        units: 3_000,
+        minutes: 30,
+        looks: vec![(30, "水", 5, Some((0, 0, 0)))],
+        ..Default::default()
+    })?;
+    m.sit(Sit {
+        day: DAY + 2,
+        book: "a",
+        units: 9_000,
+        minutes: 2,
+        looks: vec![(20, "火", 5, Some((0, 1, 0)))],
+        ..Default::default()
+    })?;
+    m.sit(Sit {
+        day: DAY + 3,
+        book: "a",
+        units: 2_500,
+        minutes: 25,
+        ..Default::default()
+    })?;
+
+    // Open Tuesday's session ("s2") in Progress and verify the Remove session action payload.
+    let v = m.page(&s, DAY + 4, "Pace", json!({"open": "s2"}))?;
+    let links = v["board"]["links"]["items"].as_array().unwrap();
+    let rm_link = links
+        .iter()
+        .find(|item| item["button"]["action"] == "remove_session")
+        .expect("Remove session link present in board More section");
+    assert_eq!(rm_link["icon"], "trash");
+    assert_eq!(rm_link["button"]["danger"], true);
+    assert_eq!(rm_link["button"]["session"], "s2");
+    assert_eq!(rm_link["button"]["book"], "a");
+    assert_eq!(rm_link["button"]["ms"], 120_000);
+    assert_eq!(rm_link["button"]["units"], 9_000);
+
+    // Also present in detail rows.
+    assert!(
+        v["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|r| r["buttons"].as_array().into_iter().flatten())
+            .any(|b| b["action"] == "remove_session" && b["session"] == "s2")
+    );
+
+    // Erase s2 and reconcile native rows without s2 (keeping s1 and s3).
+    m.db.apply(json!({"op": "erase", "session": "s2"}))?;
+    let kept_sessions: Vec<Value> = m.rows["a"]
+        .iter()
+        .filter(|r| r["session"] != "s2")
+        .cloned()
+        .collect();
+    let mut days = Map::<i64, [i64; 4]>::new();
+    for r in &kept_sessions {
+        let d = days.entry(r["day"].as_i64().unwrap()).or_default();
+        for (i, k) in ["ms", "listening", "units", "heard"].iter().enumerate() {
+            d[i] += r[k].as_i64().unwrap();
+        }
+    }
+    let mut all = kept_sessions;
+    for (day, v) in days {
+        all.push(json!({"day": day, "ms": v[0], "listening": v[1], "units": v[2], "heard": v[3]}));
+    }
+    m.db.apply(json!({"op": "native", "book": "a", "lang": "zh", "rows": all}))?;
+
+    // Verify s2 no longer exists in Pace, Lookups, or Day views, while s1 and s3 remain.
+    let pace = m.page(&s, DAY + 4, "Pace", json!({"list": "All"}))?;
+    let pace_str = pace.to_string();
+    assert!(pace_str.contains("\"s1\""));
+    assert!(pace_str.contains("\"s3\""));
+    assert!(!pace_str.contains("\"s2\""));
+
+    let day2 = m.page(&s, DAY + 4, "Calendar", json!({"day": DAY + 2}))?;
+    assert!(!day2.to_string().contains("\"s2\""));
+    Ok(())
+}
