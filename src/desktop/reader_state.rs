@@ -3,7 +3,7 @@
 //! reading session timer synced to `hanstat::reading_stats`.
 
 use crate::app::ReaderLayoutMode;
-use crate::store::{ChapterBlock, ChapterView, OpenBook};
+use crate::store::{ChapterBlock, ChapterView, OpenBook, ParaAlign};
 use hanstat::anki::{Knowledge, Status};
 use hanstat_analysis::reader_words;
 use hanstat_reading_core::knowledge::Names;
@@ -1872,8 +1872,8 @@ impl ReaderPrefs {
 #[derive(Clone, Debug)]
 pub enum PageItem {
     ChapterTitle(String),
-    /// The text and its start margin in px (字下げ, Japanese books).
-    Heading(String, f32),
+    /// The text, its start margin in px (字下げ, Japanese books), and CSS alignment.
+    Heading(String, f32, ParaAlign),
     Rule,
     Image {
         path: String,
@@ -2288,8 +2288,9 @@ pub fn paginate_chapter_with_ko_indent(
                 text,
                 uncounted,
                 start_em,
+                align,
             } => {
-                let start = if own_layout {
+                let start = if own_layout && *align == ParaAlign::Start {
                     start_em * font_size
                 } else {
                     0.0
@@ -2310,7 +2311,7 @@ pub fn paginate_chapter_with_ko_indent(
                         &mut total_before,
                     );
                 }
-                cur_items.push(PageItem::Heading(text.clone(), start));
+                cur_items.push(PageItem::Heading(text.clone(), start, *align));
                 cur_h += hh + para_gap;
                 if !*uncounted {
                     cur_chars += count_counted_chars(text, lang);
@@ -2436,8 +2437,8 @@ pub fn paginate_chapter_with_ko_indent(
                         cur_h += space_before;
                     }
                 }
-                // What is drawn beside such text (a line, its padding) takes room.
-                let set_w = if *uncounted {
+                // What is drawn beside uncounted text without its own left bar takes room.
+                let set_w = if *uncounted && !para_lay.quote && para_lay.border_left <= 0.0 {
                     usable_w - 12.0
                 } else {
                     usable_w
@@ -3227,6 +3228,7 @@ mod tests {
                     text: "Chapter I".into(),
                     uncounted: false,
                     start_em: 0.0,
+                    align: ParaAlign::Start,
                 },
                 ChapterBlock::Paragraph {
                     para_idx: 0,

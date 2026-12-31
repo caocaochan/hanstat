@@ -591,6 +591,7 @@ mod tests {
                 text: heading.to_owned(),
                 uncounted: false,
                 start_em: 0.0,
+                align: crate::store::ParaAlign::Start,
             })
             .chain((0..paragraphs.len()).map(|i| ChapterBlock::Paragraph {
                 para_idx: i,

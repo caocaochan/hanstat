@@ -180,13 +180,10 @@ pub(super) fn render_stage(
             };
 
         let rendered_len = rendered.len();
-        let mut para_ink = lay
+        let para_ink = lay
             .block_color
             .map(|c| book_text_hsla(c, rth.page, rth.dark))
             .unwrap_or_else(|| rth.ink());
-        if let Some(op) = lay.block_opacity {
-            para_ink.a *= op;
-        }
         let css_spans = css_spans_in_slice(
             chapter.css_spans_of(idx),
             chapter.links_of(idx),
@@ -400,8 +397,15 @@ pub(super) fn render_stage(
                 .text_color(rth.text())
                 .child(title.clone())
                 .into_any_element(),
-            PageItem::Heading(text, start) => div()
-                .pl(px(*start))
+            PageItem::Heading(text, start, align) => div()
+                .w_full()
+                .when(*align == crate::store::ParaAlign::Start, |d| {
+                    d.pl(px(*start))
+                })
+                .when(*align == crate::store::ParaAlign::Center, |d| {
+                    d.text_center()
+                })
+                .when(*align == crate::store::ParaAlign::End, |d| d.text_right())
                 .pt(px(6.0))
                 .pb(px(2.0))
                 .font_family(reader_font.clone())
@@ -477,14 +481,23 @@ pub(super) fn render_stage(
                     .into_any_element();
                 }
                 let el = make_para(p_idx, text, *byte_offset, *indent, on_page.as_ref());
-                if *uncounted {
+                let lay = chapter.layout_of(p_idx);
+                let uncounted_bar = *uncounted && !lay.quote && lay.border_left <= 0.0;
+                if uncounted_bar {
+                    div()
+                        .w_full()
+                        .mt(px(*space_before))
+                        .when(lay.block_opacity.is_none(), |d| d.opacity(0.68))
+                        .pl(px(10.0))
+                        .border_l_2()
+                        .border_color(rth.border())
+                        .child(el)
+                        .into_any_element()
+                } else if *uncounted && lay.block_opacity.is_none() {
                     div()
                         .w_full()
                         .mt(px(*space_before))
                         .opacity(0.68)
-                        .pl(px(10.0))
-                        .border_l_2()
-                        .border_color(rth.border())
                         .child(el)
                         .into_any_element()
                 } else if *space_before > 0.0 {
@@ -684,8 +697,21 @@ pub(super) fn render_stage(
                 } else if ix <= block_count {
                     let blk = &chapters_arc[ch_idx].blocks[ix - 1];
                     match blk {
-                        crate::store::ChapterBlock::Heading { text, start_em, .. } => div()
-                            .when(scroll_lang.is_ja(), |d| d.pl(px(start_em * font_size)))
+                        crate::store::ChapterBlock::Heading {
+                            text,
+                            start_em,
+                            align,
+                            ..
+                        } => div()
+                            .w_full()
+                            .when(
+                                scroll_lang.is_ja() && *align == crate::store::ParaAlign::Start,
+                                |d| d.pl(px(start_em * font_size)),
+                            )
+                            .when(*align == crate::store::ParaAlign::Center, |d| {
+                                d.text_center()
+                            })
+                            .when(*align == crate::store::ParaAlign::End, |d| d.text_right())
                             .pt(px(6.0))
                             .pb(px(2.0 + para_gap))
                             .font_family(reader_font_c.clone())
@@ -861,13 +887,10 @@ pub(super) fn render_stage(
                                 } else {
                                     Vec::new()
                                 };
-                                let mut para_ink = lay
+                                let para_ink = lay
                                     .block_color
                                     .map(|c| book_text_hsla(c, rth_c.page, rth_c.dark))
                                     .unwrap_or_else(|| rth_c.ink());
-                                if let Some(op) = lay.block_opacity {
-                                    para_ink.a *= op;
-                                }
                                 let css_spans = css_spans_in_slice(
                                     chapter_c.css_spans_of(p_idx),
                                     chapter_c.links_of(p_idx),
@@ -1004,11 +1027,15 @@ pub(super) fn render_stage(
                                 };
                                 let mut wrap = div().w_full().pb(px(para_gap));
                                 if *uncounted {
-                                    wrap = wrap
-                                        .opacity(0.68)
-                                        .pl(px(10.0))
-                                        .border_l_2()
-                                        .border_color(rth_c.border());
+                                    if lay.block_opacity.is_none() {
+                                        wrap = wrap.opacity(0.68);
+                                    }
+                                    if !lay.quote && lay.border_left <= 0.0 {
+                                        wrap = wrap
+                                            .pl(px(10.0))
+                                            .border_l_2()
+                                            .border_color(rth_c.border());
+                                    }
                                 }
                                 wrap.child(para_el).into_any_element()
                             }

@@ -92,6 +92,7 @@ fn japanese_vertical_columns_follow_the_book() {
                 text: "一".into(),
                 uncounted: false,
                 start_em: 0.0,
+                align: ParaAlign::Start,
             },
             para(0),
             para(1),

@@ -249,6 +249,8 @@ pub enum ChapterBlock {
         /// `margin-inline-start` in em (字下げ, `［＃３字下げ］一［＃「一」は中見出し］`);
         /// used for Japanese books only, as for paragraphs.
         start_em: f32,
+        /// CSS `text-align` (`start`, `center`, `end`).
+        align: ParaAlign,
     },
     Paragraph {
         para_idx: usize,
@@ -2396,6 +2398,9 @@ pub fn build_epub_chapter_view(
             l.pad_bottom = dpara.pad_bottom;
             l.list_item = dpara.list_item;
             l.quote = dpara.quote;
+            if dpara.quote && l.start_em < 1.0 {
+                l.start_em = 1.0;
+            }
         }
     }
     let mut image_meta = HashMap::new();
@@ -2706,14 +2711,17 @@ struct Flatten<'a> {
     break_next: bool,
 }
 
-/// Inline start and end margins of a block, in em.
+/// Inline start and end insets (margin + padding) of a block, in em.
 fn inline_margins(st: &hanstat_reading_core::style::Style) -> (f32, f32) {
     use hanstat_reading_core::style::Len;
     let em = |l: Len| match l {
         Len::Base(x) if x.is_finite() => x.clamp(-20.0, 40.0),
         _ => 0.0,
     };
-    (em(st.margin[3]), em(st.margin[1]))
+    (
+        (em(st.margin[3]) + em(st.padding[3]).max(0.0)).clamp(-20.0, 40.0),
+        (em(st.margin[1]) + em(st.padding[1]).max(0.0)).clamp(-20.0, 40.0),
+    )
 }
 
 impl Flatten<'_> {
@@ -2834,10 +2842,16 @@ impl Flatten<'_> {
         self.mark_break();
         if block.heading {
             self.pending_anchors.extend(para_anchors);
+            let align = match st.map(|s| s.align) {
+                Some(hanstat_reading_core::style::Align::Center) => ParaAlign::Center,
+                Some(hanstat_reading_core::style::Align::End) => ParaAlign::End,
+                _ => ParaAlign::Start,
+            };
             self.blocks.push(ChapterBlock::Heading {
                 text: cleaned,
                 uncounted: uncounted || spoiler,
                 start_em: margins.0.max(0.0),
+                align,
             });
             return;
         }
@@ -4032,6 +4046,78 @@ pub(crate) mod tests {
         assert!(ch.layout_of(1).quote);
         assert_eq!(ch.layout_of(1).line_height, 2.0);
         assert!(!ch.layout_of(2).quote && ch.layout_of(2).line_height != 2.0);
+    }
+
+    #[test]
+    fn webnovel_heading_alignment_and_author_note_insets() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut open = spine_epub(
+            dir.path(),
+            r#"<header style="text-align:center"><p style="text-align:center">第一章</p>
+<h2 style="margin:0 1em;text-align:center">结婚</h2><hr/></header>
+<p>正文内容。</p>
+<aside data-yedu-uncounted="true" style="margin:3em 0 0.5em;padding:0.15em 0 0.15em 1.1em;border-left:2px solid;opacity:0.78">
+<p style="margin:0 0 0.9em;opacity:0.75;text-indent:0">作者有话说</p>
+<p style="margin:0 0 0.55em;text-indent:0">下章两人就见面喽</p>
+</aside>
+<div style="margin:0;padding:0;border-left:2px solid"><p style="margin:0">无缩进引文</p></div>"#,
+        );
+        open.ensure_chapter_loaded(0);
+        let ch = &open.chapters[0];
+
+        // Centered <h2> carries ParaAlign::Center through both ChapterBlock and pagination.
+        assert!(
+            ch.blocks.iter().any(|b| matches!(
+                b,
+                ChapterBlock::Heading { text, align: super::ParaAlign::Center, .. }
+                    if text == "结婚"
+            )),
+            "expected centered heading in {:?}",
+            ch.blocks
+        );
+        let pages =
+            crate::reader_state::paginate_chapter(ch, open.lang, 520.0, 700.0, 18.0, 1.6, None);
+        assert!(
+            pages.iter().flat_map(|p| &p.items).any(|item| matches!(
+                item,
+                crate::reader_state::PageItem::Heading(text, start, super::ParaAlign::Center)
+                    if text == "结婚" && *start == 0.0
+            )),
+            "expected centered PageItem::Heading in {:?}",
+            pages
+        );
+
+        // Author note paragraphs get quote styling with padding-left inset >= 1.1em (no bar-on-text clash).
+        let label_idx = ch
+            .paragraphs
+            .iter()
+            .position(|p| p == "作者有话说")
+            .unwrap();
+        let note_idx = ch
+            .paragraphs
+            .iter()
+            .position(|p| p == "下章两人就见面喽")
+            .unwrap();
+        for idx in [label_idx, note_idx] {
+            let lay = ch.layout_of(idx);
+            assert!(lay.quote, "author note para {idx} should be quote-styled");
+            assert!(
+                (lay.start_em - 1.1).abs() < 0.01,
+                "author note para {idx} should inherit padding-left 1.1em, got {}",
+                lay.start_em
+            );
+            assert_eq!(lay.border_left, 0.0);
+        }
+
+        // Bare border-left quote with 0 margin/padding still reserves >= 1.0em so the bar clears text.
+        let bare_idx = ch
+            .paragraphs
+            .iter()
+            .position(|p| p == "无缩进引文")
+            .unwrap();
+        let bare = ch.layout_of(bare_idx);
+        assert!(bare.quote);
+        assert!(bare.start_em >= 1.0, "got {}", bare.start_em);
     }
 
     /// A highlight made here is on the same words on the phone, and the other way round.
