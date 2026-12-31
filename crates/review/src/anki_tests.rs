@@ -694,6 +694,54 @@ fn out_and_in_again() -> Result<()> {
     Ok(())
 }
 
+/// Cards made in one millisecond get other ids in the file, which can be those
+/// of their neighbours.
+#[test]
+fn cards_of_one_moment_come_back_as_themselves() -> Result<()> {
+    let (place, mut s) = (Place::new(), Store::in_memory()?);
+    let ms = at(0).now - 1000;
+    s.act("Add", |a| {
+        let deck = a.add_deck("Mine", None, Some(Lang::Zh))?.id;
+        let kind = crate::own::Own::Gaps.kind();
+        let kind = Kind {
+            id: new_id(),
+            name: "Gaps".into(),
+            ..kind
+        };
+        a.put_kind(&kind)?;
+        for (text, cards) in [
+            ("{{c1::早}}", &[0][..]),
+            ("{{c1::忘掉}} {{c2::事}}", &[0, 1]),
+        ] {
+            let mut fields = vec![String::new(); kind.fields.len()];
+            fields[0] = text.into();
+            let n = Note::new(kind.id, Some(Lang::Zh), fields);
+            let note = n.id;
+            a.put_note(n)?;
+            for &ord in cards {
+                let id = id_at(ms + i64::from(ord));
+                a.put_card(&Card {
+                    id,
+                    place: id,
+                    ..Card::new(note, ord, deck)
+                })?;
+            }
+        }
+        Ok(())
+    })?;
+    let (decks, models) = (Decks::read(&s)?, Models::read(&s)?);
+    let c = card(&s, "忘掉", 1)?;
+    let ch = schedule::choices(&decks, models.of(None), &c, &at(0))?;
+    let (c, r) = schedule::answer(&c, &ch, 2, 1000, &at(0))?;
+    s.act("Answer", |a| a.answer(&c, &r))?;
+    let before = content(&s)?;
+    let file = place.export(&mut s, "a.apkg", ALL, 0)?;
+    let r = place.import(&mut s, &file, &Options::default(), 0)?;
+    assert_eq!((r.unchanged, r.cards_added, r.cards_updated), (2, 0, 0));
+    assert_eq!(content(&s)?, before);
+    Ok(())
+}
+
 #[test]
 fn stopping_leaves_nothing() -> Result<()> {
     let (place, mut s) = (Place::new(), Store::in_memory()?);

@@ -761,11 +761,19 @@ impl Import<'_, '_> {
         }
 
         let mut left = Card::of_note(self.act, was.id)?;
+        // An export moves an id on if another card has its millisecond, and
+        // then it can be the one of the card beside it. So the ids of cards
+        // made here say something only if all of them are there.
+        let times: HashSet<i64> = left.iter().map(|c| made_at(c.id)).collect();
+        let sure =
+            times.len() == left.len() && times.iter().all(|t| cards.iter().any(|c| c.id == *t));
         let mut later = vec![];
         for card in cards {
             // The same card may have become another number.
             let ord = Self::ord(card, kind);
-            let by_id = left.iter().position(|c| made_at(c.id) == card.id);
+            let by_id = left
+                .iter()
+                .position(|c| made_at(c.id) == card.id && (sure || anki_id(card.id) == Some(c.id)));
             match by_id.or_else(|| left.iter().position(|c| c.ord == ord)) {
                 Some(i) => {
                     let ours = left.swap_remove(i);
