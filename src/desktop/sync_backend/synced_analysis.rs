@@ -1,21 +1,19 @@
-//! Desktop storage, emission, backfill, and quality-wins import for portable
-//! [`SyncedBookAnalysis`] blobs (`<app_dir>/synced-analysis/<book_id>.zst`).
+//! Desktop storage, emission and use of portable [`SyncedBookAnalysis`] blobs
+//! (`<app_dir>/synced-analysis/<book_id>.zst`).
 
 use hanstat::analyze::{Prepared, Report};
-use hanstat::extract::{Book, SectionKind};
-use hanstat::history::{Entry, History, Stats as HistoryStats};
-use hanstat::profile::{self, PosSection, Positions, Profile};
+use hanstat::extract::{Book, EncodingChoice, SectionKind};
 use hanstat::segment::{self, SegmenterKind};
 use hanstat_reading_core::analysis_quality::AnalyzerKind;
 use hanstat_reading_core::lang::Lang;
 use hanstat_sync::analysis::{
     ANALYSIS_FORMAT_VERSION, AnalysisMeta, StringInterner, SyncedBookAnalysis, SyncedSection,
-    decode_synced_analysis, encode_synced_analysis, read_analysis_meta,
-    save_synced_analysis_if_better,
+    read_analysis_head, read_synced_analysis, save_own_analysis, save_synced_analysis_if_better,
 };
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 
+/// `History::delete_files` clears a removed book from it.
 pub fn synced_analysis_dir() -> PathBuf {
     hanstat::models::app_dir().join("synced-analysis")
 }
@@ -68,15 +66,25 @@ pub fn desktop_local_analyzer(
 }
 
 /// Build a full per-section [`SyncedBookAnalysis`] from a completed Desktop analysis.
+#[allow(clippy::too_many_arguments)]
 pub fn build_from_prepared(
     book_id: &str,
     book: &Book,
     prep: &Prepared,
     report: &Report,
-    encoding: &str,
+    names: &[String],
+    user_words: &[String],
+    encoding: EncodingChoice,
     analyzed_at: u64,
 ) -> SyncedBookAnalysis {
-    let llm_used = prep.llm_note.is_some();
+    let llm_used = hanstat::seg_llm::was_reviewed(prep.llm_note.as_deref());
+    let mut recommended: Vec<String> = names
+        .iter()
+        .filter(|n| !user_words.contains(n) && !report.auto_names.contains(n))
+        .cloned()
+        .collect();
+    recommended.sort_unstable();
+    recommended.dedup();
     let (analyzer, model_version) = desktop_local_analyzer(book.lang, report.segmenter, llm_used);
     let mut interner = StringInterner::default();
     let mut sections = Vec::new();
@@ -119,369 +127,238 @@ pub fn build_from_prepared(
             hash: String::new(),
             bytes: 0,
             lang: book.lang.tag().to_owned(),
-            encoding: encoding.to_owned(),
+            encoding: encoding_name(encoding),
             analyzer: analyzer.id().to_owned(),
             quality_tier: analyzer.quality_tier(),
             model_version,
             analyzed_at,
             source_platform: "desktop".to_owned(),
+            source_device: device_id(),
         },
         book_id: book_id.to_owned(),
         variant: format!("{:?}", report.variant),
         auto_names: report.auto_names.clone(),
+        recommended_names: recommended,
         notes: report.notes.clone(),
         strings: interner.into_strings(),
         sections,
     }
 }
 
-/// Emit a Desktop analysis to `<app_dir>/synced-analysis/<book_id>.zst` if it beats
-/// any previously stored analysis for that book.
+fn encoding_name(encoding: EncodingChoice) -> String {
+    format!("{encoding:?}").to_ascii_lowercase()
+}
+
+fn device_id() -> String {
+    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ID.get_or_init(|| {
+        hanstat::android_lan_core::peers::DesktopIdentity::load_or_create()
+            .map(|i| i.device_id)
+            .unwrap_or_default()
+    })
+    .clone()
+}
+
+/// Store a Desktop analysis for the other devices ([`save_own_analysis`]).
+/// `names`: what the book's profile leaves out of its difficulty.
 pub fn save_from_prepared(
     book_id: &str,
     book: &Book,
     prep: &Prepared,
     report: &Report,
-    encoding: &str,
+    names: &[String],
+    user_words: &[String],
+    encoding: EncodingChoice,
 ) {
     if cfg!(test) || !hanstat_sync::lan::is_book_id(book_id) {
         return;
     }
+    let now = crate::sync_backend::now_unix_ms();
     let analysis = build_from_prepared(
-        book_id,
-        book,
-        prep,
-        report,
-        encoding,
-        crate::sync_backend::now_unix_ms(),
+        book_id, book, prep, report, names, user_words, encoding, now,
     );
-    if let Ok((bytes, _)) = encode_synced_analysis(&analysis) {
-        let _ = save_synced_analysis_if_better(&synced_analysis_path(book_id), &bytes);
-    }
+    let _ = save_own_analysis(&synced_analysis_path(book_id), &analysis);
 }
 
-/// Lazily backfill `<app_dir>/synced-analysis/<book_id>.zst` from an existing Desktop
-/// `Profile` (+ optional `Positions`) so already-analyzed Desktop libraries immediately
-/// sync Kiwi/LTP/Sudachi analyses to E-Ink/phones without forcing a full re-analysis.
-pub fn ensure_backfilled_from_profile(
-    entry: &Entry,
-    hist_path: &Path,
-    encoding: &str,
-) -> Option<AnalysisMeta> {
-    if !hanstat_sync::lan::is_book_id(&entry.id) {
+/// What decides whether another device's analysis of a book is better than one
+/// made here.
+#[derive(Clone, Copy)]
+pub struct LocalChoice {
+    pub lang: Lang,
+    pub segmenter: SegmenterKind,
+    pub llm_review: bool,
+    pub encoding: EncodingChoice,
+}
+
+/// The analysis another device made of the book, if it is to be used
+/// ([`AnalysisMeta::beats_local`]).
+pub fn better_synced_analysis(book_id: &str, choice: LocalChoice) -> Option<AnalysisMeta> {
+    if cfg!(test) || !hanstat_sync::lan::is_book_id(book_id) {
         return None;
     }
-    let path = synced_analysis_path(&entry.id);
-    if let Some(meta) = read_analysis_meta(&path) {
-        return Some(meta);
-    }
-    let prof = Profile::load(&profile::path_in(hist_path, &entry.id))?;
-    let lang = entry.stats.language.lang();
-    // Guard against legacy profiles written before fallback labeling: if the profile
-    // says Kiwi/Sudachi/LTP, check whether that model is actually cached on this PC
-    // when deciding whether to trust the full tier vs fallback.
-    let mut analyzer = AnalyzerKind::from_label(&prof.segmenter, lang);
-    match analyzer {
-        AnalyzerKind::Kiwi
-            if !hanstat::models::KIWI
-                .as_ref()
-                .is_some_and(|m| m.is_cached()) =>
-        {
-            analyzer = AnalyzerKind::KoreanFallback;
-        }
-        AnalyzerKind::Sudachi if !hanstat::models::SUDACHI.is_cached() => {
-            analyzer = AnalyzerKind::JapaneseFallback;
-        }
-        AnalyzerKind::Ltp
-            if !segment::model_for(SegmenterKind::Ltp).is_some_and(|m| m.is_cached()) =>
-        {
-            analyzer = AnalyzerKind::Jieba;
-        }
-        _ => {}
-    }
-    let model_version = match analyzer {
-        AnalyzerKind::Kiwi => "0.26.0".to_owned(),
-        AnalyzerKind::Sudachi => "20261015".to_owned(),
-        AnalyzerKind::Ltp => "ltp".to_owned(),
-        AnalyzerKind::LtpLlm => "ltp-llm".to_owned(),
-        AnalyzerKind::European => "1".to_owned(),
-        _ => String::new(),
-    };
-    let pos = Positions::load(
-        &profile::positions_path_in(hist_path, &entry.id),
-        prof.digest(),
-        prof.words.len(),
-    );
-    let mut interner = StringInterner::default();
-    let chars_vec = prof.chars.clone().unwrap_or_default();
-    let chars_str: String = chars_vec.iter().map(|(c, _)| *c).collect();
-    let char_counts: Vec<u32> = chars_vec.iter().map(|(_, n)| *n).collect();
-    let book_char_total: u32 = char_counts.iter().copied().sum();
-    let book_word_total: u32 = prof
-        .words
-        .iter()
-        .map(|(_, n)| *n)
-        .fold(0u32, u32::saturating_add);
+    let meta = read_analysis_head(&synced_analysis_path(book_id))?;
+    let llm = choice.lang.is_zh() && choice.llm_review && hanstat::seg_llm::models_ready();
+    let (kind, _) = desktop_local_analyzer(choice.lang, choice.segmenter, llm);
+    let chosen = choice.lang.is_zh() && choice.segmenter == SegmenterKind::Jieba;
+    meta.beats_local(
+        choice.lang.tag(),
+        &encoding_name(choice.encoding),
+        kind.quality_tier(),
+        chosen,
+        &device_id(),
+    )
+    .then_some(meta)
+}
 
-    let sections = if let Some(pos) = pos
-        && !pos.sections.is_empty()
+/// Put another device's better word counts in place of the ones made here.
+/// The rest of `prep` (characters, sentences, notes) needs no model and stays,
+/// and so do the user's sections and names, which come after this. Returns the
+/// analyzer that counted the words, or `None` if nothing was replaced.
+pub fn use_better_analysis(
+    book_id: &str,
+    choice: LocalChoice,
+    book: &Book,
+    prep: &mut Prepared,
+) -> Option<AnalyzerKind> {
+    better_synced_analysis(book_id, choice)?;
+    let analysis = read_synced_analysis(&synced_analysis_path(book_id))?;
+    overlay(book, prep, &analysis)
+}
+
+fn overlay(book: &Book, prep: &mut Prepared, a: &SyncedBookAnalysis) -> Option<AnalyzerKind> {
+    let counted = |i: usize| book.sections.get(i).filter(|s| s.kind != SectionKind::Nav);
+    let same_place = |s: &SyncedSection| {
+        counted(s.index as usize).is_some_and(|here| match (&here.href, &s.href) {
+            (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+            _ => true,
+        })
+    };
+    let places: HashSet<u32> = a.sections.iter().map(|s| s.index).collect();
+    let all = (0..book.sections.len())
+        .filter(|&i| counted(i).is_some())
+        .all(|i| places.contains(&(i as u32)));
+    if !all
+        || places.len() != a.sections.len()
+        || prep.stats.len() != book.sections.len()
+        || !a.sections.iter().all(same_place)
     {
-        let mut sec_words: Vec<Vec<(u32, u32)>> = vec![Vec::new(); pos.sections.len()];
-        for ((word, _), hits) in prof.words.iter().zip(&pos.words) {
-            let sid = interner.id(word);
-            for &(sec_idx, count) in hits {
-                if let Some(bucket) = sec_words.get_mut(sec_idx as usize)
-                    && count > 0
-                {
-                    bucket.push((sid, count));
-                }
-            }
-        }
-        pos.sections
-            .iter()
-            .enumerate()
-            .map(|(idx, sec)| {
-                let mut flat = Vec::with_capacity(sec_words[idx].len() * 2);
-                for &(sid, n) in &sec_words[idx] {
-                    flat.push(sid);
-                    flat.push(n);
-                }
-                let (c_str, c_cnt, t_chars, h_tot) = if idx == 0 {
-                    let tc = if lang.is_latin() {
-                        sec.words.min(u64::from(u32::MAX)) as u32
-                    } else {
-                        book_char_total
-                    };
-                    (chars_str.clone(), char_counts.clone(), tc, u64::from(tc))
-                } else {
-                    let tc = if lang.is_latin() {
-                        sec.words.min(u64::from(u32::MAX)) as u32
-                    } else {
-                        0
-                    };
-                    (String::new(), Vec::new(), tc, u64::from(tc))
-                };
-                SyncedSection {
-                    index: idx as u32,
-                    href: sec.href.clone(),
-                    label: format!("Section {}", idx + 1),
-                    total_chars: t_chars,
-                    han_total: h_tot,
-                    chars: c_str,
-                    char_counts: c_cnt,
-                    words: flat,
-                    grammar: Vec::new(),
-                    proper_names: Vec::new(),
-                    unglued: Vec::new(),
-                }
-            })
-            .collect()
-    } else {
-        let words = interner.push_pairs(prof.words.iter().map(|(k, v)| (k.as_str(), *v)));
-        let tc = if lang.is_latin() {
-            book_word_total
-        } else {
-            book_char_total
-        };
-        vec![SyncedSection {
-            index: 0,
-            href: None,
-            label: "Book".to_owned(),
-            total_chars: tc,
-            han_total: u64::from(tc),
-            chars: chars_str,
-            char_counts,
-            words,
-            grammar: Vec::new(),
-            proper_names: Vec::new(),
-            unglued: Vec::new(),
-        }]
-    };
-
-    let analysis = SyncedBookAnalysis {
-        meta: AnalysisMeta {
-            format: ANALYSIS_FORMAT_VERSION,
-            hash: String::new(),
-            bytes: 0,
-            lang: lang.tag().to_owned(),
-            encoding: encoding.to_owned(),
-            analyzer: analyzer.id().to_owned(),
-            quality_tier: analyzer.quality_tier(),
-            model_version,
-            // Slightly older than a fresh full analysis so a live run with grammar/proper_names upgrades it.
-            analyzed_at: entry.analysed.saturating_mul(1000).saturating_sub(1),
-            source_platform: "desktop".to_owned(),
-        },
-        book_id: entry.id.clone(),
-        variant: prof.variant.clone(),
-        auto_names: prof.names.clone(),
-        notes: Vec::new(),
-        strings: interner.into_strings(),
-        sections,
-    };
-    let (bytes, _meta) = encode_synced_analysis(&analysis).ok()?;
-    let (_, kept) = save_synced_analysis_if_better(&path, &bytes).ok()?;
-    Some(kept)
-}
-
-/// True if a stored synced analysis for `book_id` has a strictly higher quality tier
-/// than what Desktop can compute locally with `local_kind`, so local background
-/// re-analysis must NOT overwrite it with lesser data.
-pub fn synced_analysis_beats_local(book_id: &str, lang: Lang, local_kind: AnalyzerKind) -> bool {
-    if cfg!(test) || !hanstat_sync::lan::is_book_id(book_id) {
-        return false;
+        return None;
     }
-    let Some(meta) = read_analysis_meta(&synced_analysis_path(book_id)) else {
-        return false;
+    let counts = |pairs: &[u32]| -> HashMap<String, u32> {
+        pairs
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .filter_map(|&[i, n]| Some((a.strings.get(i as usize)?.clone(), n)))
+            .collect()
     };
-    meta.lang.eq_ignore_ascii_case(lang.tag()) && meta.effective_tier() > local_kind.quality_tier()
+    for s in &a.sections {
+        let stats = &mut prep.stats[s.index as usize];
+        stats.words = counts(&s.words);
+        stats.grammar = counts(&s.grammar);
+        stats.proper_names = counts(&s.proper_names);
+        stats.unglued = counts(&s.unglued);
+    }
+    let kind = a.meta.analyzer_kind();
+    prep.segmenter_kind = match kind {
+        AnalyzerKind::Ltp | AnalyzerKind::LtpLlm => SegmenterKind::Ltp,
+        AnalyzerKind::Kiwi => SegmenterKind::Kiwi,
+        AnalyzerKind::Sudachi => SegmenterKind::Sudachi,
+        AnalyzerKind::European => SegmenterKind::European,
+        _ => prep.segmenter_kind,
+    };
+    prep.auto_names = a.auto_names.clone();
+    prep.llm_note = Some(format!(
+        "Words counted on another device ({}).",
+        kind.label()
+    ));
+    Some(kind)
 }
 
-/// Import a [`SyncedBookAnalysis`] received over LAN, Dropbox, or `.yedubak` onto Desktop.
-/// Writes `<app_dir>/synced-analysis/<book_id>.zst` if it beats what's already there, and
-/// materializes Desktop `profiles/<id>.json.gz` + `profiles/<id>.pos.gz` if the book has no
-/// local profile or its local profile is of lower quality.
+/// Keep an analysis received over LAN, Dropbox or in a backup, if it is better
+/// than the stored one. The Library then analyses the book anew if this one is
+/// to be used ([`better_synced_analysis`] is part of a row's inputs).
 pub fn import_synced_analysis_to_desktop(
     book_id: &str,
     compressed_bytes: &[u8],
-    hist_path: &Path,
 ) -> Result<bool, String> {
     if !hanstat_sync::lan::is_book_id(book_id) {
         return Err("Invalid book id for synced analysis.".to_owned());
     }
-    let decoded = decode_synced_analysis(compressed_bytes)?;
+    let decoded = hanstat_sync::analysis::decode_synced_analysis(compressed_bytes)?;
     if decoded.book_id != book_id {
         return Err("Synced analysis book_id mismatch.".to_owned());
     }
     let path = synced_analysis_path(book_id);
-    let (wrote, meta) = save_synced_analysis_if_better(&path, compressed_bytes)?;
-    if !wrote {
-        return Ok(false);
-    }
-
-    let lang = Lang::from_code(&decoded.meta.lang).unwrap_or(Lang::Zh);
-    let prof_path = profile::path_in(hist_path, book_id);
-    let should_materialize = match Profile::load(&prof_path) {
-        None => true,
-        Some(existing) => {
-            let existing_tier = AnalyzerKind::from_label(&existing.segmenter, lang).quality_tier();
-            meta.effective_tier() >= existing_tier
-        }
-    };
-    if should_materialize {
-        materialize_desktop_profile(&decoded, hist_path)?;
-    }
-    Ok(true)
+    save_synced_analysis_if_better(&path, compressed_bytes).map(|(wrote, _)| wrote)
 }
 
-/// Build Desktop's `Profile` (`profiles/<id>.json.gz`) and `Positions` (`profiles/<id>.pos.gz`)
-/// directly from a [`SyncedBookAnalysis`].
-fn materialize_desktop_profile(a: &SyncedBookAnalysis, hist_path: &Path) -> Result<(), String> {
-    let mut word_totals: HashMap<String, u32> = HashMap::new();
-    let mut char_totals: HashMap<char, u32> = HashMap::new();
-    let mut pos_sections: Vec<PosSection> = Vec::with_capacity(a.sections.len());
-    let mut per_section_words: Vec<Vec<(String, u32)>> = Vec::with_capacity(a.sections.len());
-    let mut running = 0u64;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hanstat::extract::Section;
 
-    for sec in &a.sections {
-        for (ch, &cnt) in sec.chars.chars().zip(&sec.char_counts) {
-            *char_totals.entry(ch).or_default() += cnt;
-        }
-        let mut sec_w = 0u64;
-        let mut pairs = Vec::with_capacity(sec.words.len() / 2);
-        for &[idx, n] in sec.words.as_chunks::<2>().0 {
-            let Some(w) = a.strings.get(idx as usize) else {
-                continue;
-            };
-            if n == 0 {
-                continue;
-            }
-            sec_w += u64::from(n);
-            *word_totals.entry(w.clone()).or_default() += n;
-            pairs.push((w.clone(), n));
-        }
-        pos_sections.push(PosSection {
-            href: sec.href.clone(),
-            start: running,
-            words: sec_w,
-        });
-        running += sec_w;
-        per_section_words.push(pairs);
-    }
-
-    let mut words: Vec<(String, u32)> = word_totals.into_iter().collect();
-    words.sort_unstable_by(|x, y| y.1.cmp(&x.1).then_with(|| x.0.cmp(&y.0)));
-    let mut chars: Vec<(char, u32)> = char_totals.into_iter().collect();
-    chars.sort_unstable_by(|x, y| y.1.cmp(&x.1).then_with(|| x.0.cmp(&y.0)));
-
-    let word_index: HashMap<&str, usize> = words
-        .iter()
-        .enumerate()
-        .map(|(i, (w, _))| (w.as_str(), i))
-        .collect();
-    let mut pos_words: Vec<Vec<(u32, u32)>> = vec![Vec::new(); words.len()];
-    for (sec_idx, pairs) in per_section_words.iter().enumerate() {
-        for (w, n) in pairs {
-            if let Some(&wi) = word_index.get(w.as_str()) {
-                pos_words[wi].push((sec_idx as u32, *n));
-            }
+    fn section(href: &str, kind: SectionKind) -> Section {
+        Section {
+            label: href.into(),
+            href: Some(href.into()),
+            kind,
+            paragraphs: vec!["他去学校。".into()],
         }
     }
 
-    let mut names = a.auto_names.clone();
-    for sec in &a.sections {
-        for &[idx, _] in sec.proper_names.as_chunks::<2>().0 {
-            if let Some(w) = a.strings.get(idx as usize) {
-                names.push(w.clone());
-            }
-        }
-    }
-    names.sort_unstable();
-    names.dedup();
-
-    let prof = Profile {
-        format: profile::FORMAT,
-        id: a.book_id.clone(),
-        variant: if a.variant.is_empty() {
-            "Unknown".to_owned()
-        } else {
-            a.variant.clone()
-        },
-        segmenter: a.meta.analyzer_kind().label().to_owned(),
-        words,
-        names,
-        chars: Some(chars),
-    };
-    let digest = prof.digest();
-    prof.save(&profile::path_in(hist_path, &a.book_id))?;
-    let positions = Positions {
-        sections: pos_sections,
-        words: pos_words,
-    };
-    positions.save(&profile::positions_path_in(hist_path, &a.book_id), digest)?;
-
-    // Also update the matching History entry's summary stats if it exists and had none.
-    let (mut hist, _) = History::load_from(hist_path.to_path_buf());
-    if let Some(entry) = hist.find(&a.book_id).cloned()
-        && entry.stats.words_total == 0
-    {
-        let lang = Lang::from_code(&a.meta.lang).unwrap_or(Lang::Zh);
-        let words_total: u64 = prof.words.iter().map(|(_, n)| u64::from(*n)).sum();
-        let han_total: u64 = prof
-            .chars
-            .as_ref()
-            .map_or(0, |c| c.iter().map(|(_, n)| u64::from(*n)).sum());
-        let mut updated = entry;
-        updated.stats = HistoryStats {
-            han_total,
-            han_unique: prof.chars.as_ref().map_or(0, |c| c.len() as u64),
-            words_total,
-            words_unique: prof.words.len() as u64,
-            segmenter: a.meta.analyzer_kind().label().to_owned(),
-            language: hanstat::history::RowLanguage::of(lang),
-            ..updated.stats
+    #[test]
+    fn synced_words_replace_local_ones_section_by_section() {
+        let book = Book {
+            title: None,
+            format: "epub",
+            lang: Lang::Zh,
+            locale: None,
+            sections: vec![
+                section("nav.xhtml", SectionKind::Nav),
+                section("a.xhtml", SectionKind::Body),
+            ],
+            notes: Vec::new(),
+            cover: None,
         };
-        let _ = hist.refresh(updated);
+        let mut stats = vec![hanstat::analyze::SectionStats::default(); 2];
+        stats[1].sentences = 1;
+        stats[1].words.insert("学".into(), 1);
+        let mut prep = Prepared {
+            segmenter_kind: SegmenterKind::Jieba,
+            variant: hanstat::script::Variant::Simplified,
+            folding_note: None,
+            stats,
+            user_words: 0,
+            auto_names: Vec::new(),
+            known_words: Vec::new(),
+            cached: false,
+            llm_note: None,
+        };
+        let mut it = StringInterner::default();
+        let words = it.push_pairs([("学校", 1)]);
+        let mut a = SyncedBookAnalysis {
+            meta: AnalysisMeta {
+                analyzer: "ltp".into(),
+                lang: "zh".into(),
+                ..Default::default()
+            },
+            strings: it.into_strings(),
+            auto_names: vec!["小明".into()],
+            sections: vec![SyncedSection {
+                index: 1,
+                href: Some("other.xhtml".into()),
+                words,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert_eq!(overlay(&book, &mut prep, &a), None);
+        assert!(prep.stats[1].words.contains_key("学"));
+        a.sections[0].href = Some("A.xhtml".into());
+        assert_eq!(overlay(&book, &mut prep, &a), Some(AnalyzerKind::Ltp));
+        assert_eq!(prep.stats[1].words, HashMap::from([("学校".to_owned(), 1)]));
+        assert_eq!(prep.stats[1].sentences, 1);
+        assert_eq!(prep.auto_names, ["小明"]);
     }
-    Ok(())
 }

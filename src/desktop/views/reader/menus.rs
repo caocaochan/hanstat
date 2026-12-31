@@ -74,6 +74,7 @@ pub(super) fn render_reader_context_menu(
     let text_anki = menu.text.clone();
     let ctx_anki = menu.context.clone();
     let para_idx = menu.para_idx;
+    let card_chapter = if menu.in_note { NOTE_CHAPTER } else { ch_idx };
     let book_lang = open.lang;
     let book_id = open.id.clone();
     let book_title = open.title.clone();
@@ -129,14 +130,16 @@ pub(super) fn render_reader_context_menu(
                 },
             )),
         )
-        .child(
-            row("rctx-tts", "Read aloud from here", Icon::ReadAloud).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    this.reader_context_menu = None;
-                    this.start_reader_tts_from_para(para_idx, cx);
-                },
-            )),
-        )
+        .when(!menu.in_note, |d| {
+            d.child(
+                row("rctx-tts", "Read aloud from here", Icon::ReadAloud).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.reader_context_menu = None;
+                        this.start_reader_tts_from_para(para_idx, cx);
+                    },
+                )),
+            )
+        })
         .child(
             row("rctx-tr", "Translate passage", Icon::Translate).on_click(cx.listener(
                 move |this, _, _, cx| {
@@ -151,7 +154,7 @@ pub(super) fn render_reader_context_menu(
                 },
             )),
         )
-        .when(menu.saved_item_id.is_none(), |d| {
+        .when(menu.saved_item_id.is_none() && !menu.in_note, |d| {
             d.child(
                 row("rctx-ps", "Save passage", Icon::SavePassage).on_click(cx.listener(
                     move |this, _, _, cx| {
@@ -200,15 +203,10 @@ pub(super) fn render_reader_context_menu(
                 )),
             )
             .child(
-                row("rctx-del-ps", "Remove saved passage", Icon::Delete).on_click(cx.listener(
+                row("rctx-del-ps", "Delete saved passage", Icon::Delete).on_click(cx.listener(
                     move |this, _, _, cx| {
                         this.reader_context_menu = None;
-                        this.request_delete_saved_item(
-                            del_book.clone(),
-                            del_id.clone(),
-                            false,
-                            cx,
-                        );
+                        this.request_delete_saved_item(del_book.clone(), del_id.clone(), false, cx);
                     },
                 )),
             )
@@ -221,7 +219,7 @@ pub(super) fn render_reader_context_menu(
                         text_anki.clone(),
                         ctx_anki.clone(),
                         String::new(),
-                        Some(ch_idx),
+                        Some(card_chapter),
                         Some(para_idx),
                         cx,
                     );
@@ -355,15 +353,16 @@ pub(super) fn render_note_editor_modal(
                                 false,
                                 app_th,
                             )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.reader_note_editor = None;
-                                this.request_delete_saved_item(
-                                    del_book.clone(),
-                                    del_item.clone(),
-                                    del_is_bm,
-                                    cx,
-                                );
-                            })),
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.request_delete_saved_item(
+                                        del_book.clone(),
+                                        del_item.clone(),
+                                        del_is_bm,
+                                        cx,
+                                    );
+                                },
+                            )),
                         )
                         .child(
                             div()
@@ -379,10 +378,12 @@ pub(super) fn render_note_editor_modal(
                                         false,
                                         app_th,
                                     )
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.reader_note_editor = None;
-                                        cx.notify();
-                                    })),
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.reader_note_editor = None;
+                                            cx.notify();
+                                        },
+                                    )),
                                 )
                                 .child(
                                     button(
@@ -393,9 +394,11 @@ pub(super) fn render_note_editor_modal(
                                         false,
                                         app_th,
                                     )
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.save_saved_item_note(cx);
-                                    })),
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.save_saved_item_note(cx);
+                                        },
+                                    )),
                                 ),
                         )
                 }),
@@ -409,21 +412,17 @@ pub(super) fn render_delete_confirm_modal(
     cx: &mut Context<YeduApp>,
 ) -> impl IntoElement {
     let has_note = !del.note.trim().is_empty();
-    let title = match (del.is_bookmark, has_note) {
-        (true, true) => "Delete bookmark with note?",
-        (true, false) => "Delete bookmark?",
-        (false, true) => "Delete saved passage with note?",
-        (false, false) => "Delete saved passage?",
+    let title = if del.is_bookmark {
+        "Delete bookmark?"
+    } else {
+        "Delete saved passage?"
     };
     let subtitle = match (del.is_bookmark, has_note) {
         (true, true) => {
-            "This bookmark has a private note attached. You can clear only the note, or remove the bookmark and its note:"
+            "This bookmark has a private note attached. You can clear only the note, or delete the bookmark and its note."
         }
-        (true, false) => "Remove this bookmark from the book?",
-        (false, true) => {
-            "This item has a private note attached. Removing it will also delete the note:"
-        }
-        (false, false) => "Remove this saved passage from the book?",
+        (false, true) => "The attached note will be deleted too.",
+        (_, false) => "",
     };
     div()
         .id("reader-del-confirm-backdrop")
@@ -454,12 +453,14 @@ pub(super) fn render_delete_confirm_modal(
                         .text_color(rth.text())
                         .child(title),
                 )
-                .child(
-                    div()
-                        .text_size(gpui::rems(12.0 / 16.0))
-                        .text_color(rth.subtle())
-                        .child(subtitle),
-                )
+                .when(!subtitle.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .text_size(gpui::rems(12.0 / 16.0))
+                            .text_color(rth.subtle())
+                            .child(subtitle),
+                    )
+                })
                 .when(!del.excerpt.trim().is_empty(), |d| {
                     d.child(
                         div()
@@ -493,7 +494,7 @@ pub(super) fn render_delete_confirm_modal(
                         .child(
                             button(
                                 "del-conf-cancel",
-                                "Keep",
+                                "Cancel",
                                 None,
                                 ButtonVariant::Ghost,
                                 false,
@@ -514,9 +515,11 @@ pub(super) fn render_delete_confirm_modal(
                                     false,
                                     app_th,
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.clear_note_from_delete_confirm(cx);
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.clear_note_from_delete_confirm(cx);
+                                    },
+                                )),
                             )
                         })
                         .child(
@@ -525,7 +528,7 @@ pub(super) fn render_delete_confirm_modal(
                                 if del.is_bookmark {
                                     "Delete bookmark"
                                 } else {
-                                    "Delete"
+                                    "Delete passage"
                                 },
                                 Some(Icon::Delete),
                                 ButtonVariant::Danger,

@@ -1157,6 +1157,7 @@ private fun YeduApp(
                     ReaderScreen(
                     book = selectedBook,
                     native = session,
+                    model = offlineLibrary,
                     position = position,
                     showSaved = savedItem,
                     reviewSentence = review.sentenceReturn?.takeIf { it.bookId == (imported?.id ?: selectedBook.id) }?.let { it.chapter to it.sentence },
@@ -1182,6 +1183,7 @@ private fun YeduApp(
                     vocabMatcher = offlineLibrary.currentVocabMatcher(),
                     ankiState = offlineLibrary.anki,
                     onRefreshAnki = offlineLibrary::refreshAnkiConnection,
+                    onSavedItemsChanged = offlineLibrary::savedItemsChanged,
                     onCheckAnkiDuplicate = { word, lang -> offlineLibrary.hasAnkiDuplicate(word, lang) },
                     onAddAnkiNoteFields = { lang, f, h, ctx, force ->
                         offlineLibrary.addAnkiNoteFields(lang, f, h, ctx, force)

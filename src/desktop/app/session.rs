@@ -50,26 +50,7 @@ impl YeduApp {
                     index: *ch_idx,
                 }
                 .scroll(chapter, block_end);
-                let mut gained = 0u64;
-                for blk in &chapter.blocks[hw..block_end] {
-                    match blk {
-                        crate::store::ChapterBlock::Heading {
-                            text, uncounted, ..
-                        } if !*uncounted => {
-                            gained += crate::reader_state::count_counted_chars(text, open.lang);
-                        }
-                        crate::store::ChapterBlock::Paragraph {
-                            para_idx,
-                            uncounted,
-                            ..
-                        } if !*uncounted => {
-                            if let Some(p) = chapter.paragraphs.get(*para_idx) {
-                                gained += crate::reader_state::count_counted_chars(p, open.lang);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
+                let gained = chapter.counted_in(&chapter.blocks[hw..block_end], open.lang);
                 self.reader_timer.add_chars(gained);
             }
             self.reader_timer
@@ -627,11 +608,7 @@ impl YeduApp {
         cx.notify();
     }
 
-    pub fn request_remove_sessions(
-        &mut self,
-        info: RemoveSessionConfirm,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn request_remove_sessions(&mut self, info: RemoveSessionConfirm, cx: &mut Context<Self>) {
         if info.session_ids.is_empty() {
             return;
         }

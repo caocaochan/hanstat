@@ -57,10 +57,12 @@ internal fun SavedNotesScreen(
     books: List<ImportedBook>,
     language: BookLanguage,
     onOpen: (ImportedBook, ReaderSavedItem) -> Unit,
+    onChanged: () -> Unit,
 ) {
     val p = LocalYedu.current
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
+    val snackbar = LocalYeduSnackbar.current
     val chinese = language.dictCode == "zh"
     var query by rememberSaveable { mutableStateOf("") }
     var notedOnly by rememberSaveable { mutableStateOf(false) }
@@ -162,10 +164,8 @@ internal fun SavedNotesScreen(
                 ) {
                     row.item.passage?.let { Text(it, color = p.muted, maxLines = 6, overflow = TextOverflow.Ellipsis) }
                     OutlinedTextField(note, { note = it }, Modifier.fillMaxWidth(), minLines = 3, label = { Text("Private note") })
-                    TextButton({
-                        editing = null
-                        deleting = row
-                    }) {
+                    // The note being written stays, for “Cancel”.
+                    TextButton({ deleting = row }) {
                         Text(
                             if (row.item.passage == null) "Delete bookmark" else "Delete saved passage",
                             color = p.red,
@@ -185,8 +185,13 @@ internal fun SavedNotesScreen(
                             null
                         }
                         when (saved) {
-                            true -> { editing = null; revision++ }
-                            false -> error = "This passage was removed meanwhile."
+                            true -> {
+                                editing = null
+                                revision++
+                                onChanged()
+                                snackbar?.showSnackbar("Saved private note")
+                            }
+                            false -> error = "This passage was deleted meanwhile."
                             null -> error = "Couldn’t save changes. Try again."
                         }
                     }
@@ -203,7 +208,7 @@ internal fun SavedNotesScreen(
         var busy by remember(row.item.id) { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { if (!busy) deleting = null },
-            title = { Text(if (isBookmark) "Remove bookmark?" else "Remove saved passage?") },
+            title = { Text(if (isBookmark) "Delete bookmark?" else "Delete saved passage?") },
             text = {
                 PagedColumn(
                     modifier = Modifier.heightIn(max = 420.dp),
@@ -215,9 +220,9 @@ internal fun SavedNotesScreen(
                     if (hasNote) {
                         Text(
                             if (isBookmark) {
-                                "This bookmark has a private note attached. You can clear only the note, or remove the bookmark and its note."
+                                "This bookmark has a private note attached. You can clear only the note, or delete the bookmark and its note."
                             } else {
-                                "The attached note will be removed too."
+                                "The attached note will be deleted too."
                             },
                             color = p.muted,
                         )
@@ -246,7 +251,10 @@ internal fun SavedNotesScreen(
                                     busy = false
                                     if (cleared != null) {
                                         deleting = null
+                                        editing = null
                                         revision++
+                                        onChanged()
+                                        snackbar?.showSnackbar("Cleared bookmark note")
                                     } else {
                                         error = "Couldn’t save changes. Try again."
                                     }
@@ -274,13 +282,16 @@ internal fun SavedNotesScreen(
                             busy = false
                             if (removed != null) {
                                 deleting = null
+                                editing = null
                                 revision++
+                                onChanged()
+                                snackbar?.showSnackbar(if (isBookmark) "Deleted bookmark" else "Deleted saved passage")
                             } else {
-                                error = "Couldn’t remove saved item. Try again."
+                                error = "Couldn’t delete it. Try again."
                             }
                         }
                     },
-                ) { Text(if (isBookmark) "Delete bookmark" else "Remove", color = p.red) }
+                ) { Text(if (isBookmark) "Delete bookmark" else "Delete passage", color = p.red) }
             },
             dismissButton = {
                 TextButton(enabled = !busy, onClick = { deleting = null }) { Text("Cancel") }

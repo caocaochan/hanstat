@@ -1872,17 +1872,23 @@ impl ReaderPrefs {
 #[derive(Clone, Debug)]
 pub enum PageItem {
     ChapterTitle(String),
-    /// The text, its start margin in px (字下げ, Japanese books), and CSS alignment.
-    Heading(String, f32, ParaAlign),
+    /// The text, its start margin in px (字下げ, Japanese books), CSS alignment, and the
+    /// small pictures in it.
+    Heading(String, f32, ParaAlign, Vec<crate::store::LinePicture>),
     Rule,
     Image {
         path: String,
-        fit_page: bool,
-        meta: Option<hanstat_reading_core::chapter::ReaderImage>,
+        /// How large it is shown, px.
+        size: (f32, f32),
+        meta: Option<Box<hanstat_reading_core::chapter::ReaderImage>>,
         space_before: f32,
     },
+    /// Rows of a table: those on this page.
     Table {
         table_idx: usize,
+        rows: Vec<TableRow>,
+        /// Of its columns, px.
+        widths: Vec<f32>,
         space_before: f32,
     },
     Paragraph {
@@ -1898,6 +1904,85 @@ pub enum PageItem {
         /// Which lines of the paragraph these are, if it was measured.
         on_page: Option<PageLines>,
     },
+}
+
+/// A row of a table, or the part of one on this page.
+#[derive(Clone, Debug)]
+pub struct TableRow {
+    pub row: usize,
+    pub cells: Vec<Vec<PageItem>>,
+    /// A header row, shown again above the rest of the table.
+    pub repeated: bool,
+}
+
+/// The size of the text in tables, a multiple of the reader's.
+pub const CELL_SCALE: f32 = 0.92;
+/// The space beside and above the text in a cell, px, and between what is in it.
+pub const CELL_PAD: (f32, f32) = (8.0, 5.0);
+pub const CELL_GAP: f32 = 4.0;
+/// Above and below a table with its frame, px.
+const TABLE_FRAME: f32 = 10.0;
+/// Above and below an image, px.
+pub const IMAGE_PAD: f32 = 4.0;
+
+/// The margins of the blocks around an image, at most 45 % of the page together, px.
+pub fn image_insets(
+    meta: Option<&hanstat_reading_core::chapter::ReaderImage>,
+    page_w: f32,
+    em: f32,
+) -> (f32, f32) {
+    meta.map_or((0.0, 0.0), |m| {
+        block_insets(
+            (m.inset_start, m.inset_end),
+            (m.inset_start_pct, m.inset_end_pct),
+            page_w,
+            em,
+        )
+    })
+}
+
+/// Margins given in em and as parts of the width, at most 45 % of it together, px.
+fn block_insets(em: (f32, f32), pct: (f32, f32), page_w: f32, font_size: f32) -> (f32, f32) {
+    let start = (em.0 * font_size + pct.0 * page_w).max(0.0);
+    let end = (em.1 * font_size + pct.1 * page_w).max(0.0);
+    let fit = (page_w * 0.45 / (start + end).max(1.0)).min(1.0);
+    (start * fit, end * fit)
+}
+
+/// How large an image is shown on a page `max_w` by `page_h`, px, `insets` of the width
+/// taken by the margins around it; `em` is the text size.
+pub fn image_box(
+    natural: (f32, f32),
+    fit_page: bool,
+    meta: Option<&hanstat_reading_core::chapter::ReaderImage>,
+    max_w: f32,
+    insets: f32,
+    page_h: f32,
+    em: f32,
+) -> (f32, f32) {
+    let (nw, nh) = (natural.0.max(1.0), natural.1.max(1.0));
+    let tallest = page_h - 2.0 * IMAGE_PAD;
+    let mut w = if fit_page { max_w } else { nw.min(max_w) };
+    let mut h = if fit_page { tallest } else { tallest * 0.85 };
+    if let Some(m) = meta.filter(|_| !fit_page) {
+        if m.height > 0.0 {
+            h = m.height * em;
+        } else if m.height_pct > 0.0 {
+            h = m.height_pct * page_h;
+        }
+        if m.width > 0.0 {
+            w = m.width * em;
+        } else if m.width_pct > 0.0 {
+            w = m.width_pct * max_w;
+        } else if m.height > 0.0 || m.height_pct > 0.0 {
+            w = max_w;
+        }
+        if m.max_width_pct > 0.0 {
+            w = w.min(m.max_width_pct * max_w);
+        }
+    }
+    let scale = (w.min(max_w - insets) / nw).min(h.min(tallest) / nh);
+    ((nw * scale).max(8.0), (nh * scale).max(8.0))
 }
 
 /// Lines of a paragraph on one page.
@@ -1917,6 +2002,8 @@ pub struct MeasuredPara {
     /// px.
     pub line_h: f32,
     pub keep: std::sync::Arc<[Range<usize>]>,
+    /// The lines beside a drop cap, which stay on one page.
+    pub together: usize,
 }
 
 /// One line: its bytes in the paragraph.
@@ -1928,38 +2015,27 @@ pub struct MeasuredLine {
     pub hyphen: bool,
 }
 
-/// How many of a paragraph's remaining `lines` go on a page with room for
-/// `fit`. Not one line alone on either page, and no hyphen before the page is
-/// turned (`latinreq` §5.5) where one line less avoids it. `0`: none, the
-/// next page takes them.
-fn lines_for_page(lines: &[MeasuredLine], fit: usize, first: bool, page_empty: bool) -> usize {
-    if lines.len() <= fit {
-        return lines.len();
-    }
-    let mut k = fit;
-    if lines.len() - k == 1 {
-        k = k.saturating_sub(1);
-    }
-    let least = if first { 2 } else { 1 };
-    if k > least && lines[k - 1].hyphen && !lines[k - 2].hyphen {
-        k -= 1;
-    }
-    if k < least {
-        k = 0;
-    }
-    if page_empty {
-        k.max(fit.min(1)).max(1)
-    } else {
-        k
-    }
-}
-
 /// One paginated page inside a chapter, with exact character counts for stats.
 #[derive(Clone, Debug)]
 pub struct PageSlice {
     pub items: Vec<PageItem>,
     pub chars_before: u64,
     pub chars_on_page: u64,
+}
+
+impl PageSlice {
+    /// What is on the page in reading order, with what is in the cells of tables
+    /// for the tables. Repeated header rows are left out.
+    pub fn leaves(&self) -> impl Iterator<Item = &PageItem> {
+        self.items.iter().flat_map(|item| {
+            let (own, rows) = match item {
+                PageItem::Table { rows, .. } => (None, rows.as_slice()),
+                _ => (Some(item), &[][..]),
+            };
+            let cells = rows.iter().filter(|r| !r.repeated).flat_map(|r| &r.cells);
+            own.into_iter().chain(cells.flatten())
+        })
+    }
 }
 
 /// Where the reader is, to the character. The size of a page can change, with
@@ -2182,6 +2258,396 @@ pub fn resolved_paragraph_gap(font_size: f32, paragraph_spacing: Option<f32>) ->
         .unwrap_or_else(|| (font_size * 0.65).clamp(10.0, 20.0))
 }
 
+/// The pages of a chapter while they are filled.
+#[derive(Default)]
+struct Page {
+    done: Vec<PageSlice>,
+    items: Vec<PageItem>,
+    /// How much of the page is taken, px.
+    h: f32,
+    chars: u64,
+    before: u64,
+}
+
+impl Page {
+    fn flush(&mut self) {
+        if !self.items.is_empty() {
+            self.done.push(PageSlice {
+                items: std::mem::take(&mut self.items),
+                chars_before: self.before,
+                chars_on_page: self.chars,
+            });
+            self.before += std::mem::take(&mut self.chars);
+            self.h = 0.0;
+        }
+    }
+}
+
+/// How wide a table is on a page `page_w` wide, within its margins.
+pub fn table_width(
+    table: &hanstat_reading_core::chapter::ReaderTable,
+    page_w: f32,
+    font_size: f32,
+) -> f32 {
+    let (start, end) = table_insets(table, page_w, font_size);
+    page_w - start - end
+}
+
+/// The margins of a table, at most 45 % of the page together.
+pub fn table_insets(
+    table: &hanstat_reading_core::chapter::ReaderTable,
+    page_w: f32,
+    font_size: f32,
+) -> (f32, f32) {
+    block_insets(
+        (table.inset_start, table.inset_end),
+        (table.inset_start_pct, table.inset_end_pct),
+        page_w,
+        font_size,
+    )
+}
+
+/// The part of a table that goes on the page being filled.
+struct TablePart {
+    table_idx: usize,
+    widths: Vec<f32>,
+    space_before: f32,
+    rows: Vec<TableRow>,
+    head: Vec<TableRow>,
+    head_h: f32,
+}
+
+impl TablePart {
+    fn cell_widths(
+        &self,
+        table: &hanstat_reading_core::chapter::ReaderTable,
+        row: usize,
+    ) -> Vec<f32> {
+        cell_widths(table, row, &self.widths)
+    }
+
+    fn finish(&mut self, page: &mut Page) {
+        if self.rows.iter().any(|r| !r.repeated) {
+            page.items.push(PageItem::Table {
+                table_idx: self.table_idx,
+                rows: std::mem::take(&mut self.rows),
+                widths: self.widths.clone(),
+                space_before: std::mem::take(&mut self.space_before),
+            });
+        }
+        self.rows.clear();
+    }
+
+    /// Go on at the top of the next page, below the header rows.
+    fn next_page(&mut self, page: &mut Page) {
+        let begun = !self.rows.is_empty();
+        self.finish(page);
+        page.flush();
+        self.space_before = 0.0;
+        page.h = TABLE_FRAME;
+        if begun {
+            self.rows.clone_from(&self.head);
+            page.h += self.head_h;
+        }
+    }
+}
+
+/// The widths of the cells of a row, px.
+pub fn cell_widths(
+    table: &hanstat_reading_core::chapter::ReaderTable,
+    row: usize,
+    columns: &[f32],
+) -> Vec<f32> {
+    let mut at = 0;
+    let cells = table.rows.get(row).map_or(&[][..], |r| &r.cells);
+    cells
+        .iter()
+        .map(|c| {
+            let end = (at + c.colspan.max(1) as usize).min(columns.len());
+            let w = columns[at.min(end)..end].iter().sum();
+            at = end;
+            w
+        })
+        .collect()
+}
+
+fn count_items(cells: &[Vec<PageItem>], lang: Lang) -> u64 {
+    cells
+        .iter()
+        .flatten()
+        .map(|item| match item {
+            PageItem::Paragraph {
+                text,
+                uncounted: false,
+                spoiler: false,
+                ..
+            } => count_counted_chars(text, lang),
+            _ => 0,
+        })
+        .sum()
+}
+
+/// What sets the content of a table's cells.
+pub struct CellFlow<'a> {
+    pub chapter: &'a ChapterView,
+    pub lang: Lang,
+    pub font_size: f32,
+    pub line_h: f32,
+    pub page_h: f32,
+}
+
+type Measure<'m> = dyn FnMut(usize, f32) -> Option<MeasuredPara> + 'm;
+
+impl CellFlow<'_> {
+    /// An image on a page or in a cell `width` wide, and its height with the space around it.
+    fn image(&self, block: &ChapterBlock, width: f32) -> (PageItem, f32) {
+        let ChapterBlock::Image {
+            path,
+            fit_page,
+            size,
+            meta,
+            ..
+        } = block
+        else {
+            return (PageItem::Rule, 0.0);
+        };
+        let (start, end) = image_insets(meta.as_deref(), width, self.font_size);
+        let size = image_box(
+            size.unwrap_or((width * 0.9, self.page_h * 0.45)),
+            *fit_page,
+            meta.as_deref(),
+            width,
+            start + end,
+            self.page_h,
+            self.font_size,
+        );
+        let item = PageItem::Image {
+            path: path.clone(),
+            size,
+            meta: meta.clone(),
+            space_before: 0.0,
+        };
+        (item, size.1 + 2.0 * IMAGE_PAD)
+    }
+
+    /// [`Self::image`] with a margin above it.
+    pub fn image_item(&self, block: &ChapterBlock, width: f32, space: f32) -> PageItem {
+        let mut item = self.image(block, width).0;
+        if let PageItem::Image { space_before, .. } = &mut item {
+            *space_before = space;
+        }
+        item
+    }
+
+    /// The whole of a table, for a page without an end.
+    pub fn table(&self, table_idx: usize, width: f32) -> Option<PageItem> {
+        let table = self.chapter.tables.get(table_idx)?;
+        let cells = self.chapter.table_cells.get(table_idx)?;
+        let widths = table.column_widths(
+            table_width(table, width, self.font_size),
+            self.font_size * CELL_SCALE,
+            CELL_PAD.0 * 2.0,
+        );
+        let rows = cells.iter().enumerate().map(|(row, cells)| TableRow {
+            row,
+            cells: self
+                .row(
+                    cells,
+                    &cell_widths(table, row, &widths),
+                    &|_| f32::INFINITY,
+                    &mut |_, _| None,
+                )
+                .into_iter()
+                .next()
+                .unwrap_or_default()
+                .0,
+            repeated: false,
+        });
+        Some(PageItem::Table {
+            table_idx,
+            rows: rows.collect(),
+            widths,
+            space_before: 0.0,
+        })
+    }
+
+    /// A row of cells cut where the page ends: for each page its cells and its
+    /// height. `room`: how much there is on the page the row begins on (0) and
+    /// on each after it.
+    fn row(
+        &self,
+        cells: &[Vec<ChapterBlock>],
+        widths: &[f32],
+        room: &dyn Fn(usize) -> f32,
+        measure: &mut Measure,
+    ) -> Vec<(Vec<Vec<PageItem>>, f32)> {
+        let frame = CELL_PAD.1 * 2.0 + 1.0;
+        let cut: Vec<Vec<(Vec<PageItem>, f32)>> = cells
+            .iter()
+            .zip(widths)
+            .map(|(cell, w)| {
+                let w = (w - CELL_PAD.0 * 2.0 - 1.0).max(self.font_size * 2.0);
+                self.cell(cell, w, &|k| room(k) - frame, measure)
+            })
+            .collect();
+        let pages = cut.iter().map(Vec::len).max().unwrap_or(0).max(1);
+        (0..pages)
+            .map(|k| {
+                let on_page = || cut.iter().map(|c| c.get(k));
+                let least = self.line_h * CELL_SCALE;
+                let h = on_page().flatten().map(|p| p.1).fold(least, f32::max);
+                let cells = on_page().map(|p| p.map(|p| p.0.clone()).unwrap_or_default());
+                (cells.collect(), h + frame)
+            })
+            .collect()
+    }
+
+    fn cell(
+        &self,
+        blocks: &[ChapterBlock],
+        width: f32,
+        room: &dyn Fn(usize) -> f32,
+        measure: &mut Measure,
+    ) -> Vec<(Vec<PageItem>, f32)> {
+        let mut done: Vec<(Vec<PageItem>, f32)> = Vec::new();
+        let (mut items, mut h) = (Vec::new(), 0.0);
+        for block in blocks {
+            let ChapterBlock::Paragraph {
+                para_idx,
+                uncounted,
+                spoiler,
+            } = block
+            else {
+                if matches!(block, ChapterBlock::Image { .. }) {
+                    let (item, image_h) = self.image(block, width);
+                    if h + image_h > room(done.len()) && !(items.is_empty() && !done.is_empty()) {
+                        done.push((std::mem::take(&mut items), std::mem::take(&mut h)));
+                    }
+                    items.push(item);
+                    h += image_h + CELL_GAP;
+                }
+                continue;
+            };
+            let text = self
+                .chapter
+                .paragraphs
+                .get(*para_idx)
+                .map_or("", String::as_str);
+            let set = measure(*para_idx, width).filter(|m| !m.lines.is_empty());
+            let measured = set.is_some();
+            let set = set.unwrap_or_else(|| self.estimate(text, width));
+            let mut from = 0;
+            while from < set.lines.len() {
+                let fit = ((room(done.len()) - h + 0.5) / set.line_h).max(0.0) as usize;
+                // A page takes at least a line, or there would be no end.
+                let least = usize::from(items.is_empty() && !done.is_empty());
+                let n = fit.max(least).min(set.lines.len() - from);
+                if n > 0 {
+                    let (start, end) = (set.lines[from].start, set.lines[from + n - 1].end);
+                    items.push(PageItem::Paragraph {
+                        text: text[start..end].to_owned(),
+                        para_idx: *para_idx,
+                        byte_offset: start,
+                        indent: from == 0,
+                        uncounted: *uncounted,
+                        spoiler: *spoiler,
+                        space_before: 0.0,
+                        on_page: measured.then(|| PageLines {
+                            lines: from..from + n,
+                            width,
+                            keep: std::sync::Arc::clone(&set.keep),
+                        }),
+                    });
+                    h += n as f32 * set.line_h;
+                    from += n;
+                }
+                if from < set.lines.len() {
+                    done.push((std::mem::take(&mut items), std::mem::take(&mut h)));
+                }
+            }
+            h += CELL_GAP;
+        }
+        if !items.is_empty() || done.is_empty() {
+            done.push((items, h));
+        }
+        for part in &mut done {
+            // The gap follows only what something follows.
+            if part.0.len() > 1 || part.1 > 0.0 {
+                part.1 = (part.1 - CELL_GAP).max(0.0);
+            }
+        }
+        done
+    }
+
+    /// The lines of a paragraph in a cell where it can't be set.
+    fn estimate(&self, text: &str, width: f32) -> MeasuredPara {
+        let size = self.font_size * CELL_SCALE;
+        let mut lines = Vec::new();
+        let mut rest = text.to_owned();
+        while !rest.is_empty() {
+            let start = text.len() - rest.len();
+            let (head, tail) =
+                split_paragraph_for_lines(&rest, 0.0, 1, width, size, self.lang.is_latin());
+            lines.push(MeasuredLine {
+                start,
+                end: start + head.len(),
+                hyphen: false,
+            });
+            rest = tail;
+        }
+        MeasuredPara {
+            lines,
+            line_h: self.line_h * CELL_SCALE,
+            keep: std::sync::Arc::default(),
+            together: 0,
+        }
+    }
+
+    /// How high a block is on a page `width` wide.
+    fn block_height(&self, block: &ChapterBlock, width: f32, measure: &mut Measure) -> f32 {
+        match block {
+            ChapterBlock::Image { .. } => self.image(block, width).1,
+            ChapterBlock::Table(at) => {
+                let table = &self.chapter.tables[*at];
+                let widths = table.column_widths(
+                    table_width(table, width, self.font_size),
+                    self.font_size * CELL_SCALE,
+                    CELL_PAD.0 * 2.0,
+                );
+                let rows = self.chapter.table_cells.get(*at).into_iter().flatten();
+                TABLE_FRAME
+                    + rows
+                        .enumerate()
+                        .map(|(row, cells)| {
+                            let widths = cell_widths(table, row, &widths);
+                            self.row(cells, &widths, &|_| f32::INFINITY, measure)[0].1
+                        })
+                        .sum::<f32>()
+            }
+            ChapterBlock::Paragraph { para_idx, .. } => {
+                let lay = self.chapter.layout_of(*para_idx);
+                let sides = (lay.start_em + lay.end_em) * self.font_size
+                    + (lay.start_pct + lay.end_pct) * width;
+                let inner = (width - sides.min(width * 0.45)).max(self.font_size * 2.0);
+                let text = self
+                    .chapter
+                    .paragraphs
+                    .get(*para_idx)
+                    .map_or("", String::as_str);
+                let h = match measure(*para_idx, inner).filter(|m| !m.lines.is_empty()) {
+                    Some(set) => set.lines.len() as f32 * set.line_h,
+                    None => {
+                        estimate_wrapped_lines(text, 0.0, inner, self.font_size) as f32
+                            * self.line_h
+                    }
+                };
+                h + (lay.pad_top + lay.pad_bottom) * self.font_size
+            }
+            ChapterBlock::Heading { .. } | ChapterBlock::Rule => 20.0,
+        }
+    }
+}
+
 /// Paginate a chapter into pages sized cleanly to `(content_w, content_h)` so
 /// every page fills the full viewport height without vertical scrollbars.
 #[cfg(test)]
@@ -2227,27 +2693,13 @@ pub fn paginate_chapter_with_ko_indent(
     let usable_h = content_h.max(line_h);
     let usable_w = content_w.max(220.0);
 
-    let mut pages: Vec<PageSlice> = Vec::new();
-    let mut cur_items: Vec<PageItem> = Vec::new();
-    let mut cur_h = 0.0_f32;
-    let mut cur_chars = 0u64;
-    let mut total_before = 0u64;
-
-    let flush_page = |pages: &mut Vec<PageSlice>,
-                      cur_items: &mut Vec<PageItem>,
-                      cur_h: &mut f32,
-                      cur_chars: &mut u64,
-                      total_before: &mut u64| {
-        if !cur_items.is_empty() {
-            pages.push(PageSlice {
-                items: std::mem::take(cur_items),
-                chars_before: *total_before,
-                chars_on_page: *cur_chars,
-            });
-            *total_before += *cur_chars;
-            *cur_chars = 0;
-            *cur_h = 0.0;
-        }
+    let mut page = Page::default();
+    let flow = CellFlow {
+        chapter,
+        lang,
+        font_size,
+        line_h,
+        page_h: usable_h,
     };
 
     // Optional chapter title header on page 1 (only when the spine document
@@ -2259,42 +2711,48 @@ pub fn paginate_chapter_with_ko_indent(
         .filter(|s| !s.is_empty())
     {
         let title_h = font_size + 26.0;
-        cur_items.push(PageItem::ChapterTitle(header.to_owned()));
-        cur_h += title_h + para_gap;
+        page.items.push(PageItem::ChapterTitle(header.to_owned()));
+        page.h += title_h + para_gap;
     }
 
     // Follow EPUB page breaks for all languages (removing the ja||latin restriction).
     let own_layout = lang.is_ja() || lang.is_latin();
     for (bi, blk) in chapter.blocks.iter().enumerate() {
-        if !cur_items.is_empty() && chapter.page_breaks.binary_search(&bi).is_ok() {
-            flush_page(
-                &mut pages,
-                &mut cur_items,
-                &mut cur_h,
-                &mut cur_chars,
-                &mut total_before,
-            );
+        if !page.items.is_empty() && chapter.page_breaks.binary_search(&bi).is_ok() {
+            page.flush();
+        }
+        // A figure and its caption, and what else the book keeps together, on one page.
+        let group = chapter.keep_group(blk);
+        if group > 0
+            && !page.items.is_empty()
+            && (bi == 0 || chapter.keep_group(&chapter.blocks[bi - 1]) != group)
+        {
+            let together = chapter.blocks[bi..]
+                .iter()
+                .take_while(|b| chapter.keep_group(b) == group);
+            let h: f32 = together
+                .map(|b| flow.block_height(b, usable_w, measure) + para_gap)
+                .sum::<f32>()
+                - para_gap;
+            if h <= usable_h && page.h + h > usable_h {
+                page.flush();
+            }
         }
         match blk {
             ChapterBlock::Rule => {
                 let rh = 20.0;
-                if !cur_items.is_empty() && cur_h + rh > usable_h {
-                    flush_page(
-                        &mut pages,
-                        &mut cur_items,
-                        &mut cur_h,
-                        &mut cur_chars,
-                        &mut total_before,
-                    );
+                if !page.items.is_empty() && page.h + rh > usable_h {
+                    page.flush();
                 }
-                cur_items.push(PageItem::Rule);
-                cur_h += rh + para_gap;
+                page.items.push(PageItem::Rule);
+                page.h += rh + para_gap;
             }
             ChapterBlock::Heading {
                 text,
                 uncounted,
                 start_em,
                 align,
+                pictures,
             } => {
                 let start = if own_layout && *align == ParaAlign::Start {
                     start_em * font_size
@@ -2308,97 +2766,128 @@ pub fn paginate_chapter_with_ko_indent(
                     font_size + 3.0,
                 );
                 let hh = lines as f32 * (font_size + 3.0) * 1.35 + 14.0;
-                if !cur_items.is_empty() && cur_h + hh + line_h * 2.0 > usable_h {
-                    flush_page(
-                        &mut pages,
-                        &mut cur_items,
-                        &mut cur_h,
-                        &mut cur_chars,
-                        &mut total_before,
-                    );
+                if !page.items.is_empty() && page.h + hh + line_h * 2.0 > usable_h {
+                    page.flush();
                 }
-                cur_items.push(PageItem::Heading(text.clone(), start, *align));
-                cur_h += hh + para_gap;
+                let item = PageItem::Heading(text.clone(), start, *align, pictures.clone());
+                page.items.push(item);
+                page.h += hh + para_gap;
                 if !*uncounted {
-                    cur_chars += count_counted_chars(text, lang);
+                    page.chars += count_counted_chars(text, lang);
                 }
             }
-            ChapterBlock::Image { path, fit_page } => {
-                let meta = chapter.image_meta.get(&bi).cloned();
+            ChapterBlock::Image { meta, .. } => {
                 let book_space = meta.as_ref().map_or(0.0, |m| {
                     (m.space_before * font_size)
                         .max(m.space_before_pct * usable_w)
                         .min(usable_h * 0.35)
                 });
-                let space_before = if cur_items.is_empty() {
-                    if bi == 0 {
-                        (book_space * 0.5).min(usable_h * 0.15)
-                    } else {
-                        0.0
-                    }
-                } else {
+                let mut space_before = if !page.items.is_empty() {
                     (book_space - para_gap).max(0.0)
-                };
-                let est_h = if *fit_page || meta.as_ref().is_some_and(|m| m.fit_page) {
-                    (usable_h * 0.82).min(540.0)
-                } else if let Some(m) = &meta {
-                    if m.height > 0.0 {
-                        (m.height * font_size).min(usable_h * 0.85)
-                    } else if m.height_pct > 0.0 {
-                        (m.height_pct * usable_h).min(usable_h * 0.85)
-                    } else if m.width_pct > 0.0 {
-                        (m.width_pct * usable_w * 0.55).clamp(font_size * 2.5, usable_h * 0.55)
-                    } else {
-                        (usable_h * 0.45).min(340.0)
-                    }
+                } else if bi == 0 {
+                    (book_space * 0.5).min(usable_h * 0.15)
                 } else {
-                    (usable_h * 0.45).min(340.0)
+                    0.0
                 };
-                if !cur_items.is_empty() && cur_h + space_before + est_h > usable_h {
-                    flush_page(
-                        &mut pages,
-                        &mut cur_items,
-                        &mut cur_h,
-                        &mut cur_chars,
-                        &mut total_before,
-                    );
+                let (mut item, h) = flow.image(blk, usable_w);
+                if page.h + space_before + h > usable_h {
+                    if !page.items.is_empty() {
+                        page.flush();
+                    }
+                    space_before = 0.0;
                 }
-                cur_items.push(PageItem::Image {
-                    path: path.clone(),
-                    fit_page: *fit_page || meta.as_ref().is_some_and(|m| m.fit_page),
-                    meta,
-                    space_before: if cur_items.is_empty() { 0.0 } else { space_before },
-                });
-                cur_h += space_before + est_h + para_gap;
+                if let PageItem::Image {
+                    space_before: s, ..
+                } = &mut item
+                {
+                    *s = space_before;
+                }
+                page.items.push(item);
+                page.h += space_before + h + para_gap;
             }
             ChapterBlock::Table(table_idx) => {
-                let tbl = chapter.tables.get(*table_idx);
-                let book_space = tbl.map_or(0.0, |t| {
-                    (t.space_before * font_size)
-                        .max(t.space_before_pct * usable_w)
-                        .min(usable_h * 0.35)
-                });
-                let space_before = if cur_items.is_empty() {
-                    0.0
-                } else {
-                    (book_space - para_gap).max(0.0)
+                let Some((tbl, cells)) = chapter
+                    .tables
+                    .get(*table_idx)
+                    .zip(chapter.table_cells.get(*table_idx))
+                else {
+                    continue;
                 };
-                let rows = tbl.map_or(1, |t| t.rows.len().max(1));
-                let est_h = (rows as f32 * (line_h * 1.15) + 12.0).min(usable_h * 0.9);
-                if !cur_items.is_empty() && cur_h + space_before + est_h > usable_h {
-                    flush_page(
-                        &mut pages,
-                        &mut cur_items,
-                        &mut cur_h,
-                        &mut cur_chars,
-                        &mut total_before,
-                    );
-                }
-                cur_items.push(PageItem::Table {
+                let book_space = (tbl.space_before * font_size)
+                    .max(tbl.space_before_pct * usable_w)
+                    .min(usable_h * 0.35);
+                let widths = tbl.column_widths(
+                    table_width(tbl, usable_w, font_size),
+                    font_size * CELL_SCALE,
+                    CELL_PAD.0 * 2.0,
+                );
+                let mut part = TablePart {
                     table_idx: *table_idx,
-                    space_before: if cur_items.is_empty() { 0.0 } else { space_before },
-                });
-                cur_h += space_before + est_h + para_gap;
+                    widths,
+                    space_before: (book_space - para_gap).max(0.0),
+                    rows: Vec::new(),
+                    head: Vec::new(),
+                    head_h: 0.0,
+                };
+                if page.items.is_empty() {
+                    part.space_before = 0.0;
+                }
+                page.h += part.space_before + TABLE_FRAME;
+                let head_rows = tbl.header_rows();
+                if head_rows > 0 {
+                    // The header rows stay with the first row under them.
+                    let need: f32 = cells[..=head_rows]
+                        .iter()
+                        .enumerate()
+                        .map(|(ri, row)| {
+                            let cell_w = part.cell_widths(tbl, ri);
+                            flow.row(row, &cell_w, &|_| f32::INFINITY, measure)[0].1
+                        })
+                        .sum();
+                    if need > usable_h - page.h && need <= usable_h - TABLE_FRAME {
+                        part.next_page(&mut page);
+                    }
+                }
+                for (ri, row) in cells.iter().enumerate() {
+                    let cell_w = part.cell_widths(tbl, ri);
+                    let whole = flow.row(row, &cell_w, &|_| f32::INFINITY, measure);
+                    let (row_items, h) = whole.into_iter().next().unwrap_or_default();
+                    // Below the header on a page that begins within the table.
+                    let full = usable_h - TABLE_FRAME - part.head_h;
+                    let room = usable_h - page.h;
+                    if h > room && (h <= full || room < line_h * 3.0) {
+                        part.next_page(&mut page);
+                    }
+                    let room = usable_h - page.h;
+                    let rows = if h <= room {
+                        vec![(row_items, h)]
+                    } else {
+                        // Taller than a page: cut between the lines in it.
+                        flow.row(row, &cell_w, &|k| if k == 0 { room } else { full }, measure)
+                    };
+                    for (k, (cells, h)) in rows.into_iter().enumerate() {
+                        if k > 0 {
+                            part.next_page(&mut page);
+                        }
+                        page.chars += count_items(&cells, lang);
+                        page.h += h;
+                        let row = TableRow {
+                            row: ri,
+                            cells,
+                            repeated: false,
+                        };
+                        if ri < head_rows && part.head_h + h < usable_h * 0.3 {
+                            part.head_h += h;
+                            part.head.push(TableRow {
+                                repeated: true,
+                                ..row.clone()
+                            });
+                        }
+                        part.rows.push(row);
+                    }
+                }
+                part.finish(&mut page);
+                page.h += para_gap;
             }
             ChapterBlock::Paragraph {
                 para_idx,
@@ -2415,16 +2904,10 @@ pub fn paginate_chapter_with_ko_indent(
                     let trans_lh = (trans_size * 1.52).round();
                     let lines = estimate_wrapped_lines(text, 0.0, usable_w, trans_size).max(1);
                     let sh = lines as f32 * trans_lh + 6.0;
-                    if !cur_items.is_empty() && cur_h + sh > usable_h {
-                        flush_page(
-                            &mut pages,
-                            &mut cur_items,
-                            &mut cur_h,
-                            &mut cur_chars,
-                            &mut total_before,
-                        );
+                    if !page.items.is_empty() && page.h + sh > usable_h {
+                        page.flush();
                     }
-                    cur_items.push(PageItem::Paragraph {
+                    page.items.push(PageItem::Paragraph {
                         text: text.to_owned(),
                         para_idx: *para_idx,
                         byte_offset: 0,
@@ -2434,7 +2917,7 @@ pub fn paginate_chapter_with_ko_indent(
                         space_before: 0.0,
                         on_page: None,
                     });
-                    cur_h += sh + para_gap;
+                    page.h += sh + para_gap;
                     continue;
                 }
 
@@ -2454,7 +2937,7 @@ pub fn paginate_chapter_with_ko_indent(
                 let book_space = (para_lay.space_before * font_size)
                     .max(para_lay.space_before_pct * usable_w)
                     .min(usable_h * 0.4);
-                let mut space_before = if cur_items.is_empty() {
+                let mut space_before = if page.items.is_empty() {
                     0.0
                 } else {
                     (book_space - para_gap).max(0.0)
@@ -2477,18 +2960,12 @@ pub fn paginate_chapter_with_ko_indent(
                 } else {
                     (2.04, inner_w)
                 };
-                if space_before > 0.0 && !cur_items.is_empty() {
-                    if cur_h + space_before + para_line_h * 2.0 > usable_h {
-                        flush_page(
-                            &mut pages,
-                            &mut cur_items,
-                            &mut cur_h,
-                            &mut cur_chars,
-                            &mut total_before,
-                        );
+                if space_before > 0.0 && !page.items.is_empty() {
+                    if page.h + space_before + para_line_h * 2.0 > usable_h {
+                        page.flush();
                         space_before = 0.0;
                     } else {
-                        cur_h += space_before;
+                        page.h += space_before;
                     }
                 }
                 // What is drawn beside uncounted text without its own left bar takes room.
@@ -2506,16 +2983,23 @@ pub fn paginate_chapter_with_ko_indent(
                     let mut from = 0;
                     while from < set.lines.len() {
                         let rest = &set.lines[from..];
-                        let room = (usable_h - cur_h - extra_pad).max(0.0);
+                        let room = (usable_h - page.h - extra_pad).max(0.0);
                         let fit = ((room + 0.5) / set.line_h).floor() as usize;
-                        let n = lines_for_page(rest, fit, from == 0, cur_items.is_empty());
+                        let hyphens: Vec<bool> = rest.iter().map(|l| l.hyphen).collect();
+                        let n = hanstat_reading_core::typeset::lines_for_page(
+                            &hyphens,
+                            fit,
+                            from == 0,
+                            set.together,
+                            page.items.is_empty(),
+                        );
                         if n > 0 {
                             let start = rest[0].start;
                             let end = rest[n - 1].end;
                             if !*uncounted {
-                                cur_chars += count(end) - count(start);
+                                page.chars += count(end) - count(start);
                             }
-                            cur_items.push(PageItem::Paragraph {
+                            page.items.push(PageItem::Paragraph {
                                 text: text[start..end].to_owned(),
                                 para_idx: *para_idx,
                                 byte_offset: start,
@@ -2529,18 +3013,12 @@ pub fn paginate_chapter_with_ko_indent(
                                     keep: std::sync::Arc::clone(&set.keep),
                                 }),
                             });
-                            cur_h += n as f32 * set.line_h + extra_pad + para_gap;
+                            page.h += n as f32 * set.line_h + extra_pad + para_gap;
                             from += n;
                         }
                         if from < set.lines.len() {
                             space_before = 0.0;
-                            flush_page(
-                                &mut pages,
-                                &mut cur_items,
-                                &mut cur_h,
-                                &mut cur_chars,
-                                &mut total_before,
-                            );
+                            page.flush();
                         }
                     }
                     continue;
@@ -2550,11 +3028,11 @@ pub fn paginate_chapter_with_ko_indent(
                     let lines_needed =
                         estimate_wrapped_lines(&remaining, indent_em(indent), usable_w, font_size);
                     let needed_h = lines_needed as f32 * para_line_h + extra_pad;
-                    if cur_h + needed_h <= usable_h {
+                    if page.h + needed_h <= usable_h {
                         if !*uncounted {
-                            cur_chars += count_counted_chars(&remaining, lang);
+                            page.chars += count_counted_chars(&remaining, lang);
                         }
-                        cur_items.push(PageItem::Paragraph {
+                        page.items.push(PageItem::Paragraph {
                             text: remaining,
                             para_idx: *para_idx,
                             byte_offset: cur_byte_offset,
@@ -2564,11 +3042,11 @@ pub fn paginate_chapter_with_ko_indent(
                             space_before: std::mem::take(&mut space_before),
                             on_page: None,
                         });
-                        cur_h += needed_h + para_gap;
+                        page.h += needed_h + para_gap;
                         break;
                     }
 
-                    let avail_h = (usable_h - cur_h - extra_pad).max(0.0);
+                    let avail_h = (usable_h - page.h - extra_pad).max(0.0);
                     let mut avail_lines = (avail_h / para_line_h).floor() as usize;
                     // Cross-language widow/orphan prevention: never leave a 1-line widow on the next page
                     // when pulling 1 line back still leaves >= 2 lines on this page.
@@ -2589,9 +3067,9 @@ pub fn paginate_chapter_with_ko_indent(
                         );
                         if !head.is_empty() {
                             if !*uncounted {
-                                cur_chars += count_counted_chars(&head, lang);
+                                page.chars += count_counted_chars(&head, lang);
                             }
-                            cur_items.push(PageItem::Paragraph {
+                            page.items.push(PageItem::Paragraph {
                                 text: head,
                                 para_idx: *para_idx,
                                 byte_offset: cur_byte_offset,
@@ -2601,13 +3079,7 @@ pub fn paginate_chapter_with_ko_indent(
                                 space_before: std::mem::take(&mut space_before),
                                 on_page: None,
                             });
-                            flush_page(
-                                &mut pages,
-                                &mut cur_items,
-                                &mut cur_h,
-                                &mut cur_chars,
-                                &mut total_before,
-                            );
+                            page.flush();
                             cur_byte_offset += remaining.len().saturating_sub(tail.len());
                             remaining = tail;
                             indent = false;
@@ -2615,14 +3087,8 @@ pub fn paginate_chapter_with_ko_indent(
                         }
                     }
 
-                    if !cur_items.is_empty() {
-                        flush_page(
-                            &mut pages,
-                            &mut cur_items,
-                            &mut cur_h,
-                            &mut cur_chars,
-                            &mut total_before,
-                        );
+                    if !page.items.is_empty() {
+                        page.flush();
                     } else {
                         // Safety: single page can't fit full paragraph, take max lines for full page
                         let full_lines = (usable_h / line_h).floor().max(1.0) as usize;
@@ -2635,9 +3101,9 @@ pub fn paginate_chapter_with_ko_indent(
                             lang.is_latin(),
                         );
                         if !*uncounted {
-                            cur_chars += count_counted_chars(&head, lang);
+                            page.chars += count_counted_chars(&head, lang);
                         }
-                        cur_items.push(PageItem::Paragraph {
+                        page.items.push(PageItem::Paragraph {
                             text: head,
                             para_idx: *para_idx,
                             byte_offset: cur_byte_offset,
@@ -2647,13 +3113,7 @@ pub fn paginate_chapter_with_ko_indent(
                             space_before: std::mem::take(&mut space_before),
                             on_page: None,
                         });
-                        flush_page(
-                            &mut pages,
-                            &mut cur_items,
-                            &mut cur_h,
-                            &mut cur_chars,
-                            &mut total_before,
-                        );
+                        page.flush();
                         cur_byte_offset += remaining.len().saturating_sub(tail.len());
                         remaining = tail;
                         indent = false;
@@ -2663,22 +3123,16 @@ pub fn paginate_chapter_with_ko_indent(
         }
     }
 
-    flush_page(
-        &mut pages,
-        &mut cur_items,
-        &mut cur_h,
-        &mut cur_chars,
-        &mut total_before,
-    );
+    page.flush();
 
-    if pages.is_empty() {
-        pages.push(PageSlice {
+    if page.done.is_empty() {
+        page.done.push(PageSlice {
             items: vec![PageItem::ChapterTitle(chapter.label.clone())],
             chars_before: 0,
             chars_on_page: 0,
         });
     }
-    pages
+    page.done
 }
 
 /// Find the paginated page index containing `(para_idx, byte_offset)`.
@@ -2689,7 +3143,7 @@ pub fn find_page_for_para_byte(
 ) -> Option<usize> {
     let mut fallback: Option<usize> = None;
     for (pi, page) in pages.iter().enumerate() {
-        for item in &page.items {
+        for item in page.leaves() {
             if let PageItem::Paragraph {
                 para_idx: p,
                 byte_offset: off,
@@ -2714,7 +3168,7 @@ pub fn find_page_for_para_byte(
 /// between two pages (a space cut off at the break) counting for the first.
 pub fn page_of_spoken_byte(pages: &[PageSlice], para_idx: usize, byte: usize) -> Option<usize> {
     let starts = |page: &PageSlice, upto: usize| {
-        page.items.iter().any(|it| {
+        page.leaves().any(|it| {
             matches!(it, PageItem::Paragraph { para_idx: p, byte_offset, .. }
                 if *p == para_idx && *byte_offset <= upto)
         })
@@ -3233,34 +3687,6 @@ mod tests {
     }
 
     #[test]
-    fn a_page_takes_no_lone_line_and_ends_on_no_hyphen() {
-        let lines = |hyphens: &str| -> Vec<MeasuredLine> {
-            hyphens
-                .chars()
-                .enumerate()
-                .map(|(i, c)| MeasuredLine {
-                    start: i,
-                    end: i + 1,
-                    hyphen: c == '-',
-                })
-                .collect()
-        };
-        // All of it fits.
-        assert_eq!(lines_for_page(&lines("..-."), 4, true, false), 4);
-        // Not one line alone on the next page, nor on this one.
-        assert_eq!(lines_for_page(&lines("....."), 4, true, false), 3);
-        assert_eq!(lines_for_page(&lines("....."), 1, true, false), 0);
-        assert_eq!(lines_for_page(&lines("..."), 2, true, false), 0);
-        // The rest of a paragraph from the page before may be one line.
-        assert_eq!(lines_for_page(&lines("....."), 1, false, true), 1);
-        // The page does not end on a hyphen where a line less avoids it.
-        assert_eq!(lines_for_page(&lines("..-.."), 3, true, false), 2);
-        assert_eq!(lines_for_page(&lines(".-..."), 2, true, false), 2);
-        // An empty page always takes something.
-        assert_eq!(lines_for_page(&lines("..."), 0, true, true), 1);
-    }
-
-    #[test]
     fn latin_pagination_avoids_single_line_widow() {
         use crate::store::{ChapterBlock, ParaLayout};
         let long_para = "It is a truth universally acknowledged, that a single man in possession \
@@ -3283,6 +3709,7 @@ mod tests {
                     uncounted: false,
                     start_em: 0.0,
                     align: ParaAlign::Start,
+                    pictures: Vec::new(),
                 },
                 ChapterBlock::Paragraph {
                     para_idx: 0,
@@ -3623,22 +4050,9 @@ mod tests {
         assert_eq!(home, hanstat::models::app_dir());
         let book = "b".repeat(64);
         let mut store = BookmarksStore::default();
-        store.add_passage_with_offsets(
-            &book,
-            1,
-            10,
-            20,
-            "Chapter 2".into(),
-            "江面起雾时".into(),
-        );
+        store.add_passage_with_offsets(&book, 1, 10, 20, "Chapter 2".into(), "江面起雾时".into());
         let ps_id = store.passages[&book][0].id.clone();
-        assert!(store.toggle_bookmark_at(
-            &book,
-            2,
-            40,
-            "Chapter 3".into(),
-            "渡口灯火".into(),
-        ));
+        assert!(store.toggle_bookmark_at(&book, 2, 40, "Chapter 3".into(), "渡口灯火".into(),));
         let bm_id = store.bookmarks[&book][0].id.clone();
         assert!(store.update_note(&book, &bm_id, "remember this".into()));
         // Clearing only the bookmark note keeps the bookmark.
@@ -3694,5 +4108,97 @@ mod tests {
             page_of_place(&large, (0, 270), ReaderLayoutMode::TwoPageSpread),
             2
         );
+    }
+
+    /// The one chapter of a book with `body`, as the reader shows it.
+    fn chapter_of(body: &str) -> ChapterView {
+        let dir = tempfile::tempdir().unwrap();
+        crate::store::tests::spine_epub(dir.path(), body);
+        let path = dir.path().join("novel.epub");
+        let epub =
+            hanstat_reading_core::epub::Epub::open(&path, Default::default(), Default::default())
+                .unwrap();
+        let mut sheets = Default::default();
+        crate::store::build_epub_chapter_view(&epub, 0, &epub.spine[0], Lang::Zh, &mut sheets)
+    }
+
+    #[test]
+    fn tables_go_over_pages_with_all_their_text() {
+        let long = "这一格的字很多，一页放不下。".repeat(60);
+        let rows: String = (0..30)
+            .map(|i| format!("<tr><td>第{i}行</td><td>内容{i}</td></tr>"))
+            .collect();
+        let ch = chapter_of(&format!(
+            "<p>前文。</p><table><tr><th>名字</th><th>说明</th></tr>{rows}\
+             <tr><td>长</td><td>{long}</td></tr></table><p>后文。</p>"
+        ));
+        assert_eq!(ch.blocks.len(), 3);
+        assert_eq!(ch.paragraphs.len(), 2 + 2 * 32);
+        assert!(ch.para_utf16_starts.is_sorted());
+        let pages = paginate_chapter(&ch, Lang::Zh, 480.0, 400.0, 20.0, 1.75, None);
+        assert!(pages.len() > 3);
+        // Every character once, in order, but for the header.
+        let mut shown = vec![String::new(); ch.paragraphs.len()];
+        for item in pages.iter().flat_map(PageSlice::leaves) {
+            if let PageItem::Paragraph {
+                para_idx,
+                byte_offset,
+                text,
+                ..
+            } = item
+            {
+                assert_eq!(shown[*para_idx].len(), *byte_offset);
+                shown[*para_idx].push_str(text);
+            }
+        }
+        assert_eq!(shown, ch.paragraphs);
+        let counted: u64 = pages.iter().map(|p| p.chars_on_page).sum();
+        assert_eq!(counted, ch.counted_in(&ch.blocks, Lang::Zh));
+        let begins: Vec<bool> = pages
+            .iter()
+            .filter_map(|p| match p.items.first()? {
+                PageItem::Table { rows, .. } => Some(rows[0].repeated),
+                _ => None,
+            })
+            .collect();
+        assert!(begins.len() > 1 && begins.iter().all(|r| *r), "{begins:?}");
+        // Each page has a place of its own.
+        for (i, _) in pages.iter().enumerate() {
+            let at = place_of_page(&pages, i).unwrap();
+            assert_eq!(page_of_place(&pages, at, ReaderLayoutMode::SinglePage), i);
+        }
+    }
+
+    #[test]
+    fn what_the_book_keeps_together_is_on_one_page() {
+        let filler = "<p>一段文字。</p>".repeat(5);
+        for lines in 1..8 {
+            let kept = "<p>图注。</p>".repeat(4);
+            let ch = chapter_of(&format!(
+                "{}{filler}<div style=\"break-inside: avoid\">{kept}</div>",
+                "<p>又一段。</p>".repeat(lines)
+            ));
+            let pages = paginate_chapter(&ch, Lang::Zh, 480.0, 400.0, 20.0, 1.75, None);
+            let first = ch.paragraphs.len() - 4;
+            let on = |para: usize| {
+                pages.iter().position(|p| {
+                    p.leaves().any(
+                        |i| matches!(i, PageItem::Paragraph { para_idx, .. } if *para_idx == para),
+                    )
+                })
+            };
+            assert!((first..first + 4).all(|p| on(p) == on(first)), "{lines}");
+        }
+    }
+
+    #[test]
+    fn images_keep_their_shape_within_the_page() {
+        let shown = |natural, fit| image_box(natural, fit, None, 600.0, 0.0, 800.0, 20.0);
+        // Small ones as they are, large ones to fit.
+        assert_eq!(shown((100.0, 50.0), false), (100.0, 50.0));
+        let (w, h) = shown((3000.0, 1500.0), false);
+        assert_eq!((w, h), (600.0, 300.0));
+        let (w, h) = shown((1000.0, 4000.0), true);
+        assert!(h <= 800.0 && (h / w - 4.0).abs() < 0.01);
     }
 }

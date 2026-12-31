@@ -822,6 +822,11 @@ internal class NativePageView(context: Context) : View(context) {
                     return true
                 }
             }
+            val imageLink = onLinkTap?.let { linkedImageAt(e.x, e.y) }
+            if (imageLink != null) {
+                onLinkTap?.invoke(imageLink)
+                return true
+            }
             if (spoilerRanges.isNotEmpty() || (links.isNotEmpty() && onLinkTap != null)) {
                 val tappedOffset = hitTestOffset(e.x, e.y)
                 if (tappedOffset != null) {
@@ -3312,6 +3317,24 @@ internal class NativePageView(context: Context) : View(context) {
             }
         }
         return true
+    }
+
+    /** The link of the image under a finger. */
+    private fun linkedImageAt(viewX: Float, viewY: Float): ReaderLink? {
+        val chapter = laidOut ?: return null
+        val sy = if (chapter.continuous) scrollYFloat else 0f
+        val first = if (chapter.continuous) 0 else (pageIndex - (pageIndex % chapter.pagesPerView)).coerceIn(0, chapter.pages.lastIndex)
+        val last = if (chapter.continuous) 0 else min(first + chapter.pagesPerView - 1, chapter.pages.lastIndex)
+        // Note marks are smaller than a finger.
+        val near = 8f * density
+        for (slot in 0..(last - first)) {
+            val x = viewX - (chapter.marginLeft + slot * (chapter.pageWidth + chapter.columnGap))
+            val y = viewY - chapter.marginTop + sy
+            chapter.pages[first + slot].images.firstOrNull {
+                it.link != null && x >= it.dest.left - near && x <= it.dest.right + near && y >= it.dest.top - near && y <= it.dest.bottom + near
+            }?.let { return it.link }
+        }
+        return null
     }
 
     private fun hitTestOffset(viewX: Float, viewY: Float): Int? {

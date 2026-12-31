@@ -396,6 +396,9 @@ impl History {
         let _ = self.covers().forget(id);
         let _ = std::fs::remove_file(self.profile(id));
         let _ = std::fs::remove_file(self.positions(id));
+        // Its analysis as other devices get it (`sync_backend::synced_analysis`).
+        let synced = self.path.with_file_name("synced-analysis");
+        let _ = std::fs::remove_file(synced.join(format!("{id}.zst")));
         crate::books::delete(&self.books(), id);
     }
 

@@ -60,6 +60,10 @@ impl AnkiLangKnownSync {
         self.total_words() == 0
     }
 
+    fn is_from_other(&self, device: &str) -> bool {
+        !self.is_empty() && self.source_device != device
+    }
+
     pub fn has_signal(&self) -> bool {
         !self.is_empty() || self.cleared
     }
@@ -80,6 +84,10 @@ impl AnkiLangKnownSync {
 pub struct AnkiKnownSync {
     /// Per-language Anki known-word snapshots keyed by BCP-47 tag (`"zh"`, `"ko"`, `"ja"`, `"en"`, ...).
     pub by_lang: BTreeMap<String, AnkiLangKnownSync>,
+    /// When the user cleared the words of other devices here, by language (Unix
+    /// ms). Older ones are not taken back. Stays on this device.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dismissed: BTreeMap<String, u64>,
 }
 
 impl AnkiKnownSync {
@@ -88,9 +96,82 @@ impl AnkiKnownSync {
     }
 
     pub fn total_words(&self) -> usize {
-        self.by_lang.values().map(AnkiLangKnownSync::total_words).sum()
+        self.by_lang
+            .values()
+            .map(AnkiLangKnownSync::total_words)
+            .sum()
+    }
+
+    /// Another device's words for `lang`, when they count here: this device has
+    /// no Anki words of its own for it (`local_tier` is `None`), or a lesser
+    /// analyzer read them. A live collection otherwise speaks for itself, so
+    /// cards forgotten or deleted there don't stay known through a copy.
+    pub fn to_apply(
+        &self,
+        lang: &str,
+        device: &str,
+        local_tier: Option<u8>,
+    ) -> Option<&AnkiLangKnownSync> {
+        self.by_lang.get(lang).filter(|b| {
+            b.is_from_other(device) && local_tier.is_none_or(|t| b.effective_tier() > t)
+        })
+    }
+
+    /// The languages whose words another device than `device` read.
+    pub fn from_others<'a>(
+        &'a self,
+        device: &'a str,
+    ) -> impl Iterator<Item = (&'a String, &'a AnkiLangKnownSync)> {
+        self.by_lang
+            .iter()
+            .filter(move |(_, b)| b.is_from_other(device))
+    }
+
+    /// Forget the words of other devices, also those that a sync would bring
+    /// back. What they read from Anki after this counts again.
+    pub fn dismiss_others(&mut self, device: &str, now_ms: u64) {
+        let langs: Vec<String> = self.from_others(device).map(|(l, _)| l.clone()).collect();
+        for lang in langs {
+            self.by_lang.remove(&lang);
+            self.dismissed.insert(lang, now_ms);
+        }
+    }
+
+    /// As other devices get it.
+    pub fn for_sync(mut self) -> Option<Self> {
+        self.dismissed.clear();
+        sanitize_anki_known(&mut self);
+        self.any().then_some(self)
+    }
+
+    /// Store what this device (`read.source_device`) just read from its own
+    /// Anki. No words only clears what the same device wrote earlier: a
+    /// language without decks here says nothing about another device's.
+    pub fn record_own(&mut self, lang: &str, mut read: AnkiLangKnownSync) -> bool {
+        let stored = self.by_lang.get(lang);
+        read.cleared = read.is_empty();
+        if read.cleared
+            && !stored.is_some_and(|s| s.source_device == read.source_device && !s.is_empty())
+        {
+            return false;
+        }
+        let same = stored.is_some_and(|s| {
+            s.mature == read.mature
+                && s.young == read.young
+                && s.learning == read.learning
+                && s.new_words == read.new_words
+                && s.effective_tier() == read.effective_tier()
+        });
+        if same || !should_replace_anki_lang(stored, &read) {
+            return false;
+        }
+        self.by_lang.insert(lang.to_owned(), read);
+        true
     }
 }
+
+/// A list this much older than another is out of date, whichever analyzer made it.
+const STALE_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 
 /// Decide whether `incoming` should replace `stored` for one language.
 ///
@@ -98,8 +179,10 @@ impl AnkiKnownSync {
 /// 1. A non-cleared empty snapshot never replaces a non-empty snapshot.
 /// 2. An authoritative clear (`cleared == true`) from a live Anki device wins iff
 ///    `incoming.updated_at > stored.updated_at`.
-/// 3. Otherwise, higher `quality_tier` ALWAYS wins (Kiwi/LTP/Sudachi never downgraded by fallback).
-/// 4. At equal `quality_tier`, newer `updated_at` wins.
+/// 3. A list newer by more than 30 days wins: the device with the better analyzer is no
+///    longer used with Anki. (If it is, it writes a new list the next time it reads Anki.)
+/// 4. Otherwise, higher `quality_tier` wins (Kiwi/LTP/Sudachi never downgraded by fallback).
+/// 5. At equal `quality_tier`, newer `updated_at` wins.
 pub fn should_replace_anki_lang(
     stored: Option<&AnkiLangKnownSync>,
     incoming: &AnkiLangKnownSync,
@@ -119,6 +202,9 @@ pub fn should_replace_anki_lang(
     if stored.cleared && stored.is_empty() {
         return incoming.updated_at > stored.updated_at;
     }
+    if incoming.updated_at.abs_diff(stored.updated_at) > STALE_MS {
+        return incoming.updated_at > stored.updated_at;
+    }
     match incoming.effective_tier().cmp(&stored.effective_tier()) {
         std::cmp::Ordering::Greater => true,
         std::cmp::Ordering::Less => false,
@@ -130,8 +216,16 @@ pub fn should_replace_anki_lang(
 pub fn merge_anki_known(local: &mut AnkiKnownSync, incoming: &AnkiKnownSync) -> bool {
     let mut changed = false;
     for (lang, inc) in &incoming.by_lang {
+        if local
+            .dismissed
+            .get(lang)
+            .is_some_and(|&at| inc.updated_at <= at)
+        {
+            continue;
+        }
         if should_replace_anki_lang(local.by_lang.get(lang), inc) {
             local.by_lang.insert(lang.clone(), inc.clone());
+            local.dismissed.remove(lang);
             changed = true;
         }
     }
@@ -232,7 +326,12 @@ mod tests {
         AnkiLangKnownSync {
             updated_at: at,
             quality_tier: tier,
-            analyzer: if tier >= TIER_FULL { "kiwi" } else { "ko_fallback" }.into(),
+            analyzer: if tier >= TIER_FULL {
+                "kiwi"
+            } else {
+                "ko_fallback"
+            }
+            .into(),
             source_device: "dev".into(),
             source_name: "PC".into(),
             cleared: false,
@@ -250,7 +349,8 @@ mod tests {
 
         // Empty non-cleared from an E-Ink device never clobbers PC.
         let mut eink = AnkiKnownSync::default();
-        eink.by_lang.insert("ko".into(), AnkiLangKnownSync::default());
+        eink.by_lang
+            .insert("ko".into(), AnkiLangKnownSync::default());
         assert!(!merge_anki_known(&mut local, &eink));
         assert_eq!(local.by_lang["ko"].mature.len(), 2);
 
@@ -284,6 +384,60 @@ mod tests {
         assert!(merge_anki_known(&mut local, &cleared));
         assert!(local.by_lang["ko"].is_empty());
         assert!(local.by_lang["ko"].cleared);
+    }
+
+    #[test]
+    fn a_language_without_decks_clears_only_its_own_words() {
+        let mut store = AnkiKnownSync::default();
+        store
+            .by_lang
+            .insert("ko".into(), lang_snap(TIER_FULL, 1000, &["아이"]));
+        let none = |device: &str| AnkiLangKnownSync {
+            updated_at: 2000,
+            quality_tier: TIER_FULL,
+            source_device: device.into(),
+            ..Default::default()
+        };
+        assert!(!store.record_own("ko", none("other")));
+        assert!(!store.record_own("ja", none("other")));
+        assert_eq!(store.total_words(), 1);
+        assert!(store.record_own("ko", none("dev")));
+        assert!(store.by_lang["ko"].cleared);
+        assert!(!store.record_own("ko", none("dev")));
+    }
+
+    #[test]
+    fn dismissed_words_stay_away_until_read_anew() {
+        let mut theirs = AnkiKnownSync::default();
+        theirs
+            .by_lang
+            .insert("ko".into(), lang_snap(TIER_FULL, 1000, &["아이"]));
+        let mut store = theirs.clone();
+        store.dismiss_others("dev", 1500);
+        assert_eq!(store.total_words(), 1, "its own words stay");
+        store.dismiss_others("me", 1500);
+        assert_eq!(store.total_words(), 0);
+        assert!(!merge_anki_known(&mut store, &theirs));
+        assert!(store.clone().for_sync().is_none());
+        theirs.by_lang.get_mut("ko").unwrap().updated_at = 2000;
+        assert!(merge_anki_known(&mut store, &theirs));
+        assert!(store.dismissed.is_empty());
+    }
+
+    #[test]
+    fn synced_words_count_without_own_or_with_a_better_analyzer() {
+        let mut store = AnkiKnownSync::default();
+        store
+            .by_lang
+            .insert("ko".into(), lang_snap(TIER_FULL, 1000, &["아이"]));
+        assert!(store.to_apply("ko", "me", None).is_some());
+        assert!(store.to_apply("ko", "me", Some(TIER_FALLBACK)).is_some());
+        assert!(store.to_apply("ko", "me", Some(TIER_FULL)).is_none());
+        assert!(store.to_apply("ko", "dev", None).is_none());
+        // A month on, a simpler analyzer's list is the better one.
+        let late = lang_snap(TIER_FALLBACK, 1001 + STALE_MS, &["책"]);
+        assert!(should_replace_anki_lang(store.by_lang.get("ko"), &late));
+        assert!(!should_replace_anki_lang(Some(&late), &store.by_lang["ko"]));
     }
 
     #[test]

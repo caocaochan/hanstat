@@ -25,6 +25,36 @@ pub(super) struct VCellBase {
     /// Part of a spoiler translation paragraph (e.g. DuChinese English): blurred
     /// until clicked, then rendered in muted ink with zero layout shift.
     pub(super) spoiler: bool,
+    /// A small picture in the text instead of a character.
+    pub(super) picture: Option<Arc<VPicture>>,
+}
+
+/// A small picture in vertical text: its size in px, and which it is.
+pub(super) struct VPicture {
+    pub(super) size: (f32, f32),
+    pub(super) image: Box<hanstat_reading_core::chapter::ReaderImage>,
+}
+
+/// Puts the `pictures` of a text, whose first character is at `start`, among its cells.
+fn insert_pictures(
+    body: &mut Vec<VCellBase>,
+    para_idx: usize,
+    pictures: &[crate::store::LinePicture],
+    start: usize,
+    typo: VerticalTypo,
+) {
+    let (em, step) = (f32::from(typo.em), f32::from(typo.col_step));
+    for p in pictures.iter().rev() {
+        let at = p.at.saturating_sub(start);
+        let after = |c: &VCellBase| c.byte_off.is_some_and(|b| b >= at);
+        let place = body.iter().position(after).unwrap_or(body.len());
+        let mut cell = VCellBase::new(para_idx, None, '\u{3000}', None);
+        cell.picture = Some(Arc::new(VPicture {
+            size: p.px(em, step, em * 10.0, true),
+            image: p.image.clone(),
+        }));
+        body.insert(place, cell);
+    }
 }
 
 impl VCellBase {
@@ -45,6 +75,7 @@ impl VCellBase {
             tcy: None,
             sideways: false,
             spoiler: false,
+            picture: None,
         }
     }
 
@@ -95,6 +126,31 @@ pub(super) struct VerticalTypo {
     /// The squeezable blank `(left, right)` of each `V_CLOSE`, `V_OPEN`, then `V_CENTERED`
     /// mark's vertical form, in hundredths of a cell (0: none).
     pub(super) punct_room: [(u8, u8); V_SQUEEZE_LEN],
+    /// The font size and the distance between columns, px: how many an image takes.
+    pub(super) em: u16,
+    pub(super) col_step: u16,
+}
+
+/// The size of an image in vertical text: as in horizontal, but it leaves room for
+/// some columns unless the book wants all of the page for it.
+fn vertical_image_size(
+    block: &ChapterBlock,
+    natural: (f32, f32),
+    em: f32,
+    max_w: f32,
+    page_h: f32,
+) -> (f32, f32) {
+    let ChapterBlock::Image { fit_page, meta, .. } = block else {
+        return (0.0, 0.0);
+    };
+    let meta = meta.as_deref();
+    // The margins around it are above and below in vertical text.
+    let (above, below) = crate::reader_state::image_insets(meta, page_h, em);
+    let by_book = *fit_page || meta.is_some_and(|m| m.width > 0.0 || m.width_pct > 0.0);
+    let max_w = if by_book { max_w } else { max_w * 0.68 };
+    let (w, h) = crate::reader_state::image_box(natural, *fit_page, meta, max_w, 0.0, page_h, em);
+    let fit = ((page_h - above - below) / h.max(1.0)).min(1.0);
+    (w * fit, h * fit)
 }
 
 impl Default for VerticalTypo {
@@ -112,6 +168,8 @@ impl Default for VerticalTypo {
             *r = (25, 25);
         }
         Self {
+            em: 20,
+            col_step: 36,
             squeeze_punct: true,
             latin_gap: true,
             ko_breaks: crate::typography::KoBreaks::Auto,
@@ -132,6 +190,12 @@ impl VerticalTypo {
                 .map_or((def.latin_adv, def.punct_room), |(_, a, p)| (*a, *p))
         });
         Self {
+            em: app.reader_font_size.round() as u16,
+            col_step: {
+                let (cell_w, _, _, gap) =
+                    VerticalPageElement::cell_metrics(app.reader_font_size, app.reader_line_height);
+                (cell_w + gap).max(16.0).round() as u16
+            },
             squeeze_punct: app.reader_prefs.squeeze_punct,
             latin_gap: app.reader_prefs.latin_gap,
             ko_breaks: app.reader_prefs.ko_breaks,
@@ -373,12 +437,18 @@ pub(super) fn compose_columns(
             ts::Cell {
                 // Upright cells (tate-chu-yoko, a lone letter) break and space
                 // as ideographs.
-                ch: if c.tcy.is_some() || (!c.sideways && c.ch.is_ascii_alphanumeric()) {
+                ch: if c.picture.is_some() {
+                    ts::OBJECT
+                } else if c.tcy.is_some() || (!c.sideways && c.ch.is_ascii_alphanumeric()) {
                     '一'
                 } else {
                     c.ch
                 },
-                w: if c.sideways {
+                w: if let Some(p) = &c.picture {
+                    let em = f32::from(typo.em);
+                    let row_step = VerticalPageElement::cell_metrics(em, 1.0).2;
+                    (p.size.1 + 2.0 * em * super::measure::PICTURE_PAD) / row_step * U
+                } else if c.sideways {
                     typo.latin(c.ch) * U
                 } else if c.tcy.is_none() && c.ch == ' ' {
                     // Quarter-em ASCII space in vertical mode (CLREQ §2.1.3 / §6.3.3).
@@ -475,9 +545,11 @@ pub(super) fn upright_and_sideways(
             body.push(cell);
         } else {
             let mut cell = raw[k].clone();
-            cell.sideways = raw[k]
-                .byte_off
-                .is_some_and(|b| sideways.iter().any(|r| r.start <= b && b < r.end));
+            let full_width = matches!(cell.ch, '\u{ff01}'..='\u{ff60}');
+            cell.sideways = !full_width
+                && raw[k]
+                    .byte_off
+                    .is_some_and(|b| sideways.iter().any(|r| r.start <= b && b < r.end));
             body.push(cell);
             k += 1;
         }
@@ -623,6 +695,23 @@ pub(super) fn cached_vertical_columns(
             cell.spoiler = is_spoiler;
             out.push(cell);
         }
+        // CSS `text-transform`, letter for letter.
+        for span in &chapter.layout_of(p_idx).css_spans {
+            let Some(own) = para
+                .get(span.bytes.clone())
+                .filter(|_| span.text_transform != 0 && !is_spoiler)
+            else {
+                continue;
+            };
+            let shown =
+                hanstat_reading_core::chapter::apply_text_transform(own, span.text_transform);
+            if shown.chars().count() == own.chars().count() {
+                let first = para[..span.bytes.start].chars().count();
+                for (cell, ch) in out[first..].iter_mut().zip(shown.chars()) {
+                    cell.ch = ch;
+                }
+            }
+        }
         out
     };
 
@@ -636,12 +725,25 @@ pub(super) fn cached_vertical_columns(
             cols.push(Vec::new());
         }
     };
-    for (bi, blk) in chapter.blocks.iter().enumerate() {
-        if !all_columns.is_empty() && chapter.page_breaks.binary_search(&bi).is_ok() {
+    // The cells of a table one after the other. An image is found again by its number here.
+    let leaves = chapter.blocks.iter().enumerate().flat_map(|(bi, b)| {
+        chapter
+            .leaves_of(b)
+            .enumerate()
+            .map(move |(k, b)| (bi, k == 0, b))
+    });
+    for (leaf, (bi, begins, blk)) in leaves.enumerate() {
+        if begins && !all_columns.is_empty() && chapter.page_breaks.binary_search(&bi).is_ok() {
             to_page_start(&mut all_columns);
         }
         match blk {
-            ChapterBlock::Heading { text, start_em, .. } => {
+            ChapterBlock::Heading {
+                text,
+                start_em,
+                pictures,
+                ..
+            } => {
+                let lead = text.len() - text.trim_start().len();
                 let text = text.trim();
                 if text.is_empty() {
                     continue;
@@ -659,7 +761,8 @@ pub(super) fn cached_vertical_columns(
                     .filter(|&(_, ch)| ch != '\n')
                     .map(|(boff, ch)| VCellBase::new(VERT_HEADING, Some(boff), ch, None))
                     .collect();
-                let body = upright_and_sideways(raw, text, &[]);
+                let mut body = upright_and_sideways(raw, text, &[]);
+                insert_pictures(&mut body, VERT_HEADING, pictures, lead, typo);
                 let cap = col_chars.saturating_sub(down).max(4) as f32;
                 let mut h_cols = compose_columns(
                     &body,
@@ -741,6 +844,9 @@ pub(super) fn cached_vertical_columns(
                     para,
                     &lay.tcy,
                 ));
+                if !*spoiler {
+                    insert_pictures(&mut body, *para_idx, &lay.pictures, 0, typo);
+                }
                 // Ruby bases of more than one cell stay in one column (JLREQ §3.3.6;
                 // jukugo-ruby / long bases split per §3.3.7 when longer than half a column).
                 let mut keep: Vec<Range<usize>> = lay
@@ -786,7 +892,7 @@ pub(super) fn cached_vertical_columns(
                     },
                     _ => typo,
                 };
-                all_columns.extend(compose_columns(
+                let mut rest = compose_columns(
                     &body,
                     cap,
                     indent.min(0) as f32,
@@ -795,7 +901,25 @@ pub(super) fn cached_vertical_columns(
                     lang,
                     para_typo,
                     &keep,
-                ));
+                );
+                // No column of it alone on a page, unless the page has only a few (CLREQ §7.1.2).
+                let mut first = true;
+                while per_page >= 4 && !rest.is_empty() {
+                    let used = all_columns.len() % per_page;
+                    let n = hanstat_reading_core::typeset::lines_for_page(
+                        &vec![false; rest.len()],
+                        per_page - used,
+                        first,
+                        0,
+                        used == 0,
+                    );
+                    all_columns.extend(rest.drain(..n));
+                    first &= n == 0;
+                    if !rest.is_empty() {
+                        to_page_start(&mut all_columns);
+                    }
+                }
+                all_columns.extend(rest);
             }
             ChapterBlock::Rule => {
                 // Dedicated vertical divider column (block index stored in `byte_off`).
@@ -803,14 +927,20 @@ pub(super) fn cached_vertical_columns(
                 cell.pos = 0.0;
                 all_columns.push(vec![cell]);
             }
-            ChapterBlock::Image { fit_page, .. } => {
+            ChapterBlock::Image { fit_page, size, .. } => {
                 // Reserve a clean column span (or whole page for full-page illustrations)
                 // with a marker cell storing block index `bi` in `byte_off`.
                 let span_cols = if *fit_page {
                     to_page_start(&mut all_columns);
                     per_page
                 } else {
-                    (per_page / 2).clamp(3, per_page)
+                    let (em, step) = (f32::from(typo.em), f32::from(typo.col_step).max(1.0));
+                    let gap = (step - em - 4.0).max(0.0);
+                    let max_w = per_page as f32 * step - gap;
+                    let natural = size.unwrap_or((max_w * 0.5, max_w * 0.5));
+                    let page_h = col_chars as f32 * em * 1.12;
+                    let (w, _) = vertical_image_size(blk, natural, em, max_w, page_h);
+                    (((w + gap) / step).ceil() as usize).clamp(1, per_page)
                 };
                 if !*fit_page && !all_columns.is_empty() {
                     let rem = per_page - (all_columns.len() % per_page);
@@ -818,7 +948,7 @@ pub(super) fn cached_vertical_columns(
                         to_page_start(&mut all_columns);
                     }
                 }
-                let mut marker = VCellBase::new(VERT_IMAGE, Some(bi), '□', None);
+                let mut marker = VCellBase::new(VERT_IMAGE, Some(leaf), '□', None);
                 marker.pos = span_cols as f32; // stash allocated column span in `pos`
                 all_columns.push(vec![marker]);
                 for _ in 1..span_cols {
@@ -1527,6 +1657,9 @@ impl Element for VerticalPageElement {
         window: &mut Window,
         cx: &mut App,
     ) {
+        // Where the images are that lead somewhere.
+        let mut linked_images: Vec<(Bounds<Pixels>, hanstat_reading_core::chapter::ChapterLink)> =
+            Vec::new();
         let cols = if self.col_range.start < self.all_columns.len() {
             &self.all_columns[self.col_range.start..self.col_range.end.min(self.all_columns.len())]
         } else {
@@ -1765,28 +1898,45 @@ impl Element for VerticalPageElement {
                     }
                     if cell.para_idx == VERT_IMAGE {
                         if let Some(bi) = cell.byte_off
-                            && let Some(ChapterBlock::Image { path, .. }) = self.blocks.get(bi)
+                            && let Some(block) = self.blocks.get(bi)
+                            && let ChapterBlock::Image {
+                                path,
+                                meta,
+                                size: own,
+                                ..
+                            } = block
                             && let Some((render_img, iw, ih)) = self.images.get(path)
                         {
                             let span_cols = (cell.pos.round() as usize).max(1);
                             let avail_w = (span_cols as f32 * (cell_w + col_gap) - col_gap)
                                 .min(f32::from(bounds.size.width) - pad_x * 2.0)
-                                .max(60.0);
+                                .max(1.0);
                             let avail_h = (f32::from(bounds.size.height) - pad_y * 2.0).max(80.0);
-                            let scale = (avail_w / (*iw).max(1.0))
-                                .min(avail_h / (*ih).max(1.0))
-                                .min(1.0);
-                            let dw = (*iw * scale).max(40.0);
-                            let dh = (*ih * scale).max(40.0);
+                            let page_w = f32::from(bounds.size.width) - pad_x * 2.0;
+                            let natural = own.unwrap_or((*iw, *ih));
+                            let (w, h) = vertical_image_size(block, natural, fs, page_w, avail_h);
+                            let scale = (avail_w / w.max(1.0)).min(1.0);
+                            let (dw, dh) = (w * scale, h * scale);
                             let span_left =
                                 (col_x + cell_w - avail_w).max(f32::from(bounds.origin.x) + pad_x);
                             let ix = span_left + (avail_w - dw) * 0.5;
-                            let iy = top_edge + (avail_h - dh) * 0.5;
+                            let (above, below) =
+                                crate::reader_state::image_insets(meta.as_deref(), avail_h, fs);
+                            let iy = top_edge + above + (avail_h - above - below - dh) * 0.5;
                             let rect = Bounds::new(point(px(ix), px(iy)), size(px(dw), px(dh)));
+                            if let Some(link) = meta.as_ref().and_then(|m| m.link.clone()) {
+                                linked_images.push((rect, link));
+                            }
+                            let shown = match meta {
+                                Some(m) if m.filter_invert && self.dark_theme => {
+                                    super::items::inverted(render_img)
+                                }
+                                _ => render_img.clone(),
+                            };
                             let _ = window.paint_image(
                                 rect,
                                 gpui::Corners::all(px(6.0)),
-                                render_img.clone(),
+                                shown,
                                 0,
                                 false,
                             );
@@ -1799,6 +1949,27 @@ impl Element for VerticalPageElement {
                     let y = top_edge + cell.pos * row_step;
                     if y > f32::from(bounds.bottom()) {
                         break;
+                    }
+                    if let Some(p) = &cell.picture {
+                        let (w, h) = p.size;
+                        let at = point(
+                            px(col_x + (cell_w - w) * 0.5),
+                            px(y + (cell.adv * row_step - h) * 0.5),
+                        );
+                        let rect = Bounds::new(at, size(px(w), px(h)));
+                        if let Some(link) = p.image.link.clone() {
+                            linked_images.push((rect, link));
+                        }
+                        if let Some((image, ..)) = self.images.get(&p.image.path) {
+                            let shown = if p.image.filter_invert && self.dark_theme {
+                                super::items::inverted(image)
+                            } else {
+                                Arc::clone(image)
+                            };
+                            let _ =
+                                window.paint_image(rect, gpui::Corners::default(), shown, 0, false);
+                        }
+                        continue;
                     }
                     // This cell's box: a full cell, or half of one.
                     let cell_h = cell.box_h(row_step, cell_h);
@@ -2247,33 +2418,6 @@ impl Element for VerticalPageElement {
                         continue;
                     }
                     if cell.para_idx == VERT_IMAGE {
-                        if let Some(bi) = cell.byte_off
-                            && let Some(ChapterBlock::Image { path, .. }) = self.blocks.get(bi)
-                            && let Some((render_img, iw, ih)) = self.images.get(path)
-                        {
-                            let span_cols = (cell.pos.round() as usize).max(1);
-                            let avail_w = (span_cols as f32 * (cell_w + col_gap) - col_gap)
-                                .min(f32::from(bounds.size.width) - pad_x * 2.0)
-                                .max(60.0);
-                            let avail_h = (f32::from(bounds.size.height) - pad_y * 2.0).max(80.0);
-                            let scale = (avail_w / (*iw).max(1.0))
-                                .min(avail_h / (*ih).max(1.0))
-                                .min(1.0);
-                            let dw = (*iw * scale).max(40.0);
-                            let dh = (*ih * scale).max(40.0);
-                            let span_left =
-                                (col_x + cell_w - avail_w).max(f32::from(bounds.origin.x) + pad_x);
-                            let ix = span_left + (avail_w - dw) * 0.5;
-                            let iy = top_edge + (avail_h - dh) * 0.5;
-                            let rect = Bounds::new(point(px(ix), px(iy)), size(px(dw), px(dh)));
-                            let _ = window.paint_image(
-                                rect,
-                                gpui::Corners::all(px(6.0)),
-                                render_img.clone(),
-                                0,
-                                false,
-                            );
-                        }
                         continue;
                     }
                     if cell.spoiler && !self.revealed_spoilers.contains(&cell.para_idx) {
@@ -2438,6 +2582,21 @@ impl Element for VerticalPageElement {
                 return;
             }
             if ev.button == MouseButton::Left {
+                if let Some((_, link)) =
+                    linked_images.iter().find(|(r, _)| r.contains(&ev.position))
+                {
+                    cx.stop_propagation();
+                    let link = link.clone();
+                    ent_rc.update(cx, |this, cx| {
+                        this.follow_epub_link(
+                            link.spine as usize,
+                            link.fragment.as_deref(),
+                            link.footnote,
+                            cx,
+                        );
+                    });
+                    return;
+                }
                 if let Some(p_idx) = Self::hit_test_spoiler_para(
                     &cols_rc,
                     &range_rc,
@@ -2472,10 +2631,10 @@ impl Element for VerticalPageElement {
                     {
                         cx.stop_propagation();
                         ent_rc.update(cx, |this, cx| {
-                            this.jump_to_epub_link(
-                                Some(lk.spine),
+                            this.follow_epub_link(
+                                lk.spine,
                                 lk.fragment.as_deref(),
-                                None,
+                                lk.footnote,
                                 cx,
                             );
                         });
@@ -2528,6 +2687,7 @@ impl Element for VerticalPageElement {
                 let (sent, ctx_opt) = sentence_and_context_at(&para_text, boff);
                 if !sent.is_empty() {
                     this.reader_context_menu = Some(ReaderContextMenu {
+                        in_note: false,
                         position: pos,
                         para_idx: p_idx,
                         text: sent,

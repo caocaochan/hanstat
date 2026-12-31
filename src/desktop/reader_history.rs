@@ -50,7 +50,7 @@ impl Capture<'_> {
             match source.layout {
                 ReaderLayoutMode::SinglePage | ReaderLayoutMode::TwoPageSpread => {
                     if let Some(slice) = source.pages.get(page) {
-                        for item in &slice.items {
+                        for item in slice.leaves() {
                             if let PageItem::Paragraph {
                                 text,
                                 para_idx,
@@ -110,7 +110,8 @@ impl Capture<'_> {
             .get(&self.index)
             .copied()
             .unwrap_or_default();
-        for block in chapter.blocks.get(start..end).unwrap_or_default() {
+        let blocks = chapter.blocks.get(start..end).unwrap_or_default();
+        for block in blocks.iter().flat_map(|b| chapter.leaves_of(b)) {
             if let ChapterBlock::Paragraph {
                 para_idx,
                 uncounted: false,

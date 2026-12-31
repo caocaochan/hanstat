@@ -116,7 +116,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val res = withContext(Dispatchers.IO) {
             io.github.caocaochan.hanstat.readerbridge.importSyncedBookAnalysis(file.path, bytes)
         }
-        if (res.accepted) {
+        val book = withContext(Dispatchers.Main) { books.firstOrNull { it.id == bookId } }
+        // Kept for other devices all the same if this phone counts as well itself.
+        if (res.accepted && (book == null || withContext(Dispatchers.IO) { usesSyncedAnalysis(book) })) {
             withContext(Dispatchers.IO) {
                 synchronized(vocabLock) {
                     analysisCacheSession = null
@@ -124,13 +126,26 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 }
                 analysisCacheDir.listFiles()?.filter { it.name.startsWith("${bookId}_") }?.forEach { it.delete() }
             }
-            val book = withContext(Dispatchers.Main) { books.firstOrNull { it.id == bookId } }
-            if (book != null) {
-                ensureBookProfile(book)
-            }
+            if (book != null) ensureBookProfile(book)
         }
         return res.accepted
     }
+    /** Whether the word counts of [book] come from another device: one with a better analyzer than there is here. */
+    private fun usesSyncedAnalysis(book: ImportedBook): Boolean {
+        val synced = syncedAnalysisFile(book.id)
+        if (!synced.isFile) return false
+        val overrides = analysisOverridesFor(book.id)
+        val lang = overrides.languageOverride?.let { n -> BookLanguage.entries.firstOrNull { it.name == n } } ?: book.language
+        return io.github.caocaochan.hanstat.readerbridge.syncedAnalysisBeatsLocal(
+            synced.path, lang.dictCode, overrides.encodingOverride ?: book.options.encoding.wire, segmenterChoice(overrides.segmenterOverride),
+        )
+    }
+
+    /** An analysis for other devices goes with its book. */
+    private fun deleteSyncedAnalysis(bookId: String) {
+        syncedAnalysisFile(bookId).delete()
+    }
+
     private fun analysisGuardKey() = "${BuildConfig.VERSION_CODE}|${segmenterTag()}"
     val ltpStore = LtpModelStore(application)
     val kiwiStore = KiwiModelStore(application)
@@ -850,7 +865,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     val ankiState = ankiCachedDeferred.await()
                     val hapax = hapaxDeferred.await()
                     val cards = if (ankiState.config.enabled) ankiState.snapshot else AnkiCardSnapshot()
-                    val matcher = VocabMatcher(vocab.toSnapshotInput(cards, skipHapax = hapax))
+                    val synced = effectiveSyncedAnkiByLang(ankiState.syncedKnown, cards, ankiState.config.enabled)
+                    val matcher = VocabMatcher(vocab.toSnapshotInput(cards, skipHapax = hapax, syncedAnki = synced))
                     val tagOverride = (if (!jiebaPref && hasLtp) "ltp" else "jieba") + (if (hasKiwi || kiwiOutdated) "-kiwi" else "")
                     val summaries = loadCachedSummariesInternal(phase1.books, matcher, tagOverride)
                     val syncedEditions = syncDuChineseEditionsFromBooks(phase1.books, editionsDeferred.await())
@@ -1017,8 +1033,17 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         )
     }
 
-    private fun effectiveSyncedAnkiByLang(synced: SyncedAnkiKnownState = anki.syncedKnown): Map<String, AnkiStatusWords> =
-        if (anki.config.enabled) synced.byLang else emptyMap()
+    /** The Anki words of other devices that count here: in the languages without any here, or read there with a better analyzer. */
+    private fun effectiveSyncedAnkiByLang(
+        synced: SyncedAnkiKnownState = anki.syncedKnown,
+        snapshot: AnkiCardSnapshot = anki.snapshot,
+        enabled: Boolean = anki.config.enabled,
+    ): Map<String, AnkiStatusWords> {
+        if (!enabled || synced.byLang.isEmpty()) return emptyMap()
+        val own = snapshot.byLang.filterValues { it.totalCount > 0 }.keys.toList()
+        val langs = io.github.caocaochan.hanstat.readerbridge.syncAnkiKnownLangsToApply(synced.rawJson, deviceId, own)
+        return synced.byLang.filterKeys { it in langs }
+    }
 
     private fun rebuildMatcher(
         vocab: VocabularyState,
@@ -1027,7 +1052,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         syncedAnki: SyncedAnkiKnownState = anki.syncedKnown,
     ): VocabMatcher {
         val effectiveSnap = mergeReviewIntoSnapshot(if (anki.config.enabled) snapshot else AnkiCardSnapshot())
-        val next = VocabMatcher(vocab.toSnapshotInput(effectiveSnap, skipHapax = hapax, syncedAnki = effectiveSyncedAnkiByLang(syncedAnki)))
+        val next = VocabMatcher(vocab.toSnapshotInput(effectiveSnap, skipHapax = hapax, syncedAnki = effectiveSyncedAnkiByLang(syncedAnki, snapshot)))
         if (!anki.syncing) history.vocabulary(vocab, anki.copy(snapshot = snapshot))
         synchronized(vocabLock) {
             // Begun before the words were loaded: it must not take the place of the real one.
@@ -1038,6 +1063,18 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
         return next
     }
+
+    /** As other devices know this phone. */
+    private val deviceId by lazy { LanPeerStore(appContext).deviceId() }
+
+    /** After a saved passage, bookmark or note was changed here. */
+    fun savedItemsChanged() {
+        lan.notifyLocalChange()
+        dropbox.notifyLocalChange()
+    }
+
+    /** Jieba, if the user chose it for this book or for all. A better analysis from elsewhere is not used then. */
+    private fun segmenterChoice(ofBook: String?): String? = ofBook ?: "jieba".takeIf { preferJieba }
 
     /** Which segmenters the counts come from now (part of the cache keys). */
     // A model still loading counts as loaded: at start the cached profiles are found under its
@@ -1222,7 +1259,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val built = withContext(Dispatchers.Default) {
             runCatching {
                 if (syncedFile.isFile && io.github.caocaochan.hanstat.readerbridge.syncedAnalysisBeatsLocal(
-                        syncedFile.path, effLang, effEnc, overrides.segmenterOverride,
+                        syncedFile.path, effLang, effEnc, segmenterChoice(overrides.segmenterOverride),
                     )
                 ) {
                     io.github.caocaochan.hanstat.readerbridge.materializeSyncedBookProfile(
@@ -1235,6 +1272,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                                 reader, matcher, file.path, syncedFile.path, book.id, effEnc,
                                 overrides.languageOverride?.let { n -> BookLanguage.entries.firstOrNull { it.name == n }?.dictCode },
                                 System.currentTimeMillis().toULong(),
+                                deviceId,
                             )
                         }
                     }.also { pruneProfiles(book, file) }
@@ -1286,7 +1324,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 val built = withContext(Dispatchers.Default) {
                     runCatching {
                         if (syncedFile.isFile && io.github.caocaochan.hanstat.readerbridge.syncedAnalysisBeatsLocal(
-                                syncedFile.path, effLang, effEnc, overrides.segmenterOverride,
+                                syncedFile.path, effLang, effEnc, segmenterChoice(overrides.segmenterOverride),
                             )
                         ) {
                             io.github.caocaochan.hanstat.readerbridge.materializeSyncedBookProfile(
@@ -1299,6 +1337,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                                         reader, curMatcher, file.path, syncedFile.path, book.id, effEnc,
                                         overrides.languageOverride?.let { n -> BookLanguage.entries.firstOrNull { it.name == n }?.dictCode },
                                         System.currentTimeMillis().toULong(),
+                                        deviceId,
                                     )
                                 }
                             }.also { pruneProfiles(book, file) }
@@ -2233,6 +2272,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         closeCachedSession(from)
         storage.delete(old)
         forgetEdits(from)
+        deleteSyncedAnalysis(from)
         analysisCacheDir.listFiles()?.filter { it.name.startsWith("${from}_") }?.forEach { it.delete() }
         return shelved to place
     }
@@ -3141,7 +3181,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 book.options.language.native,
             ).use { reader ->
                 val session = if (syncedFile.isFile && io.github.caocaochan.hanstat.readerbridge.syncedAnalysisBeatsLocal(
-                        syncedFile.path, effLang, enc.wire, segmenterOverride,
+                        syncedFile.path, effLang, enc.wire, segmenterChoice(segmenterOverride),
                     )
                 ) {
                     BookAnalysisSession.fromSynced(syncedFile.path, reader)
@@ -3808,7 +3848,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     requireNotNull(activeConfig.sources) { "Couldn't read AnkiDroid's decks. Try again." }
                     ankiStore.saveConfig(activeConfig)
                     val snapshot = ankiStore.syncCardStatuses(activeConfig, fresh.models)
-                    val devId = LanPeerStore(appContext).deviceId()
+                    val devId = deviceId
                     val devName = android.os.Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android"
                     val updatedSynced = runCatching {
                         val existingRaw = ankiStore.loadSyncedAnkiKnown().rawJson
@@ -3861,7 +3901,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 rebuildMatcher(currentVocab, curSnap, skipHapax, empty)
                 empty
             }
-            anki = anki.copy(syncedKnown = cleared, statusMessage = "Cleared synced Anki words.")
+            anki = anki.copy(syncedKnown = cleared, statusMessage = "Cleared the Anki words of your other devices.")
             vocabVersion++
             refreshShelfSummariesAsync()
         }
@@ -5002,10 +5042,12 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         viewModelScope.launch {
             val (updated, allTime, secs) = withContext(Dispatchers.IO) {
                 synchronized(statsWriteLock) {
-                    stats.deleteSession(sessionId)
-                    history.send(JSONObject().put("op", "erase").put("session", sessionId))
+                    // Each part has its own id on the other devices too.
+                    for (id in stats.deleteSession(sessionId)) {
+                        history.send(JSONObject().put("op", "erase").put("session", id))
+                        tombstonesStore.recordSessionDeleted(id)
+                    }
                     history.reconcile()
-                    tombstonesStore.recordSessionDeleted(sessionId)
                     Triple(
                         stats.todaySummary(todayEpoch, ts.goalListening),
                         stats.allTimeTotals(),
@@ -5871,6 +5913,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 storage.delete(book)
                 forgetEdits(book.id)
                 audioStore.clearBookAudio(book.id)
+                deleteSyncedAnalysis(book.id)
                 analysisCacheDir.listFiles()?.filter { it.name.startsWith("${book.id}_") }?.forEach { it.delete() }
                 libraryMetaStore.removeBookValues(book.id)
             }
@@ -5909,7 +5952,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 statsChanged = stats.pruneAllSessionsBefore(merged.synced.statsResetAt) || statsChanged
             }
             if (merged.synced.deletedSessions.isNotEmpty()) {
-                statsChanged = stats.deleteSessions(merged.synced.deletedSessions.keys) || statsChanged
+                statsChanged = stats.deleteSessionsExact(merged.synced.deletedSessions.keys) || statsChanged
             }
             // 2. Apply per-book reading data resets (prune sessions + clear older reading place).
             for ((bookId, resetTs) in merged.synced.bookResets) {
@@ -5967,6 +6010,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     storage.delete(book)
                     forgetEdits(book.id)
                     audioStore.clearBookAudio(book.id)
+                    deleteSyncedAnalysis(book.id)
                     analysisCacheDir.listFiles()?.filter { it.name.startsWith("${book.id}_") }?.forEach { it.delete() }
                     libraryMetaStore.removeBookValues(book.id)
                     deletedBooks.add(book)
@@ -6110,20 +6154,6 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     }
                 }
             }
-            val analysisSource = File(directory, "analysis")
-            if (analysisSource.isDirectory) {
-                analysisSource.listFiles().orEmpty().filter { it.isFile && it.name.endsWith(".zst") }.forEach { file ->
-                    val bid = file.name.removeSuffix(".zst")
-                    if (bid.length == 64) {
-                        quietly {
-                            io.github.caocaochan.hanstat.readerbridge.importSyncedBookAnalysis(
-                                syncedAnalysisFile(bid).path,
-                                file.readBytes(),
-                            )
-                        }
-                    }
-                }
-            }
         }
         val offers = JSONObject().put("offers", profile.getJSONArray("books")).offers()
         for (offer in offers) {
@@ -6131,6 +6161,10 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             if (file.isFile) withContext(Dispatchers.IO) { storage.addFile(file, offer.filename, offer.id) }
         }
         books = withContext(Dispatchers.IO) { storage.readBooks() }
+        for (book in books) {
+            val analysis = File(directory, "analysis/${book.id}.zst")
+            if (analysis.isFile) quietly { importSyncedAnalysisBytes(book.id, withContext(Dispatchers.IO) { analysis.readBytes() }) }
+        }
         applyRemoteTombstones(profile.getJSONObject("tombstones").readSyncTombstones())
         val prefs = LanPeerSyncPrefs(columnLayout = true, shortcuts = true, appAppearance = true, mascotSound = true)
         val problems = mutableListOf<String>()
@@ -7267,7 +7301,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     private fun exportAnkiKnownSyncJson(): JSONObject? {
         val current = ankiStore.loadSyncedAnkiKnown()
         val raw = if (anki.config.enabled && anki.snapshot.totalCount > 0) {
-            val devId = LanPeerStore(appContext).deviceId()
+            val devId = deviceId
             val devName = android.os.Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android"
             runCatching {
                 val built = io.github.caocaochan.hanstat.readerbridge.syncBuildLocalAnkiKnownJson(
@@ -7282,10 +7316,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         } else {
             current.rawJson
         }
-        if (raw.isBlank()) return null
-        val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return null
-        val byLang = obj.optJSONObject("by_lang") ?: return null
-        return if (byLang.length() > 0) obj else null
+        val shared = io.github.caocaochan.hanstat.readerbridge.syncAnkiKnownForSyncJson(raw) ?: return null
+        return runCatching { JSONObject(shared) }.getOrNull()
     }
 
     private fun mergeAnkiKnownSyncJson(incoming: JSONObject): SyncedAnkiKnownState? {
@@ -8627,19 +8659,17 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val incoming = offer.place ?: return false
         val book = withContext(Dispatchers.Main) { books.firstOrNull { it.id == offer.id } } ?: return false
         if (incoming.position.spine >= book.chapterCount.toUInt()) return false
-        val valid = book.open().use { reader ->
-            val excerpt = reader.sourceExcerpt(incoming.position) ?: return@use false
+        val position = book.open().use { reader ->
             val evidence = incoming.passage
-            if (evidence != null && (reader.info().textEncoding != evidence.encoding || excerpt != evidence.excerpt)) {
-                throw java.io.IOException("The desktop and phone decoded this passage differently. Match the book’s reading options.")
-            }
-            true
-        }
-        if (!valid) return false
+            if (evidence == null) return@use incoming.position.takeIf { reader.sourceExcerpt(it) != null }
+            // The computer may have another version, which leaves out other text before the place.
+            val here = if (reader.info().textEncoding == evidence.encoding) reader.relocate(incoming.position, evidence.excerpt) else null
+            here ?: throw java.io.IOException("The desktop and phone decoded this passage differently. Match the book’s reading options.")
+        } ?: return false
         return withContext(Dispatchers.Main) {
             val current = currentPlace(offer.id)
             if (current?.revision != expected?.revision) return@withContext false
-            val progress = if (incoming.finished) 100 else current?.takeIf { it.position == incoming.position }?.progress
+            val progress = if (incoming.finished) 100 else current?.takeIf { it.position == position }?.progress
                 ?: (100L * incoming.position.spine.toLong() / book.chapterCount).toInt()
             val mergedHistory = appendPlaceHistory(
                 appendPlaceHistory(incoming.history, incoming.base),
@@ -8651,7 +8681,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 current?.openedAt ?: System.currentTimeMillis()
             }
             val place = ImportedPlace(
-                incoming.position, progress, effectiveOpenedAt,
+                position, progress, effectiveOpenedAt,
                 incoming.revision, incoming.revision, mergedHistory,
             )
             rememberPlace(book, place, triggerLanSync = false)
@@ -8776,6 +8806,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     storage.delete(book)
                     forgetEdits(book.id)
                     audioStore.clearBookAudio(book.id)
+                    deleteSyncedAnalysis(book.id)
                     analysisCacheDir.listFiles()?.filter { it.name.startsWith("${book.id}_") }?.forEach { it.delete() }
                     libraryMetaStore.removeBookValues(book.id)
                 }

@@ -462,9 +462,7 @@ impl ProgressShelf {
                 }),
                 |w| {
                     (
-                        matcher
-                            .status_for_analysis(w, lang, ko_fallback)
-                            .is_known(),
+                        matcher.status_for_analysis(w, lang, ko_fallback).is_known(),
                         names.marks(w),
                     )
                 },

@@ -215,19 +215,21 @@ impl YeduApp {
         };
         let note = self.notes.note.read(cx).value.clone();
         if self.bookmarks.update_note(&book, &item, note) {
+            self.trigger_dropbox_sync_soon(cx);
             self.push_toast("Saved private note", cx);
         }
         cx.notify();
     }
 
+    /// A note being written stays, for “Cancel”.
     fn request_delete_note_entry(&mut self, book: String, item: String, cx: &mut Context<Self>) {
-        self.notes.editing = None;
         self.notes.confirm_delete = Some((book, item));
         cx.notify();
     }
 
     fn clear_note_entry_note(&mut self, book: String, item: String, cx: &mut Context<Self>) {
         if self.bookmarks.update_note(&book, &item, String::new()) {
+            self.trigger_dropbox_sync_soon(cx);
             self.push_toast("Cleared bookmark note", cx);
         }
         if self.notes.confirm_delete.as_ref() == Some(&(book.clone(), item.clone())) {
@@ -272,11 +274,12 @@ impl YeduApp {
             self.reader_delete_confirm = None;
         }
         if removed {
+            self.trigger_dropbox_sync_soon(cx);
             self.push_toast(
                 if bookmark {
-                    "Removed bookmark"
+                    "Deleted bookmark"
                 } else {
-                    "Removed saved passage"
+                    "Deleted saved passage"
                 },
                 cx,
             );
@@ -450,8 +453,8 @@ fn row(
 ) -> Div {
     let item = &entry.item;
     let key = (book.to_owned(), item.id.clone());
-    let editing = app.notes.editing.as_ref() == Some(&key);
     let confirming = app.notes.confirm_delete.as_ref() == Some(&key);
+    let editing = !confirming && app.notes.editing.as_ref() == Some(&key);
     let noted = !item.note.trim().is_empty();
     let is_bookmark = entry.bookmark;
     let place = [
@@ -602,11 +605,11 @@ fn row(
         })
         .when(confirming, |d| {
             let prompt = if is_bookmark {
-                "Delete this bookmark and its note?"
+                "This bookmark has a private note attached. You can clear only the note, or delete the bookmark and its note."
             } else if noted {
-                "Delete this saved passage and its note?"
+                "Delete saved passage? The attached note will be deleted too."
             } else {
-                "Delete this saved passage?"
+                "Delete saved passage?"
             };
             d.child(
                 div()
@@ -635,7 +638,7 @@ fn row(
                             .child(
                                 button(
                                     ("notes-del-keep", n),
-                                    "Keep",
+                                    "Cancel",
                                     None,
                                     ButtonVariant::Ghost,
                                     false,
@@ -671,7 +674,7 @@ fn row(
                                     if is_bookmark {
                                         "Delete bookmark"
                                     } else {
-                                        "Delete"
+                                        "Delete passage"
                                     },
                                     Some(Icon::Delete),
                                     ButtonVariant::Danger,
@@ -703,7 +706,7 @@ fn row(
                             if is_bookmark {
                                 "Delete bookmark"
                             } else {
-                                "Delete"
+                                "Delete passage"
                             },
                             Some(Icon::Delete),
                             ButtonVariant::Ghost,

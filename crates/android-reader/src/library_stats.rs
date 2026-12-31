@@ -97,8 +97,8 @@ pub fn library_stats(
             continue;
         };
         let names = matcher.book_names(prof.names.iter().map(String::as_str), lang);
-        let ko_fallback = prof.analyzer
-            == hanstat_reading_core::analysis_quality::AnalyzerKind::KoreanFallback;
+        let ko_fallback =
+            prof.analyzer == hanstat_reading_core::analysis_quality::AnalyzerKind::KoreanFallback;
         c.add_book(
             prof.words
                 .iter()
@@ -107,9 +107,7 @@ pub fn library_stats(
                     let k = key(w);
                     libstats::Word {
                         name: names.marks(w),
-                        known: matcher
-                            .status_for_analysis(w, lang, ko_fallback)
-                            .is_known(),
+                        known: matcher.status_for_analysis(w, lang, ko_fallback).is_known(),
                         key: k,
                         shown: w,
                         count: *n,

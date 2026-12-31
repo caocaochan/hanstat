@@ -2379,6 +2379,8 @@ mod tests {
                 set_korean_morphology(None);
             }
         }
+        let own = crate::korean::MORPHOLOGY_IN_TEST.lock();
+        let _own = own.unwrap_or_else(|e| e.into_inner());
         set_korean_morphology(Some(Arc::new(FakeKiwi)));
         let _reset = ResetKiwi;
 

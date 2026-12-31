@@ -312,16 +312,15 @@ pub fn compose_latin(
             // Count flexible inter-word spaces on this line (strictly excluding fixed French/NBSP spaces).
             let flex_spaces: Vec<usize> =
                 (0..visible).filter(|&i| is_word_space(start + i)).collect();
-            let space_sum: f32 = flex_spaces.iter().map(|&i| lc[i].w - lf[i].sq_r).sum();
+            let shrink_of = |i: usize| space_shrink(lc[i].w - lf[i].sq_r, em);
+            let max_shrink: f32 = flex_spaces.iter().map(|&i| shrink_of(i)).sum();
 
-            if delta < -0.01 && space_sum > 0.0 {
-                // Gentle inter-word shrink (down to 0.72× natural space, `latinreq` §4.2).
-                let need = -delta;
-                let max_shrink = space_sum * 0.28;
-                let take = need.min(max_shrink);
-                let ratio = take / space_sum;
-                for &i in &flex_spaces {
-                    lf[i].sq_r += (lc[i].w - lf[i].sq_r) * ratio;
+            if delta < -0.01 && max_shrink > 0.0 {
+                // Gentle inter-word shrink (`latinreq` §4.2).
+                let ratio = (-delta).min(max_shrink) / max_shrink;
+                let by: Vec<f32> = flex_spaces.iter().map(|&i| shrink_of(i) * ratio).collect();
+                for (&i, by) in flex_spaces.iter().zip(by) {
+                    lf[i].sq_r += by;
                 }
             } else if justify_ok && delta > 0.01 && !flex_spaces.is_empty() {
                 // Inter-word justification ONLY — never letter-space inside Latin words!
@@ -543,6 +542,23 @@ fn collect_latin_breaks(
     breaks
 }
 
+/// How much narrower a word space `w` wide may get: to 0.72 of its width
+/// (`latinreq` §4.2), but never below a fifth of an em, where words begin to run
+/// together. A font whose own space is that narrow keeps it.
+fn space_shrink(w: f32, em: f32) -> f32 {
+    (w * 0.28).min(w - em * 0.20).max(0.0)
+}
+
+/// How far a word space may grow before a line looks loose, as a multiple of its
+/// width. A narrow one counts as a quarter of an em.
+const EASY_STRETCH: f64 = 0.80;
+/// The upper limits, in ems, of word spaces that look tight, normal and loose; wider
+/// ones are very loose.
+const FITNESS: [f64; 3] = [0.23, 0.33, 0.45];
+/// What it costs that the spaces of a line are two or three of these classes away
+/// from those of the line above, as TeX's `\adjdemerits`: a squeezed line next to a
+/// wide one shows more than either does alone.
+const UNEVEN_COST: [f64; 4] = [0.0, 0.0, 1.0, 2.5];
 /// How far a word space may grow, in ems, to set a line flush. A line that
 /// needs more is left ragged.
 const MAX_SPACE_STRETCH_EM: f32 = 2.5;
@@ -619,6 +635,7 @@ fn plan_latin_segment(
     let mut pref_w = vec![0.0f64; len + 1];
     let mut pref_space_w = vec![0.0f64; len + 1];
     let mut pref_spaces = vec![0usize; len + 1];
+    let mut pref_shrink = vec![0.0f64; len + 1];
     let mut pref_letters = vec![0usize; len + 1];
     let mut pref_vis = vec![seg_start; len + 1];
 
@@ -629,6 +646,12 @@ fn plan_latin_segment(
         pref_w[offset + 1] = pref_w[offset] + adv;
         pref_space_w[offset + 1] = pref_space_w[offset] + if ws { adv } else { 0.0 };
         pref_spaces[offset + 1] = pref_spaces[offset] + usize::from(ws);
+        let shrink = if ws {
+            space_shrink(adv as f32, em)
+        } else {
+            0.0
+        };
+        pref_shrink[offset + 1] = pref_shrink[offset] + f64::from(shrink);
         pref_letters[offset + 1] =
             pref_letters[offset] + usize::from(cells[i].ch.is_alphanumeric());
         pref_vis[offset + 1] = if !ws && cells[i].ch != '\u{00AD}' {
@@ -697,130 +720,145 @@ fn plan_latin_segment(
             || (breaks[b].kind == BreakKind::Normal && is_hyphen(cells[breaks[b].idx - 1].ch))
     };
 
-    // 3-state backward DP tracking consecutive trailing hyphenated lines
-    // (`prev_hyphs`: 0 = none, 1 = 1 in a row, 2 = 2+ in a row).
+    // Backward DP. Its state: the consecutive hyphenated lines before a line
+    // (`prev_h`: 0 = none, 1 = 1 in a row, 2 = 2+ in a row), and how wide the spaces
+    // of the line above are (`prev_f`, a class of `FITNESS`).
     // Enforces `latinreq` §4.1 & CSS Text 4 §6.3.5 (no hyphen ladders, no penultimate hyphen).
     let m = breaks.len();
-    let mut dp = vec![[f64::INFINITY; 3]; m];
-    let mut choice: Vec<[Option<usize>; 3]> = vec![[None; 3]; m];
-    dp[m - 1] = [0.0, 0.0, 0.0];
+    let mut dp = vec![[[f64::INFINITY; 4]; 3]; m];
+    let mut choice = vec![[[None::<(usize, usize)>; 4]; 3]; m];
+    dp[m - 1] = [[0.0; 4]; 3];
 
     let justify = opts.justify && opts.align == Align::Start;
 
+    let widest = f64::from(em * MAX_SPACE_STRETCH_EM);
     for k in (0..m - 1).rev() {
         let i = breaks[k].idx;
         let is_first = k == 0;
+        let mut best = [[f64::INFINITY; 4]; 3];
+        let mut best_b = [[None; 4]; 3];
 
-        for prev_h in 0..3usize {
-            let mut best = f64::INFINITY;
-            let mut best_b = None;
+        for b in k + 1..m {
+            let j = breaks[b].idx;
+            let hyph = breaks[b].kind == BreakKind::Hyphen;
+            let is_last = b == m - 1;
+            let (avail, nat, sp_w, letters) = line_metrics(i, j, hyph, is_first);
+            let v = vis_end(i, j) - seg_start;
+            let shrink = pref_shrink[v] - pref_shrink[i - seg_start];
+            let spaces = (pref_spaces[v] - pref_spaces[i - seg_start]) as f64;
+            let min_w = nat - shrink;
 
-            for b in k + 1..m {
-                let j = breaks[b].idx;
-                let hyph = breaks[b].kind == BreakKind::Hyphen;
-                let is_last = b == m - 1;
-                let (avail, nat, sp_w, letters) = line_metrics(i, j, hyph, is_first);
-                let min_w = nat - sp_w * 0.28;
+            // Stop once even shrunk width overflows (except always allow at least b = k + 1).
+            if b > k + 1 && min_w > avail + 0.01 {
+                break;
+            }
 
-                // Stop once even shrunk width overflows (except always allow at least b = k + 1).
-                if b > k + 1 && min_w > avail + 0.01 {
-                    break;
+            let room = avail - nat;
+            let mut line_cost = if room < -0.01 {
+                let over = -room;
+                if over <= shrink + 0.01 {
+                    // Gentle shrink, no further than spaces may get.
+                    let r = over / shrink.max(1.0);
+                    (r * r * r) * 1.4
+                } else {
+                    // Forced overflow (single huge unbreakable token).
+                    1e7 + over * 100.0
                 }
+            } else if is_last {
+                // Last line is never justified; penalize very short orphan stub (< 4 letters).
 
-                let room = avail - nat;
-                let mut line_cost = if room < -0.01 {
-                    let over = -room;
-                    if over <= sp_w * 0.28 + 0.01 {
-                        // Gentle shrink inside 28% tolerance.
-                        let r = over / (sp_w * 0.28).max(1.0);
-                        (r * r * r) * 1.4
+                if letters > 0 && letters < 4 {
+                    18.0
+                } else {
+                    0.0
+                }
+            } else if justify {
+                let short = room / f64::from(em);
+                // Bounded, so that one line that cannot be good never
+                // makes the lines around it bad.
+                let ragged = RAGGED_COST + short * 2.0;
+                if sp_w <= 0.001 {
+                    // No spaces to stretch on a non-final justified line: heavy penalty.
+                    (40.0 + short * short * 12.0).min(ragged)
+                } else {
+                    let stretch_cap = sp_w.max(spaces * f64::from(em) * 0.25) * EASY_STRETCH;
+                    let r = room / stretch_cap;
+                    if r <= 1.0 {
+                        r * r * r
                     } else {
-                        // Forced overflow (single huge unbreakable token).
-                        1e7 + over * 100.0
+                        (1.0 + (r - 1.0).powi(3) * 10.0 + (r - 1.0) * 6.0).min(ragged)
                     }
-                } else if is_last {
-                    // Last line is never justified; penalize very short orphan stub (< 4 letters).
+                }
+            } else {
+                // Ragged right (`text-align: left`): minimize raggedness smoothly.
+                let r = room / avail.max(1.0);
+                r * r * 6.0
+            };
 
-                    if letters > 0 && letters < 4 {
-                        18.0
+            // Hyphenation penalties (`latinreq` §4.1, CSS Text 4 §6.3.5).
+            if hyph {
+                line_cost += if justify { 2.5 } else { 8.0 } + compound[b];
+                // Penalize hyphenating the penultimate line onto the final line
+                // (`hyphenate-limit-last`), all the more if nothing else follows there.
+                if b >= last_word {
+                    line_cost += STRANDED_FRAGMENT_COST;
+                } else {
+                    let (rest_avail, rest, _, _) = line_metrics(j, seg_end, false, false);
+                    if rest <= rest_avail {
+                        line_cost += 12.0;
+                    }
+                }
+            } else if latin.lang.is_id() && hyphen_end(b) {
+                // Mild cost for breaking an Indonesian doubled word (`anak-anak`) at its own hyphen:
+                // prefers keeping it intact when easy, breaks cleanly without a second hyphen when helpful.
+                line_cost += 0.8;
+            }
+
+            // How wide the spaces of this line are set.
+            let fit = if spaces > 0.0 {
+                let flush = justify && !is_last && room <= spaces * widest;
+                let room = if flush { room } else { room.min(0.0) };
+                let set = (sp_w + room.max(-shrink)) / spaces / f64::from(em);
+                Some(FITNESS.iter().filter(|&&f| set > f).count())
+            } else {
+                None
+            };
+
+            for prev_h in 0..3usize {
+                let (next_h, hyphens) = match (hyphen_end(b), prev_h) {
+                    (false, _) => (0, 0.0),
+                    (true, 0) => (1, 0.0),
+                    (true, 1) => (2, 28.0),
+                    (true, _) => (2, LADDER_COST),
+                };
+                for prev_f in 0..4usize {
+                    // A single word says nothing: the lines around it compare.
+                    let next_f = fit.unwrap_or(prev_f);
+                    let uneven = if justify && !is_first {
+                        UNEVEN_COST[next_f.abs_diff(prev_f)]
                     } else {
                         0.0
+                    };
+                    let total = line_cost + hyphens + uneven + dp[b][next_h][next_f];
+                    if total < best[prev_h][prev_f] {
+                        best[prev_h][prev_f] = total;
+                        best_b[prev_h][prev_f] = Some((b, next_f));
                     }
-                } else if justify {
-                    let short = room / f64::from(em);
-                    // Bounded, so that one line that cannot be good never
-                    // makes the lines around it bad.
-                    let ragged = RAGGED_COST + short * 2.0;
-                    if sp_w <= 0.001 {
-                        // No spaces to stretch on a non-final justified line: heavy penalty.
-                        (40.0 + short * short * 12.0).min(ragged)
-                    } else {
-                        // Preferred stretch: up to +80% of natural word space (1.8× total).
-                        let stretch_cap = sp_w * 0.80;
-                        let r = room / stretch_cap;
-                        if r <= 1.0 {
-                            r * r * r
-                        } else {
-                            (1.0 + (r - 1.0).powi(3) * 10.0 + (r - 1.0) * 6.0).min(ragged)
-                        }
-                    }
-                } else {
-                    // Ragged right (`text-align: left`): minimize raggedness smoothly.
-                    let r = room / avail.max(1.0);
-                    r * r * 6.0
-                };
-
-                // Hyphenation penalties (`latinreq` §4.1, CSS Text 4 §6.3.5).
-                if hyph {
-                    line_cost += if justify { 2.5 } else { 8.0 } + compound[b];
-                    // Penalize hyphenating the penultimate line onto the final line
-                    // (`hyphenate-limit-last`), all the more if nothing else follows there.
-                    if b >= last_word {
-                        line_cost += STRANDED_FRAGMENT_COST;
-                    } else {
-                        let (rest_avail, rest, _, _) = line_metrics(j, seg_end, false, false);
-                        if rest <= rest_avail {
-                            line_cost += 12.0;
-                        }
-                    }
-                } else if latin.lang.is_id() && hyphen_end(b) {
-                    // Mild cost for breaking an Indonesian doubled word (`anak-anak`) at its own hyphen:
-                    // prefers keeping it intact when easy, breaks cleanly without a second hyphen when helpful.
-                    line_cost += 0.8;
-                }
-
-                let next_h = if hyphen_end(b) {
-                    match prev_h {
-                        0 => {}
-                        1 => line_cost += 28.0,
-                        _ => line_cost += LADDER_COST,
-                    }
-                    (prev_h + 1).min(2)
-                } else {
-                    0
-                };
-                let total = line_cost + dp[b][next_h];
-                if total < best {
-                    best = total;
-                    best_b = Some(b);
                 }
             }
-
-            if best_b.is_none() && k + 1 < m {
-                best_b = Some(k + 1);
-                best = 1e8 + dp[k + 1][0];
-            }
-            dp[k][prev_h] = best;
-            choice[k][prev_h] = best_b;
         }
+        dp[k] = best;
+        choice[k] = best_b;
     }
 
     // Reconstruct optimal line list.
     let mut out = Vec::new();
     let mut k = 0usize;
-    let mut prev_h = 0usize;
+    let (mut prev_h, mut prev_f) = (0usize, 1usize);
     while k < m - 1 {
-        let next_k = choice[k][prev_h].unwrap_or(k + 1).max(k + 1).min(m - 1);
+        // One break is always taken, however far the line then sticks out.
+        let (next_k, next_f) = choice[k][prev_h][prev_f].unwrap_or((k + 1, prev_f));
+        prev_f = next_f;
         let hyph = breaks[next_k].kind == BreakKind::Hyphen;
         let is_seg_end = next_k == m - 1;
         out.push(LatinLinePlan {
@@ -1569,6 +1607,13 @@ mod tests {
                             short < 0.5 || gap == 0.0,
                             "{lang:?} {width_em} em, wide and short: {shown:#?}"
                         );
+                        for k in l.start..l.end {
+                            let set = cells[k].w - c.fits[k].sq_r;
+                            assert!(
+                                cells[k].ch != ' ' || k + 1 >= l.end || set >= em * 0.1999,
+                                "{lang:?} {width_em} em, squeezed: {shown:#?}"
+                            );
+                        }
                         ragged += usize::from(short >= 0.5 && width_em >= 22.0);
                         wide += usize::from(gap > em * 0.5);
                         let rest: String = text.chars().skip(l.next).collect();
@@ -1598,5 +1643,43 @@ mod tests {
                 "{lang:?}: {ragged} ragged lines at reading widths"
             );
         }
+    }
+
+    /// A font with a narrow space keeps it, and lines next to each other are set
+    /// with spaces of about the same width.
+    #[test]
+    fn narrow_spaces_stay_and_neighbouring_lines_match() {
+        let em = 16.0;
+        let text = "The nice upside of being born on reaping day is that you can sleep late on your birthday. It is pretty much downhill from there. A day off school hardly compensates for the terror of the name drawing. Even if you survive that, nobody feels like having cake after watching two kids being hauled off to the Capitol for slaughter. I roll over and pull the sheet over my head.";
+        let mut cells = cells_of(text, em);
+        for c in cells.iter_mut().filter(|c| c.ch == ' ') {
+            c.w = em * 0.215;
+        }
+        let (mut worst, mut uneven, mut pairs) = (f32::MAX, 0, 0);
+        for width_em in 20..44 {
+            let opts = Opts {
+                justify: true,
+                latin: Some(LatinOpts::new(Lang::En)),
+                ..Default::default()
+            };
+            let c = compose(&cells, width_em as f32 * em, em * 1.5, em, opts, &[]);
+            let set: Vec<f32> = c.lines[..c.lines.len() - 1]
+                .iter()
+                .filter_map(|l| {
+                    (l.start..l.end - 1)
+                        .find(|&k| cells[k].ch == ' ')
+                        .map(|k| (cells[k].w - c.fits[k].sq_r + c.fits[k].gap) / em)
+                })
+                .collect();
+            worst = set.iter().copied().fold(worst, f32::min);
+            pairs += set.len().saturating_sub(1);
+            uneven += set
+                .windows(2)
+                .filter(|w| (w[0] - w[1]).abs() > 0.25)
+                .count();
+        }
+        println!("narrowest {worst} em, {uneven} of {pairs} pairs uneven");
+        assert!(worst >= 0.1999, "{worst}");
+        assert!(uneven * 12 <= pairs, "{uneven} of {pairs}");
     }
 }

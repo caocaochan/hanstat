@@ -251,6 +251,7 @@ pub enum ChapterBlock {
         start_em: f32,
         /// CSS `text-align` (`start`, `center`, `end`).
         align: ParaAlign,
+        pictures: Vec<LinePicture>,
     },
     Paragraph {
         para_idx: usize,
@@ -260,10 +261,57 @@ pub enum ChapterBlock {
     Image {
         path: String,
         fit_page: bool,
+        /// Its own width and height, if the file says.
+        size: Option<(f32, f32)>,
+        /// How the book's CSS sets it.
+        meta: Option<Box<hanstat_reading_core::chapter::ReaderImage>>,
+        /// The paragraph it is in, `None` for a heading, and the byte it stands before.
+        within: Option<(Option<usize>, usize)>,
     },
     Rule,
+    /// A table of [`ChapterView::tables`]; its text is in [`ChapterView::table_cells`].
     Table(usize),
 }
+
+impl ChapterBlock {
+    pub fn image(path: &str, fit_page: bool) -> Self {
+        Self::Image {
+            path: path.to_owned(),
+            fit_page,
+            size: None,
+            meta: None,
+            within: None,
+        }
+    }
+}
+
+/// A small picture that stands in the line as a character does.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinePicture {
+    /// The byte it stands before.
+    pub at: usize,
+    /// Its width and height, em.
+    pub size: (f32, f32),
+    pub image: Box<hanstat_reading_core::chapter::ReaderImage>,
+}
+
+impl LinePicture {
+    /// Its size in text of size `em`, px: `across` the line at most, and `along` it.
+    /// `vertical`: the lines are columns.
+    pub fn px(&self, em: f32, across: f32, along: f32, vertical: bool) -> (f32, f32) {
+        let (w, h) = (self.size.0 * em, self.size.1 * em);
+        let (most_w, most_h) = if vertical {
+            (across * 0.95, along)
+        } else {
+            (along, across * 0.95)
+        };
+        let fit = (most_w / w).min(most_h / h).min(1.0);
+        (w * fit, h * fit)
+    }
+}
+
+/// The paragraphs and images in each cell of a table, by row.
+pub type TableCells = Vec<Vec<Vec<ChapterBlock>>>;
 
 pub type DecodedImageMap = HashMap<String, (Arc<RenderImage>, f32, f32)>;
 
@@ -450,23 +498,33 @@ impl OpenBook {
     pub fn missing_chapter_image_paths(&self, ch_idx: usize) -> Option<(Arc<Epub>, Vec<String>)> {
         let epub = self.epub.clone()?;
         let ch = self.chapters.get(ch_idx)?;
-        let paths: Vec<String> = ch
-            .blocks
-            .iter()
-            .filter_map(|b| match b {
-                ChapterBlock::Image { path, .. }
-                    if !path.starts_with("__inline_svg__/") && !self.images.contains_key(path) =>
-                {
-                    Some(path.clone())
-                }
-                _ => None,
-            })
+        let in_lines = ch.layout.iter().flat_map(|l| &l.pictures);
+        let in_headings = ch.leaves().filter_map(|b| match b {
+            ChapterBlock::Heading { pictures, .. } => Some(pictures),
+            _ => None,
+        });
+        let own = ch.leaves().filter_map(|b| match b {
+            ChapterBlock::Image { path, .. } => Some(path),
+            _ => None,
+        });
+        let mut paths: Vec<String> = in_lines
+            .chain(in_headings.flatten())
+            .map(|p| &p.image.path)
+            .chain(own)
+            .filter(|p| !p.starts_with(tree::INLINE_SVG) && !self.images.contains_key(*p))
+            .cloned()
             .collect();
+        paths.sort_unstable();
+        paths.dedup();
         (!paths.is_empty()).then_some((epub, paths))
     }
 
     /// Collect missing inline vector `<svg>` sources for chapter `ch_idx`.
-    pub fn missing_chapter_inline_svgs(&self, ch_idx: usize) -> Option<HashMap<String, String>> {
+    pub fn missing_chapter_inline_svgs(
+        &self,
+        ch_idx: usize,
+    ) -> Option<(Arc<Epub>, HashMap<String, String>)> {
+        let epub = self.epub.clone()?;
         let ch = self.chapters.get(ch_idx)?;
         let mut out = HashMap::new();
         for (k, xml) in &ch.inline_svgs {
@@ -474,7 +532,7 @@ impl OpenBook {
                 out.insert(k.clone(), xml.clone());
             }
         }
-        (!out.is_empty()).then_some(out)
+        (!out.is_empty()).then_some((epub, out))
     }
 
     /// Extract plain text for a footnote/endnote target `(spine_idx, fragment)` from any
@@ -488,7 +546,9 @@ impl OpenBook {
     /// Insert asynchronously decoded chapter images into a bounded 32-entry LRU cache
     /// so image-heavy books never leak GPU/RAM textures and never wipe the active chapter.
     pub fn insert_decoded_images(&mut self, decoded: Vec<(String, Arc<RenderImage>, f32, f32)>) {
-        const MAX_CACHED_IMAGES: usize = 32;
+        /// As many pixels as 32 pictures of the largest size have: a chapter may well show
+        /// a hundred rare characters as small pictures.
+        const MAX_CACHED_PIXELS: f32 = 32.0 * 960.0 * 960.0;
         if decoded.is_empty() {
             return;
         }
@@ -500,7 +560,9 @@ impl OpenBook {
             self.image_lru.push_back(p.clone());
             images_mut.insert(p, (img, w, h));
         }
-        while images_mut.len() > MAX_CACHED_IMAGES {
+        while images_mut.len() > 1
+            && images_mut.values().map(|(_, w, h)| w * h).sum::<f32>() > MAX_CACHED_PIXELS
+        {
             if let Some(oldest) = self.image_lru.pop_front() {
                 images_mut.remove(&oldest);
             } else {
@@ -589,8 +651,8 @@ impl OpenBook {
             let decoded = decode_chapter_images_blocking(&epub, &paths);
             self.insert_decoded_images(decoded);
         }
-        if let Some(svgs) = self.missing_chapter_inline_svgs(ch_idx) {
-            let decoded = decode_inline_svgs_blocking(&svgs);
+        if let Some((epub, svgs)) = self.missing_chapter_inline_svgs(ch_idx) {
+            let decoded = decode_inline_svgs_blocking(&epub, &svgs);
             self.insert_decoded_images(decoded);
         }
     }
@@ -614,11 +676,12 @@ pub fn decode_chapter_images_blocking(
 
 /// Rasterize and decode inline vector `<svg>` elements collected in a chapter.
 pub fn decode_inline_svgs_blocking(
+    epub: &Epub,
     svgs: &HashMap<String, String>,
 ) -> Vec<(String, Arc<RenderImage>, f32, f32)> {
     let mut out = Vec::with_capacity(svgs.len());
     for (k, xml) in svgs {
-        if let Some(png) = hanstat_reading_core::epub::rasterize_svg_to_png(xml, 960)
+        if let Some(png) = epub.inline_svg_image(k, xml, 960)
             && let Some((img, w, h)) = decode_chapter_image(&png)
         {
             out.push((k.clone(), img, w, h));
@@ -672,13 +735,13 @@ pub struct ChapterView {
     /// UTF-16 offset of each paragraph start in the chapter's shared text, as on
     /// Android: the headings, which are no paragraphs here, count too.
     pub para_utf16_starts: Vec<u32>,
-    /// Rich EPUB CSS metadata for `ChapterBlock::Image` entries, keyed by block index.
-    pub image_meta: HashMap<usize, hanstat_reading_core::chapter::ReaderImage>,
     /// Rich EPUB CSS metadata for `ChapterBlock::Rule` entries, keyed by block index.
     pub rule_meta: HashMap<usize, hanstat_reading_core::chapter::ReaderRule>,
     /// Structured HTML / CSS tables referenced by `ChapterBlock::Table(idx)`.
     pub tables: Vec<hanstat_reading_core::chapter::ReaderTable>,
-    /// Inline vector `<svg>` markup keyed by `"__inline_svg__/N.svg"`.
+    /// What is in the cells of those tables.
+    pub table_cells: Vec<TableCells>,
+    /// Inline vector `<svg>` markup, by [`tree::INLINE_SVG`] key.
     pub inline_svgs: HashMap<String, String>,
 }
 
@@ -810,6 +873,87 @@ impl ChapterView {
             acc += len16 + 1;
         }
         (self.paragraphs.len() - 1, 0)
+    }
+
+    /// `block` itself, or what is in the cells of a table.
+    pub fn leaves_of<'a>(
+        &'a self,
+        block: &'a ChapterBlock,
+    ) -> Box<dyn DoubleEndedIterator<Item = &'a ChapterBlock> + 'a> {
+        match block {
+            ChapterBlock::Table(at) => Box::new(
+                self.table_cells
+                    .get(*at)
+                    .into_iter()
+                    .flat_map(|rows| rows.iter().flatten().flatten()),
+            ),
+            _ => Box::new(std::iter::once(block)),
+        }
+    }
+
+    /// The blocks, those in the cells of tables too.
+    pub fn leaves(&self) -> impl DoubleEndedIterator<Item = &ChapterBlock> {
+        self.blocks.iter().flat_map(|b| self.leaves_of(b))
+    }
+
+    /// The text of a note, a paragraph for each of its lines.
+    pub fn of_note(text: &str) -> Self {
+        let lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+        let paragraphs: Vec<String> = lines.map(str::to_owned).collect();
+        let layout = ParaLayout {
+            own_indent: true,
+            ..Default::default()
+        };
+        Self {
+            blocks: (0..paragraphs.len())
+                .map(|para_idx| ChapterBlock::Paragraph {
+                    para_idx,
+                    uncounted: true,
+                    spoiler: false,
+                })
+                .collect(),
+            layout: vec![layout; paragraphs.len()],
+            paragraphs,
+            loaded: true,
+            ..Default::default()
+        }
+    }
+
+    /// The block that paragraph `para` is or, in a table, is in.
+    pub fn block_of_para(&self, para: usize) -> Option<usize> {
+        let is = |b: &ChapterBlock| matches!(b, ChapterBlock::Paragraph { para_idx, .. } if *para_idx == para);
+        self.blocks.iter().position(|b| self.leaves_of(b).any(is))
+    }
+
+    /// The number of what the book keeps on one page (`break-inside: avoid`) that
+    /// `block` belongs to, or 0.
+    pub fn keep_group(&self, block: &ChapterBlock) -> u32 {
+        match block {
+            ChapterBlock::Paragraph { para_idx, .. } => self.layout_of(*para_idx).keep_group,
+            ChapterBlock::Image { meta, .. } => meta.as_ref().map_or(0, |m| m.keep_group),
+            ChapterBlock::Table(at) => self.tables.get(*at).map_or(0, |t| t.keep_group),
+            ChapterBlock::Heading { .. } | ChapterBlock::Rule => 0,
+        }
+    }
+
+    /// How many characters, or words, are counted in `blocks`.
+    pub fn counted_in(&self, blocks: &[ChapterBlock], lang: Lang) -> u64 {
+        blocks
+            .iter()
+            .flat_map(|b| self.leaves_of(b))
+            .filter_map(|b| match b {
+                ChapterBlock::Heading {
+                    text, uncounted, ..
+                } if !uncounted => Some(text),
+                ChapterBlock::Paragraph {
+                    para_idx,
+                    uncounted: false,
+                    spoiler: false,
+                } => self.paragraphs.get(*para_idx),
+                _ => None,
+            })
+            .map(|text| crate::reader_state::count_counted_chars(text, lang))
+            .sum()
     }
 
     /// How the book sets paragraph `para`; the default when it says nothing.
@@ -953,7 +1097,7 @@ impl ChapterView {
     /// English translations while keeping exact `para_idx` highlighting aligned.
     pub fn speakable_paragraphs(&self, lang: Lang) -> Vec<String> {
         let mut out = vec![String::new(); self.paragraphs.len()];
-        for blk in &self.blocks {
+        for blk in self.leaves() {
             if let ChapterBlock::Paragraph {
                 para_idx, spoiler, ..
             } = blk
@@ -2376,6 +2520,59 @@ fn leading_paragraph_matches_label(
     false
 }
 
+/// Puts the small pictures among `blocks` into the lines they stand in.
+/// `breaks`: numbers of the blocks that begin a page.
+fn lift_line_pictures(
+    blocks: &mut Vec<ChapterBlock>,
+    layout: &mut Vec<ParaLayout>,
+    breaks: &mut Vec<usize>,
+) {
+    let mut lifted = Vec::new();
+    // Those before a heading's text come before the heading.
+    let mut ahead: Vec<LinePicture> = Vec::new();
+    let mut out: Vec<ChapterBlock> = Vec::with_capacity(blocks.len());
+    for (at, mut block) in std::mem::take(blocks).into_iter().enumerate() {
+        if let ChapterBlock::Heading { pictures, .. } = &mut block {
+            pictures.append(&mut ahead);
+        }
+        if let ChapterBlock::Image {
+            size: Some(own),
+            meta,
+            within: Some((para, byte)),
+            ..
+        } = &mut block
+            && let Some(size) = meta.as_ref().and_then(|m| m.line_size(*own))
+            && let Some(image) = meta.take()
+        {
+            let picture = LinePicture {
+                at: *byte,
+                size,
+                image,
+            };
+            match (para, out.last_mut()) {
+                (Some(para), _) => {
+                    if layout.len() <= *para {
+                        layout.resize(*para + 1, ParaLayout::default());
+                    }
+                    layout[*para].pictures.push(picture);
+                }
+                (None, Some(ChapterBlock::Heading { pictures, .. })) if *byte > 0 => {
+                    pictures.push(picture);
+                }
+                _ => ahead.push(picture),
+            }
+            lifted.push(at);
+            continue;
+        }
+        out.push(block);
+    }
+    *blocks = out;
+    for at in breaks.iter_mut() {
+        *at -= lifted.partition_point(|l| l < at);
+    }
+    breaks.dedup();
+}
+
 /// Build one EPUB chapter's flattened `ChapterView` from the open `Epub`.
 pub fn build_epub_chapter_view(
     epub: &Epub,
@@ -2401,7 +2598,8 @@ pub fn build_epub_chapter_view(
         anchors: HashMap::new(),
         pending_anchors: Vec::new(),
         break_next: false,
-        table_count: 0,
+        table_cells: Vec::new(),
+        in_cell: false,
         leading_heading_img: false,
     };
     flat.block(&ch_dom.root, false, false, true, (0.0, 0.0));
@@ -2413,9 +2611,10 @@ pub fn build_epub_chapter_view(
         page_breaks,
         anchors,
         leading_heading_img,
+        mut table_cells,
         ..
     } = flat;
-    let blocks = flat_blocks;
+    let mut blocks = flat_blocks;
     // Enrich paragraphs, images, and rules with shared ChapterDetails CSS metadata.
     let mut para_utf16_starts = Vec::with_capacity(paragraphs.len());
     let mut acc_u16 = 0u32;
@@ -2448,11 +2647,18 @@ pub fn build_epub_chapter_view(
             l.list_item = dpara.list_item;
             l.list_depth = dpara.list_depth;
             l.quote = dpara.quote;
+            l.start_em = dpara.inset_start;
+            l.end_em = dpara.inset_end;
             l.start_pct = dpara.inset_start_pct;
             l.end_pct = dpara.inset_end_pct;
             l.indent_pct = dpara.indent_pct;
             if dpara.own_indent && !l.own_indent {
                 l.indent_em = dpara.indent_em;
+                l.own_indent = true;
+            }
+            // Its marker begins the line, unless the book sets an indent.
+            if dpara.list_item && !l.own_indent {
+                l.indent_em = 0.0;
                 l.own_indent = true;
             }
             l.justify = dpara.justify;
@@ -2466,49 +2672,74 @@ pub fn build_epub_chapter_view(
             }
         }
     }
-    let mut image_meta = HashMap::new();
-    let mut img_cursor = 0usize;
+    // The shared list walks the same tree, so the images and rules come in the same order.
+    let natural = |path: &str| match ch_dom.inline_svgs.get(path) {
+        Some(svg) => hanstat_reading_core::epub::svg_size(svg),
+        None => epub.image_size(path),
+    };
+    let set_image =
+        |blk: &mut ChapterBlock,
+         of: &mut dyn Iterator<Item = &hanstat_reading_core::chapter::ReaderImage>| {
+            if let ChapterBlock::Image {
+                path, size, meta, ..
+            } = blk
+            {
+                // A file that is not in the book takes no room.
+                *size = natural(path).or_else(|| {
+                    let there = ch_dom.inline_svgs.contains_key(path) || epub.read(path).is_some();
+                    (!there).then_some((1.0, 1.0))
+                });
+                *meta = of.next().filter(|m| m.path == *path).cloned().map(Box::new);
+            }
+        };
+    let mut images = details.images.iter();
+    let mut rules = details.rules.iter();
     let mut rule_meta = HashMap::new();
-    let mut rule_cursor = 0usize;
-    for (bi, blk) in blocks.iter().enumerate() {
-        match blk {
-            ChapterBlock::Image { .. } => {
-                if let Some(im) = details.images.get(img_cursor) {
-                    image_meta.insert(bi, im.clone());
-                }
-                img_cursor += 1;
-            }
-            ChapterBlock::Rule => {
-                if let Some(rm) = details.rules.get(rule_cursor) {
-                    rule_meta.insert(bi, rm.clone());
-                }
-                rule_cursor += 1;
-            }
-            _ => {}
+    for blk in &mut blocks {
+        set_image(blk, &mut images);
+    }
+    let mut page_breaks = page_breaks;
+    lift_line_pictures(&mut blocks, &mut layout, &mut page_breaks);
+    for (bi, blk) in blocks.iter_mut().enumerate() {
+        if matches!(blk, ChapterBlock::Rule)
+            && let Some(rule) = rules.next()
+        {
+            rule_meta.insert(bi, rule.clone());
         }
     }
-    let has_indents = layout.iter().any(|l| l.own_indent);
+    for (table, rows) in table_cells.iter_mut().enumerate() {
+        for (row, cells) in rows.iter_mut().enumerate() {
+            for (at, cell) in cells.iter_mut().enumerate() {
+                let of = details.tables.get(table).and_then(|t| t.rows.get(row));
+                let mut images = of
+                    .and_then(|r| r.cells.get(at))
+                    .into_iter()
+                    .flat_map(|c| &c.images);
+                for blk in cell.iter_mut() {
+                    set_image(blk, &mut images);
+                }
+                lift_line_pictures(cell, &mut layout, &mut Vec::new());
+            }
+        }
+    }
+    // Paragraphs of one box: its padding and lines are round all of them.
+    for at in 1..layout.len() {
+        if layout[at].box_id > 0 && layout[at].box_id == layout[at - 1].box_id {
+            layout[at].pad_top = 0.0;
+            layout[at].border_top = 0.0;
+            layout[at - 1].pad_bottom = 0.0;
+            layout[at - 1].border_bottom = 0.0;
+        }
+    }
+    let has_indents = layout
+        .iter()
+        .any(|l| l.own_indent && !l.in_cell && !l.list_item);
 
+    // Else counted below, once there is a view.
     let char_count = if lang == ch_dom.lang {
         ch_dom.unit_count() as usize
     } else {
-        blocks
-            .iter()
-            .map(|b| match b {
-                ChapterBlock::Heading {
-                    text, uncounted, ..
-                } if !uncounted => crate::reader_state::count_counted_chars(text, lang) as usize,
-                ChapterBlock::Paragraph {
-                    para_idx,
-                    uncounted,
-                    spoiler,
-                } if !uncounted && !spoiler => paragraphs
-                    .get(*para_idx)
-                    .map(|t| crate::reader_state::count_counted_chars(t, lang) as usize)
-                    .unwrap_or(0),
-                _ => 0,
-            })
-            .sum()
+        0
     };
 
     let direct_toc = direct_toc_label(&epub.toc, spine_idx);
@@ -2544,6 +2775,7 @@ pub fn build_epub_chapter_view(
     });
 
     let counted = ch_dom.counted_sources(lang);
+    let tree_lang = ch_dom.lang;
     let chars = ch_dom.chars;
     let mut view = ChapterView {
         spine_idx,
@@ -2559,12 +2791,15 @@ pub fn build_epub_chapter_view(
         loaded: true,
         anchors,
         para_utf16_starts,
-        image_meta,
         rule_meta,
         tables: details.tables,
+        table_cells,
         inline_svgs: ch_dom.inline_svgs,
         ..Default::default()
     };
+    if lang != tree_lang {
+        view.char_count = view.counted_in(&view.blocks, lang) as usize;
+    }
     view.index_text(&chars, counted);
     view
 }
@@ -2687,6 +2922,8 @@ pub struct ParaLayout {
     /// `text-combine-upright` runs (縦中横): set side by side in one cell of
     /// vertical text.
     pub tcy: Vec<std::ops::Range<usize>>,
+    /// Small pictures in the text.
+    pub pictures: Vec<LinePicture>,
     /// `margin-inline-start` of the paragraph and the blocks around it (字下げ).
     pub start_em: f32,
     /// `margin-inline-end` (字上げ).
@@ -2733,6 +2970,8 @@ pub struct ParaLayout {
     pub drop_cap_chars: u8,
     pub drop_cap_lines: u8,
     pub lang: Option<String>,
+    /// It is in a table's cell.
+    pub in_cell: bool,
 }
 
 impl Default for ParaLayout {
@@ -2743,6 +2982,7 @@ impl Default for ParaLayout {
             css_spans: Vec::new(),
             links: Vec::new(),
             tcy: Vec::new(),
+            pictures: Vec::new(),
             start_em: 0.0,
             end_em: 0.0,
             start_pct: 0.0,
@@ -2763,6 +3003,7 @@ impl Default for ParaLayout {
             line_height: 0.0,
             space_before: 0.0,
             space_before_pct: 0.0,
+            in_cell: false,
             reader_gap: true,
             border_top: 0.0,
             border_right: 0.0,
@@ -2803,7 +3044,9 @@ struct Flatten<'a> {
     pending_anchors: Vec<String>,
     /// The next block starts a new page.
     break_next: bool,
-    table_count: usize,
+    table_cells: Vec<TableCells>,
+    /// What is flattened now is in a table's cell.
+    in_cell: bool,
     /// True if a leading `<h1>`–`<h6>` before any paragraph contained an image (e.g. chapter graphic).
     leading_heading_img: bool,
 }
@@ -2827,7 +3070,7 @@ impl Flatten<'_> {
     }
 
     fn mark_break(&mut self) {
-        if self.break_next {
+        if self.break_next && !self.in_cell {
             self.break_next = false;
             let at = self.blocks.len();
             if at > 0 && self.page_breaks.last() != Some(&at) {
@@ -2861,32 +3104,45 @@ impl Flatten<'_> {
         match &block.kind {
             BlockKind::Rule => {
                 self.mark_break();
-                if let Some(s) = &st
-                    && !s.border.iter().any(|b| b.visible())
-                    && let Some(bg_img) = &s.background_image
-                {
-                    self.blocks.push(ChapterBlock::Image {
-                        path: bg_img.clone(),
-                        fit_page: false,
-                    });
-                } else {
-                    self.blocks.push(ChapterBlock::Rule);
+                match st.as_ref().and_then(|s| s.background_image.as_deref()) {
+                    Some(ornament) => self.blocks.push(ChapterBlock::image(ornament, false)),
+                    None => self.blocks.push(ChapterBlock::Rule),
                 }
                 return;
             }
             BlockKind::Image(img) => {
                 self.mark_break();
-                self.blocks.push(ChapterBlock::Image {
-                    path: img.path.clone(),
-                    fit_page: img.fit_page,
-                });
+                self.blocks
+                    .push(ChapterBlock::image(&img.path, img.fit_page));
                 return;
             }
-            BlockKind::Table(_) => {
+            BlockKind::Table(table) if self.in_cell => {
+                for cell in table.rows.iter().flat_map(|r| &r.cells) {
+                    self.block(&cell.block, uncounted, spoiler, false, (0.0, 0.0));
+                }
+                return;
+            }
+            BlockKind::Table(table) => {
                 self.mark_break();
-                let idx = self.table_count;
-                self.table_count += 1;
-                self.blocks.push(ChapterBlock::Table(idx));
+                let around = std::mem::take(&mut self.blocks);
+                self.in_cell = true;
+                let mut rows = TableCells::new();
+                for row in table.rows.iter().filter(|r| !r.cells.is_empty()) {
+                    let mut cells = Vec::new();
+                    for cell in &row.cells {
+                        self.block(&cell.block, uncounted, spoiler, true, (0.0, 0.0));
+                        cells.push(std::mem::take(&mut self.blocks));
+                    }
+                    rows.push(cells);
+                }
+                self.in_cell = false;
+                self.break_next = false;
+                self.blocks = around;
+                if !rows.is_empty() {
+                    self.blocks
+                        .push(ChapterBlock::Table(self.table_cells.len()));
+                    self.table_cells.push(rows);
+                }
                 return;
             }
             BlockKind::Flow => {
@@ -2895,10 +3151,7 @@ impl Flatten<'_> {
                 {
                     if let Some(bg_img) = &s.background_image {
                         self.mark_break();
-                        self.blocks.push(ChapterBlock::Image {
-                            path: bg_img.clone(),
-                            fit_page: false,
-                        });
+                        self.blocks.push(ChapterBlock::image(bg_img, false));
                         return;
                     } else if s.border[0].visible() || s.border[2].visible() {
                         self.mark_break();
@@ -2972,18 +3225,38 @@ impl Flatten<'_> {
         let links = std::mem::take(&mut pending.links);
         let tcy = std::mem::take(&mut pending.tcy);
         let para_anchors = std::mem::take(&mut pending.anchors);
+        let images = std::mem::take(&mut pending.images);
         pending.open_ruby = None;
         // Leading U+3000 is the book's own indent: counted before trimming.
         let after_ascii = raw.trim_start_matches(|c: char| c.is_ascii_whitespace());
         let ideo = after_ascii.chars().take_while(|&c| c == '\u{3000}').count();
         let lead = raw.len() - raw.trim_start().len();
         let cleaned = raw.trim().to_owned();
+        if !cleaned.is_empty() || !images.is_empty() {
+            self.mark_break();
+        }
         if cleaned.is_empty() {
             self.pending_anchors.extend(para_anchors);
+            self.blocks
+                .extend(images.into_iter().map(|(_, image)| image));
             return;
         }
-        self.mark_break();
-        if block.heading {
+        // A picture too large for the line goes above the text if that begins with it,
+        // and else below.
+        let of = (!block.heading || self.in_cell).then_some(self.paras.len());
+        let mut below = Vec::new();
+        for (byte, mut image) in images {
+            let at = byte.clamp(lead, lead + cleaned.len()) - lead;
+            if let ChapterBlock::Image { within, .. } = &mut image {
+                *within = Some((of, at));
+            }
+            if at == 0 {
+                self.blocks.push(image);
+            } else {
+                below.push(image);
+            }
+        }
+        if block.heading && !self.in_cell {
             self.pending_anchors.extend(para_anchors);
             let align = match st.map(|s| s.align) {
                 Some(hanstat_reading_core::style::Align::Center) => ParaAlign::Center,
@@ -2995,7 +3268,9 @@ impl Flatten<'_> {
                 uncounted: uncounted || spoiler,
                 start_em: margins.0.max(0.0),
                 align,
+                pictures: Vec::new(),
             });
+            self.blocks.append(&mut below);
             return;
         }
         let para_idx = self.paras.len();
@@ -3050,6 +3325,10 @@ impl Flatten<'_> {
             tcy: tcy.iter().filter_map(shift).collect(),
             start_em: margins.0,
             end_em: margins.1,
+            in_cell: self.in_cell,
+            // Narrow lines, set as the cell is aligned.
+            own_indent: self.in_cell,
+            justify: !self.in_cell,
             ..Default::default()
         };
         if let Some(s) = st {
@@ -3101,6 +3380,7 @@ impl Flatten<'_> {
             uncounted,
             spoiler,
         });
+        self.blocks.append(&mut below);
     }
 
     fn inlines(&mut self, inlines: &[Inline], p: &mut Pending) {
@@ -3214,7 +3494,8 @@ impl Flatten<'_> {
                             hanstat_reading_core::style::TextTransform::Capitalize => 3,
                             hanstat_reading_core::style::TextTransform::FullWidth => 4,
                         };
-                        let italic = st.italic || st.family == hanstat_reading_core::style::Family::Cursive;
+                        let italic =
+                            st.italic || st.family == hanstat_reading_core::style::Family::Cursive;
                         if st.color.is_some()
                             || bg.is_some()
                             || st.underline
@@ -3281,10 +3562,8 @@ impl Flatten<'_> {
                     }
                 }
                 Inline::Image { img, .. } => {
-                    self.blocks.push(ChapterBlock::Image {
-                        path: img.path.clone(),
-                        fit_page: img.fit_page,
-                    });
+                    let image = ChapterBlock::image(&img.path, img.fit_page);
+                    p.images.push((p.text.len(), image));
                 }
                 Inline::Box { style, items, .. } => {
                     let start = p.text.len();
@@ -3330,7 +3609,8 @@ impl Flatten<'_> {
                             hanstat_reading_core::style::TextTransform::Capitalize => 3,
                             hanstat_reading_core::style::TextTransform::FullWidth => 4,
                         };
-                        let italic = st.italic || st.family == hanstat_reading_core::style::Family::Cursive;
+                        let italic =
+                            st.italic || st.family == hanstat_reading_core::style::Family::Cursive;
                         if bg.is_some()
                             || st.underline
                             || st.overline
@@ -3417,6 +3697,8 @@ struct Pending {
     anchors: Vec<String>,
     tcy: Vec<std::ops::Range<usize>>,
     open_ruby: Option<(usize, String)>,
+    /// Pictures and the byte of `text` they stand before.
+    images: Vec<(usize, ChapterBlock)>,
 }
 
 fn decode_chapter_image(bytes: &[u8]) -> Option<(Arc<RenderImage>, f32, f32)> {
@@ -4256,7 +4538,7 @@ pub(crate) mod tests {
         assert!(
             pages.iter().flat_map(|p| &p.items).any(|item| matches!(
                 item,
-                crate::reader_state::PageItem::Heading(text, start, super::ParaAlign::Center)
+                crate::reader_state::PageItem::Heading(text, start, super::ParaAlign::Center, _)
                     if text == "结婚" && *start == 0.0
             )),
             "expected centered PageItem::Heading in {:?}",

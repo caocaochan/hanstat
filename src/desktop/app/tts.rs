@@ -107,6 +107,7 @@ impl YeduApp {
                     ch.blocks
                         .iter()
                         .skip(top_ix)
+                        .flat_map(|b| ch.leaves_of(b))
                         .find_map(|b| match b {
                             crate::store::ChapterBlock::Paragraph { para_idx, .. } => {
                                 Some(*para_idx)
@@ -126,7 +127,7 @@ impl YeduApp {
                 .reader_pages_cache
                 .get(open.current_page)
                 .and_then(|p| {
-                    p.items.iter().find_map(|it| match it {
+                    p.leaves().find_map(|it| match it {
                         crate::reader_state::PageItem::Paragraph {
                             para_idx, spoiler, ..
                         } if !*spoiler => Some(*para_idx),

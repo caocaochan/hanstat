@@ -5,7 +5,7 @@ use super::css::{Decl, Parser, RuleSet};
 use super::epub::{self, Epub};
 use super::style::{self, Color32, Display, Len, ListStyle, Style, WhiteSpace};
 use crate::lang::Lang;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 pub type StyleId = u32;
@@ -19,6 +19,8 @@ pub struct Img {
     pub attr_h: Option<f32>,
     /// An image page wrapped in SVG (covers, illustrations): fit to the page.
     pub fit_page: bool,
+    /// The link round it, in [`Chapter::links`].
+    pub link: Option<u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -63,6 +65,7 @@ pub enum Child {
 pub struct TableCell {
     pub block: Block,
     pub colspan: u16,
+    pub rowspan: u16,
     pub is_header: bool,
 }
 
@@ -100,8 +103,9 @@ pub struct Block {
     pub uncounted: bool,
     /// Per-element `lang` / `xml:lang` attribute when specified on this element.
     pub lang: Option<String>,
-    /// EPUB 3 `<aside epub:type="footnote">` / `role="doc-footnote"`: hidden from inline
-    /// reading flow and displayed via footnote popup when referenced.
+    /// EPUB 3 `<aside epub:type="footnote">` / `role="doc-footnote"` that a link of the
+    /// same document refers to: hidden from the reading flow and shown as a popup. One
+    /// that nothing refers to stays in the text, or it couldn't be read at all.
     pub is_footnote: bool,
     /// List nesting depth (`0` outside lists, `1+` inside `<ul>`/`<ol>`).
     pub list_depth: u8,
@@ -164,7 +168,7 @@ pub struct Chapter {
     pub korean_sentences: Option<Vec<std::ops::Range<u32>>>,
     /// The book's language: what [`Chapter::counts`].
     pub lang: Lang,
-    /// Inline vector `<svg>` elements keyed by synthetic path `"__inline_svg__/N.svg"`.
+    /// Inline vector `<svg>` elements keyed by [`inline_svg_key`].
     pub inline_svgs: HashMap<String, String>,
     /// Embedded `@font-face` rules declared by the chapter's stylesheets.
     pub font_faces: Vec<super::css::FontFaceRule>,
@@ -302,6 +306,49 @@ impl Chapter {
             .map(|&ch| if ch == '\0' || ch == '\n' { ' ' } else { ch })
             .collect();
         Some(excerpt.trim().to_owned())
+    }
+
+    /// Where the place is that another device gave as `source`, with `excerpt` from
+    /// its [`Self::source_excerpt`]. Versions of the app can leave out different text
+    /// (notes, list markers), which moves all places after it: then the nearest
+    /// place with that text around it. `None`: the text is not in this chapter.
+    pub fn relocate(&self, source: u32, excerpt: &str) -> Option<u32> {
+        if self.source_excerpt(source).as_deref() == Some(excerpt) {
+            return Some(source);
+        }
+        let plain = |c: char| !(c.is_whitespace() || c == '\0');
+        let wanted: Vec<char> = excerpt.chars().filter(|&c| plain(c)).collect();
+        let (at, chars): (Vec<u32>, Vec<char>) = (0u32..)
+            .zip(self.chars.iter().copied())
+            .filter(|&(_, c)| plain(c))
+            .unzip();
+        // The text from the place on, then what is before it, then what comes later:
+        // the first part of it that is here gives the place.
+        let place = excerpt
+            .chars()
+            .take(12.min(source as usize))
+            .filter(|&c| plain(c))
+            .count();
+        let len = 16.min(wanted.len());
+        if len < 6 {
+            return None;
+        }
+        let found = [place, place / 2, 0, place + 12, place + 24]
+            .into_iter()
+            .filter(|from| from + len <= wanted.len())
+            .find_map(|from| {
+                let part = &wanted[from..from + len];
+                (0..chars.len().saturating_sub(len - 1))
+                    .filter(|&i| chars[i..i + len] == *part)
+                    .map(|i| at[(i + place).saturating_sub(from).min(at.len() - 1)])
+                    .min_by_key(|found| found.abs_diff(source))
+            })?;
+        // The excerpt does not say how much blank space it lost at its ends: a place
+        // close by with the very same one is exact.
+        (found.saturating_sub(12)..=found + 12)
+            .filter(|&at| self.source_excerpt(at).as_deref() == Some(excerpt))
+            .min_by_key(|at| at.abs_diff(found))
+            .or(Some(found))
     }
 }
 
@@ -447,6 +494,15 @@ impl SheetCache {
     }
 }
 
+/// The image path that stands for the `n`th inline `<svg>` of the document `path`.
+/// It is unique in the book.
+pub fn inline_svg_key(path: &str, n: usize) -> String {
+    format!("{INLINE_SVG}{path}/{n}.svg")
+}
+
+/// The start of every [`inline_svg_key`].
+pub const INLINE_SVG: &str = "__inline_svg__/";
+
 pub fn build(epub: &Epub, path: &str, sheets: &mut SheetCache) -> Chapter {
     let text = epub.read_text(path).unwrap_or_default();
     let doc = scraper::Html::parse_document(&crate::extract::html::expand_self_closing(&text));
@@ -463,10 +519,7 @@ pub fn build(epub: &Epub, path: &str, sheets: &mut SheetCache) -> Chapter {
         match e.value().name() {
             "link" => {
                 let rel = e.value().attr("rel").unwrap_or("").to_ascii_lowercase();
-                let media_ok = e
-                    .value()
-                    .attr("media")
-                    .is_none_or(super::css::media_ok);
+                let media_ok = e.value().attr("media").is_none_or(super::css::media_ok);
                 if rel.split_whitespace().any(|r| r == "stylesheet")
                     && !rel.contains("alternate")
                     && media_ok
@@ -481,7 +534,7 @@ pub fn build(epub: &Epub, path: &str, sheets: &mut SheetCache) -> Chapter {
     }
     let author = sheets.get(epub, linked, &inline);
     let ua = sheets.ua();
-    build_doc(
+    let (mut chapter, guessed) = build_tree(
         &doc,
         &ua,
         &author,
@@ -491,7 +544,21 @@ pub fn build(epub: &Epub, path: &str, sheets: &mut SheetCache) -> Chapter {
             duchinese: epub.duchinese,
             lang: epub.lang,
         },
-    )
+    );
+    // A small number that leads to an earlier document is the way back from a note.
+    let place = |p: &str| epub.spine.iter().position(|s| s == p);
+    for i in guessed {
+        if let LinkTarget::Chapter {
+            path: to, footnote, ..
+        } = &mut chapter.links[i]
+            && to != path
+            && let Some(there) = place(to)
+            && place(path).is_none_or(|here| there < here)
+        {
+            *footnote = false;
+        }
+    }
+    chapter
 }
 
 /// What a document is, for its links and images.
@@ -519,11 +586,24 @@ pub enum Source {
 
 /// The styled tree of a parsed document, with `ua` and `author` sheets.
 pub fn build_doc(doc: &scraper::Html, ua: &RuleSet, author: &RuleSet, source: Source) -> Chapter {
+    build_tree(doc, ua, author, source).0
+}
+
+/// Also returns the links that only look like note references
+/// ([`LinkOrigin::guessed`]).
+fn build_tree(
+    doc: &scraper::Html,
+    ua: &RuleSet,
+    author: &RuleSet,
+    source: Source,
+) -> (Chapter, Vec<usize>) {
     let mut b = Builder {
         ua,
         author,
         styles: Vec::new(),
         links: Vec::new(),
+        link_origins: Vec::new(),
+        notes: HashSet::new(),
         source,
         details: 0,
         spoilers: 0,
@@ -583,6 +663,7 @@ pub fn build_doc(doc: &scraper::Html, ua: &RuleSet, author: &RuleSet, source: So
     if matches!(b.source, Source::Epub { .. }) {
         drop_page_fills(&mut root, &mut b.styles);
     }
+    let hidden = settle_notes(&mut root, &mut b);
     let mut chars = Vec::new();
     let mut spoiler_ranges = Vec::new();
     let mut uncounted_ranges = Vec::new();
@@ -601,7 +682,26 @@ pub fn build_doc(doc: &scraper::Html, ua: &RuleSet, author: &RuleSet, source: So
         .enumerate()
         .filter(|&(i, &c)| counted(lang, c) && !in_ranges(&uncounted_ranges, i as u32))
         .count() as u32;
-    Chapter {
+    if hidden {
+        // The builder counted the hidden notes too.
+        b.text_len = chars.iter().map(|&c| counts(c)).sum();
+        for (id, len, han) in &mut b.anchors {
+            let Some(&at) = source_anchors.get(id) else {
+                continue;
+            };
+            let before = &chars[..(at as usize).min(chars.len())];
+            *len = before.iter().map(|&c| counts(c)).sum();
+            *han = before
+                .iter()
+                .enumerate()
+                .filter(|&(i, &c)| counted(lang, c) && !in_ranges(&uncounted_ranges, i as u32))
+                .count() as u32;
+        }
+    }
+    let guessed = (0..b.links.len())
+        .filter(|&i| b.link_origins.get(i).is_some_and(|o| o.guessed))
+        .collect();
+    let chapter = Chapter {
         styles: b.styles,
         root,
         links: b.links,
@@ -616,7 +716,156 @@ pub fn build_doc(doc: &scraper::Html, ua: &RuleSet, author: &RuleSet, source: So
         lang,
         inline_svgs: b.inline_svgs,
         font_faces: author.font_faces.clone(),
+    };
+    (chapter, guessed)
+}
+
+/// Decide which links are note references and which notes are hidden. A link to
+/// a note of the same document is a reference, however it is marked up. Returns
+/// whether any note is hidden.
+fn settle_notes(root: &mut Block, b: &mut Builder) -> bool {
+    /// The links that can be clicked in the text outside the notes.
+    fn used(block: &Block, out: &mut HashSet<u32>) {
+        if block.is_footnote {
+            return;
+        }
+        if let BlockKind::Image(img) = &block.kind {
+            out.extend(img.link);
+        }
+        each_part(block, &mut |part| match part {
+            Part::Block(b) => used(b, out),
+            Part::Line(items) => used_inline(items, out),
+        });
     }
+    fn used_inline(items: &[Inline], out: &mut HashSet<u32>) {
+        for item in items {
+            match item {
+                Inline::Text { text, link, .. } if !text.trim().is_empty() => out.extend(*link),
+                Inline::Image { link, .. } => out.extend(*link),
+                Inline::Box { items, link, .. } => {
+                    out.extend(*link);
+                    used_inline(items, out);
+                }
+                _ => {}
+            }
+        }
+    }
+    fn ids(block: &Block, out: &mut HashSet<String>) {
+        out.extend(block.id.clone());
+        each_part(block, &mut |part| match part {
+            Part::Block(b) => ids(b, out),
+            Part::Line(items) => out.extend(anchor_ids(items).cloned()),
+        });
+    }
+    /// Shows the notes without a reference. Returns whether any stays hidden.
+    fn settle(block: &mut Block, referred: &HashSet<String>) -> bool {
+        if block.is_footnote {
+            let mut own = HashSet::new();
+            ids(block, &mut own);
+            block.is_footnote = !own.is_disjoint(referred);
+            if block.is_footnote {
+                return true;
+            }
+        }
+        let mut hidden = false;
+        if let BlockKind::Table(t) = &mut block.kind {
+            for cell in t.rows.iter_mut().flat_map(|r| &mut r.cells) {
+                hidden |= settle(&mut cell.block, referred);
+            }
+        }
+        for child in &mut block.children {
+            if let Child::Block(b) = child {
+                hidden |= settle(b, referred);
+            }
+        }
+        hidden
+    }
+
+    /// The ids in the notes that could be hidden.
+    fn note_ids(block: &Block, out: &mut HashSet<String>) {
+        if block.is_footnote {
+            return ids(block, out);
+        }
+        each_part(block, &mut |part| {
+            if let Part::Block(b) = part {
+                note_ids(b, out)
+            }
+        });
+    }
+
+    let Source::Epub { path: own, .. } = &b.source else {
+        return false;
+    };
+    note_ids(root, &mut b.notes);
+    let places: HashMap<&str, usize> = b
+        .anchors
+        .iter()
+        .rev()
+        .map(|(id, at, _)| (id.as_str(), *at))
+        .collect();
+    let mut on_page = HashSet::new();
+    used(root, &mut on_page);
+    let mut referred = HashSet::new();
+    for (i, link) in b.links.iter_mut().enumerate() {
+        let LinkTarget::Chapter {
+            path,
+            fragment: Some(id),
+            footnote,
+        } = link
+        else {
+            continue;
+        };
+        if path != own {
+            continue;
+        }
+        let origin = &b.link_origins[i];
+        let ahead = places.get(id.as_str()).is_none_or(|&at| at >= origin.at);
+        if origin.guessed && !ahead {
+            // The way back from a note.
+            *footnote = false;
+        }
+        *footnote |= ahead && b.notes.contains(id);
+        if *footnote && on_page.contains(&(i as u32)) {
+            referred.insert(id.clone());
+        }
+    }
+    settle(root, &referred)
+}
+
+enum Part<'a> {
+    Block(&'a Block),
+    Line(&'a [Inline]),
+}
+
+/// What is straight in `block`, table cells included.
+fn each_part(block: &Block, f: &mut dyn FnMut(Part)) {
+    if let BlockKind::Table(t) = &block.kind {
+        for cell in t.rows.iter().flat_map(|r| &r.cells) {
+            f(Part::Block(&cell.block));
+        }
+    }
+    for child in &block.children {
+        match child {
+            Child::Block(b) => f(Part::Block(b)),
+            Child::Inline(items) => f(Part::Line(items)),
+        }
+    }
+}
+
+fn anchor_ids(items: &[Inline]) -> impl Iterator<Item = &String> {
+    items.iter().filter_map(|i| match i {
+        Inline::Anchor(id) => Some(id),
+        _ => None,
+    })
+}
+
+/// An element marked as a note's text (EPUB 3 structural semantics or DPUB-ARIA).
+fn is_note(el: &scraper::node::Element) -> bool {
+    el.attrs().any(|(k, v)| {
+        let has = |names: &[&str]| v.split_whitespace().any(|t| names.contains(&t));
+        (k.contains("type") && has(&["footnote", "rearnote", "endnote"]))
+            || (k == "role" && has(&["doc-footnote", "doc-endnote"]))
+    })
 }
 
 fn luminance(c: Color32) -> f64 {
@@ -759,26 +1008,22 @@ struct Inside {
     uncounted: bool,
 }
 
-/// Number the text runs in layout order and collect their characters, with
-/// `'\0'` between blocks and inline groups and at forced breaks.
 fn record_hidden_anchors(block: &Block, at: u32, source_anchors: &mut HashMap<String, u32>) {
     if let Some(id) = &block.id {
         source_anchors.entry(id.clone()).or_insert(at);
     }
-    for c in &block.children {
-        match c {
-            Child::Block(b) => record_hidden_anchors(b, at, source_anchors),
-            Child::Inline(items) => {
-                for it in items {
-                    if let Inline::Anchor(id) = it {
-                        source_anchors.entry(id.clone()).or_insert(at);
-                    }
-                }
+    each_part(block, &mut |part| match part {
+        Part::Block(b) => record_hidden_anchors(b, at, source_anchors),
+        Part::Line(items) => {
+            for id in anchor_ids(items) {
+                source_anchors.entry(id.clone()).or_insert(at);
             }
         }
-    }
+    });
 }
 
+/// Number the text runs in layout order and collect their characters, with
+/// `'\0'` between blocks and inline groups and at forced breaks.
 fn index_text(
     block: &mut Block,
     chars: &mut Vec<char>,
@@ -827,9 +1072,9 @@ fn index_text(
                 source_anchors,
             ),
             Child::Inline(items) => {
-                let has_text = items.iter().any(|it| {
-                    matches!(it, Inline::Text { text, .. } if !text.is_empty())
-                });
+                let has_text = items
+                    .iter()
+                    .any(|it| matches!(it, Inline::Text { text, .. } if !text.is_empty()));
                 let mut seen_text = false;
                 for it in items.iter_mut() {
                     match it {
@@ -871,11 +1116,23 @@ fn index_text(
     }
 }
 
+/// Where a link is and what it was taken for.
+struct LinkOrigin {
+    /// The characters of text before it, as in [`Chapter::anchors`].
+    at: usize,
+    /// Nothing says that it refers to a note; it only looks like it.
+    guessed: bool,
+}
+
 struct Builder<'a> {
     ua: &'a RuleSet,
     author: &'a RuleSet,
     styles: Vec<Style>,
     links: Vec<LinkTarget>,
+    /// One for each of `links`.
+    link_origins: Vec<LinkOrigin>,
+    /// The ids of the elements that are notes ([`is_note`]).
+    notes: HashSet<String>,
     source: Source,
     /// `<details>` elements seen so far (popup documents).
     details: u32,
@@ -1150,11 +1407,21 @@ impl Builder<'_> {
         Some((s, content))
     }
 
+    fn add_link(&mut self, target: LinkTarget, guessed: bool) -> u32 {
+        self.links.push(target);
+        self.link_origins.push(LinkOrigin {
+            at: self.text_len,
+            guessed,
+        });
+        (self.links.len() - 1) as u32
+    }
+
     fn link(&mut self, el: &scraper::ElementRef) -> Option<u32> {
         if el.value().name() != "a" {
             return None;
         }
         let href = el.value().attr("href")?;
+        let mut guessed = false;
         let target = match &self.source {
             Source::Epub { base, path, .. } => {
                 if href.contains("://") || href.starts_with("mailto:") {
@@ -1174,12 +1441,17 @@ impl Builder<'_> {
                     let cl = c.to_ascii_lowercase();
                     cl.contains("footnote") || cl.contains("endnote") || cl.contains("noteref")
                 });
-                let inside_sup = el.ancestors().skip(1).take(2).any(|a| {
-                    a.value()
-                        .as_element()
-                        .is_some_and(|ae| ae.name() == "sup")
-                });
-                let footnote = frag.is_some() && (is_noteref_attr || is_fn_class || inside_sup);
+                let is_sup = |n: ego_tree::NodeRef<scraper::Node>| {
+                    n.value().as_element().is_some_and(|e| e.name() == "sup")
+                };
+                // `<sup><a>1</a></sup>` and `<a><sup>1</sup></a>` alike.
+                let superscript = el.ancestors().take(3).any(is_sup)
+                    || (el.children().any(is_sup)
+                        && el.children().all(|n| {
+                            is_sup(n) || n.value().as_text().is_some_and(|t| t.trim().is_empty())
+                        }));
+                guessed = !is_noteref_attr && (is_fn_class || superscript);
+                let footnote = frag.is_some() && (is_noteref_attr || guessed);
                 LinkTarget::Chapter {
                     path,
                     fragment: frag,
@@ -1188,8 +1460,7 @@ impl Builder<'_> {
             }
             Source::Popup { .. } => LinkTarget::Lookup(lookup_query(href)?),
         };
-        self.links.push(target);
-        Some((self.links.len() - 1) as u32)
+        Some(self.add_link(target, guessed))
     }
 
     /// The block for `el`, whose style is computed.
@@ -1229,15 +1500,12 @@ impl Builder<'_> {
             .or_else(|| el.value().attr("lang"))
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty());
-        let is_footnote = el.value().name() == "aside"
-            && el.value().attrs().any(|(k, v)| {
-                (k.contains("type")
-                    && v.split_whitespace()
-                        .any(|t| t == "footnote" || t == "rearnote"))
-                    || (k == "role"
-                        && v.split_whitespace()
-                            .any(|t| t == "doc-footnote" || t == "doc-endnote"))
-            });
+        let note = is_note(el.value());
+        if let Some(id) = id.as_ref().filter(|_| note) {
+            self.notes.insert(id.clone());
+        }
+        // Until `settle_notes` has seen all links.
+        let is_footnote = note && el.value().name() == "aside";
         let mut block = Block {
             style: sid,
             kind: BlockKind::Flow,
@@ -1339,6 +1607,10 @@ impl Builder<'_> {
         let sid = self.push(style.clone());
         let mut rows = Vec::new();
         self.collect_table_rows(el, &style, &mut rows);
+        fill_row_spans(&mut rows);
+        if let Some(caption) = self.table_caption(el, &style, &rows) {
+            rows.insert(0, caption);
+        }
         Block {
             style: sid,
             kind: BlockKind::Table(TableData { rows }),
@@ -1352,6 +1624,37 @@ impl Builder<'_> {
             is_footnote: false,
             list_depth: self.list_depth,
         }
+    }
+
+    /// The `<caption>` as a first row over all columns.
+    fn table_caption(
+        &mut self,
+        el: &scraper::ElementRef,
+        parent: &Style,
+        rows: &[TableRow],
+    ) -> Option<TableRow> {
+        let caption = el
+            .children()
+            .filter_map(scraper::ElementRef::wrap)
+            .find(|c| c.value().name() == "caption")?;
+        let mut style = self.compute(&caption, parent);
+        if style.display == Display::None {
+            return None;
+        }
+        if !style.align_explicit {
+            style.align = style::Align::Center;
+        }
+        let columns = rows
+            .iter()
+            .map(|r| r.cells.iter().map(|c| c.colspan).sum::<u16>())
+            .max()?;
+        let cell = TableCell {
+            block: self.block(&caption, style),
+            colspan: columns,
+            rowspan: 1,
+            is_header: false,
+        };
+        Some(TableRow { cells: vec![cell] })
     }
 
     fn collect_table_rows(
@@ -1385,17 +1688,22 @@ impl Builder<'_> {
                     let is_cell = matches!(cell_el.value().name(), "td" | "th")
                         || cell_st.display == Display::TableCell;
                     if is_cell {
-                        let colspan = cell_el
-                            .value()
-                            .attr("colspan")
-                            .and_then(|s| s.trim().parse::<u16>().ok())
-                            .unwrap_or(1)
-                            .clamp(1, 16);
+                        let span = |name: &str, most: u16| {
+                            cell_el
+                                .value()
+                                .attr(name)
+                                .and_then(|s| s.trim().parse::<u16>().ok())
+                                .unwrap_or(1)
+                                .clamp(1, most)
+                        };
+                        let colspan = span("colspan", 16);
+                        let rowspan = span("rowspan", 999);
                         let is_header = cell_el.value().name() == "th";
                         let blk = self.block(&cell_el, cell_st);
                         cells.push(TableCell {
                             block: blk,
                             colspan,
+                            rowspan,
                             is_header,
                         });
                     }
@@ -1469,7 +1777,8 @@ impl Builder<'_> {
                 return;
             }
             "img" | "image" => {
-                if let Some(img) = self.img(el, false) {
+                if let Some(mut img) = self.img(el, false) {
+                    img.link = link;
                     let block_level =
                         style.display != Display::Inline || style.float != style::Float::None;
                     let sid = self.push(style);
@@ -1499,13 +1808,24 @@ impl Builder<'_> {
                 return;
             }
             "svg" => {
-                // An image page: <svg viewBox><image href/></svg>.
-                if let Some(img) = el
-                    .descendants()
-                    .filter_map(scraper::ElementRef::wrap)
-                    .find(|e| e.value().name() == "image")
-                    .and_then(|i| self.img(&i, true))
+                let has = |names: &[&str]| {
+                    el.descendants()
+                        .filter_map(scraper::ElementRef::wrap)
+                        .any(|e| names.contains(&e.value().name()))
+                };
+                let has_vector = has(&[
+                    "path", "rect", "circle", "ellipse", "line", "polyline", "polygon", "text",
+                ]);
+                // An image page: <svg viewBox><image href/></svg>. With anything drawn on
+                // the image, the whole is drawn as a vector image.
+                if !has_vector
+                    && let Some(mut img) = el
+                        .descendants()
+                        .filter_map(scraper::ElementRef::wrap)
+                        .find(|e| e.value().name() == "image")
+                        .and_then(|i| self.img(&i, true))
                 {
+                    img.link = link;
                     let sid = self.push(style);
                     self.flush(block, run);
                     block.children.push(Child::Block(Block {
@@ -1524,14 +1844,12 @@ impl Builder<'_> {
                     return;
                 }
                 // Inline vector SVG (EPUB 3.3 Core Media Type): serialize and rasterize via resvg.
-                let has_vector = el.descendants().filter_map(scraper::ElementRef::wrap).any(|e| {
-                    matches!(
-                        e.value().name(),
-                        "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" | "text"
-                    )
-                });
                 if has_vector {
-                    let key = format!("__inline_svg__/{}.svg", self.inline_svgs.len());
+                    let path = match &self.source {
+                        Source::Epub { path, .. } => path.as_str(),
+                        Source::Popup { media, .. } => media.as_str(),
+                    };
+                    let key = inline_svg_key(path, self.inline_svgs.len());
                     let raw_svg = el.html();
                     self.inline_svgs.insert(key.clone(), raw_svg);
                     let num = |a: &str| {
@@ -1543,9 +1861,10 @@ impl Builder<'_> {
                         path: key,
                         attr_w: num("width"),
                         attr_h: num("height"),
-                        fit_page: false,
+                        fit_page: has(&["image"]),
+                        link,
                     };
-                    let block_level = style.display != Display::Inline;
+                    let block_level = style.display != Display::Inline || img.fit_page;
                     let sid = self.push(style);
                     if block_level {
                         self.flush(block, run);
@@ -1796,8 +2115,7 @@ impl Builder<'_> {
             Source::Epub { .. } => false,
         };
         let is_open = (el.value().attr("open").is_some()) != toggled;
-        self.links.push(LinkTarget::Toggle(n));
-        let toggle = (self.links.len() - 1) as u32;
+        let toggle = self.add_link(LinkTarget::Toggle(n), false);
         self.flush(block, run);
         let sid = self.push(style.clone());
         let mut d = Block {
@@ -1881,7 +2199,49 @@ impl Builder<'_> {
             attr_w: num("width"),
             attr_h: num("height"),
             fit_page,
+            link: None,
         })
+    }
+}
+
+/// Put empty cells where a cell of a row above reaches down (`rowspan`), so that
+/// the cells after it stay in their columns.
+fn fill_row_spans(rows: &mut [TableRow]) {
+    // The cells that reach further: column, rows left, and the cell to put there.
+    let mut open: Vec<(u16, u16, TableCell)> = Vec::new();
+    for row in rows {
+        let above = std::mem::take(&mut open);
+        let mut waiting = above.into_iter().peekable();
+        let mut cells = Vec::with_capacity(row.cells.len());
+        let mut own = std::mem::take(&mut row.cells).into_iter();
+        let mut column = 0u16;
+        loop {
+            let mut spanned = waiting.next_if(|w| w.0 <= column);
+            let cell = if spanned.is_none() { own.next() } else { None };
+            if spanned.is_none() && cell.is_none() {
+                spanned = waiting.next();
+            }
+            let cell = if let Some((_, left, cell)) = spanned {
+                if left > 1 {
+                    open.push((column, left - 1, cell.clone()));
+                }
+                cell
+            } else if let Some(cell) = cell {
+                if cell.rowspan > 1 {
+                    let mut empty = cell.clone();
+                    empty.block.children.clear();
+                    empty.block.id = None;
+                    empty.block.kind = BlockKind::Flow;
+                    open.push((column, cell.rowspan - 1, empty));
+                }
+                cell
+            } else {
+                break;
+            };
+            column = column.saturating_add(cell.colspan);
+            cells.push(cell);
+        }
+        row.cells = cells;
     }
 }
 
@@ -1942,11 +2302,7 @@ fn to_roman(mut n: usize, upper: bool) -> String {
             n -= val;
         }
     }
-    if upper {
-        out
-    } else {
-        out.to_ascii_lowercase()
-    }
+    if upper { out } else { out.to_ascii_lowercase() }
 }
 
 /// Split the first typographic letter (plus any leading opening quote/bracket per
@@ -1974,7 +2330,12 @@ fn apply_first_letter(children: &mut [Child], fl_sid: StyleId) {
     let mut saw_letter = false;
     for (idx, ch) in text.char_indices() {
         if !saw_letter {
-            if ch.is_whitespace() || matches!(ch, '“' | '‘' | '«' | '„' | '"' | '\'' | '(' | '[' | '「' | '『') {
+            if ch.is_whitespace()
+                || matches!(
+                    ch,
+                    '“' | '‘' | '«' | '„' | '"' | '\'' | '(' | '[' | '「' | '『'
+                )
+            {
                 continue;
             }
             saw_letter = true;
@@ -2475,5 +2836,43 @@ mod tests {
             assert_eq!(cjk.unit_count(), cjk.han_len);
             assert!(cjk.unit_count() > 0);
         }
+    }
+
+    #[test]
+    fn a_place_is_found_again_after_text_before_it_changed() {
+        let chapter = |body: &str| {
+            build_doc(
+                &scraper::Html::parse_document(&format!("<html><body>{body}</body></html>")),
+                &ua_rules(),
+                &RuleSet::default(),
+                Source::Epub {
+                    base: String::new(),
+                    path: String::new(),
+                    duchinese: false,
+                    lang: Lang::Zh,
+                },
+            )
+        };
+        let story = "<p>第二天雨停了，他撑着伞走到渡口，看见船已经开走了。</p><p>老人坐在石头上，慢慢地抽着烟，什么也没有说，只是望着江水。</p><p>天色慢慢暗了下来，对岸的灯一盏一盏地亮起来，他才想起自己一整天都没有吃过东西，于是转身往镇上走去。</p>";
+        let old = chapter(&format!(
+            "<p>开头有一条很长的注释，新版本不再显示它。</p>{story}"
+        ));
+        let new = chapter(&format!("<p>开头。</p>{story}"));
+        for (at, ch) in old.chars.iter().enumerate() {
+            if *ch != '老' && *ch != '伞' && *ch != '抽' {
+                continue;
+            }
+            let excerpt = old.source_excerpt(at as u32).unwrap();
+            let found = new.relocate(at as u32, &excerpt).unwrap();
+            assert_eq!(new.chars[found as usize], *ch);
+            assert_eq!(old.relocate(at as u32, &excerpt), Some(at as u32));
+        }
+        // The start of a chapter, and text that is not there.
+        let start = new.source_excerpt(0).unwrap();
+        assert_eq!(new.relocate(3, &start), Some(0));
+        assert_eq!(
+            new.relocate(5, "这一段文字根本不在这本书的任何地方出现过"),
+            None
+        );
     }
 }

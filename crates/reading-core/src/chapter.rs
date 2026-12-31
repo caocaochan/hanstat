@@ -24,7 +24,7 @@ pub struct RubyAnnotation {
     pub reading: String,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ReaderImage {
     pub path: String,
     pub fit_page: bool,
@@ -48,6 +48,41 @@ pub struct ReaderImage {
     pub keep_group: u32,
     /// Hint to invert dark-on-transparent line-art images on dark themes.
     pub filter_invert: bool,
+    /// Where a tap on it goes, a note among others (its `start` and `end` say nothing).
+    pub link: Option<ChapterLink>,
+    /// The margins and padding of the blocks around it, in ems and as fractions of the
+    /// width. None in a table's cell, or for a picture that fills the page.
+    pub inset_start: f32,
+    pub inset_end: f32,
+    pub inset_start_pct: f32,
+    pub inset_end_pct: f32,
+}
+
+impl ReaderImage {
+    /// The width and height, in ems, of a picture that stands in its line as a character
+    /// does: a note's mark, or a character no font has. `natural`: its own size in CSS px.
+    /// `None`: it is too large for that, and gets a place of its own.
+    pub fn line_size(&self, natural: (f32, f32)) -> Option<(f32, f32)> {
+        let (nw, nh) = (natural.0 / 16.0, natural.1 / 16.0);
+        let block = !self.inline || self.fit_page || self.float_side != 0;
+        if block || self.width_pct > 0.0 || self.height_pct > 0.0 || nw <= 0.0 || nh <= 0.0 {
+            return None;
+        }
+        let scale = match (self.width > 0.0, self.height > 0.0) {
+            (true, true) => (self.width / nw).min(self.height / nh),
+            (true, false) => self.width / nw,
+            (false, true) => self.height / nh,
+            (false, false) => 1.0,
+        };
+        // A size the book gives is meant; a file's own is often only its resolution.
+        let sized = self.width > 0.0 || self.height > 0.0;
+        let (w, h) = (nw * scale, nh * scale);
+        if h > if sized { 2.5 } else { 6.0 } || w > 20.0 {
+            return None;
+        }
+        let fit = (1.45 / h).min(1.0);
+        Some((w * fit, h * fit))
+    }
 }
 
 /// How the book's CSS sets a run of text (union of desktop and Android fields).
@@ -129,10 +164,11 @@ pub fn apply_text_transform(text: &str, mode: u8) -> String {
             let mut out = String::with_capacity(text.len());
             let mut new_word = true;
             for c in text.chars() {
-                if c.is_whitespace() || matches!(c, '-' | '—' | '–' | '/' | '(' | '“' | '‘' | '"') {
+                if !c.is_alphanumeric() && !matches!(c, '\'' | '’') {
+                    // An apostrophe is inside a word (“don’t”) or before it (“’tis”).
                     new_word = true;
                     out.push(c);
-                } else if new_word {
+                } else if new_word && c.is_alphanumeric() {
                     for uc in c.to_uppercase() {
                         out.push(uc);
                     }
@@ -352,6 +388,7 @@ pub struct ReaderRule {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReaderTableCell {
+    /// The characters of the chapter from `utf16_start` to `utf16_end`, one for one.
     pub text: String,
     pub utf16_start: u32,
     pub utf16_end: u32,
@@ -363,6 +400,10 @@ pub struct ReaderTableCell {
     pub background: Option<u32>,
     pub border_color: Option<u32>,
     pub border_width: f32,
+    /// Readings, in offsets of `text`.
+    pub ruby: Vec<RubyAnnotation>,
+    /// Images, each a line of its own before its offset in `text`.
+    pub images: Vec<ReaderImage>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -384,6 +425,67 @@ pub struct ReaderTable {
     pub keep_group: u32,
     pub border_color: Option<u32>,
     pub rows: Vec<ReaderTableRow>,
+    /// How wide each column would be with no line broken, in em of the cells' text.
+    pub columns: Vec<f32>,
+}
+
+impl ReaderTable {
+    /// The widths of the columns in a table `width` wide, as their text needs, each
+    /// at least nearly half of an equal share. `em`: the size of the cells' text;
+    /// `pad`: the space beside it, both sides together.
+    pub fn column_widths(&self, width: f32, em: f32, pad: f32) -> Vec<f32> {
+        column_widths(&self.columns, width, em, pad)
+    }
+
+    /// The rows at the top that a page with the rest of the table repeats.
+    pub fn header_rows(&self) -> usize {
+        let head = self.rows.iter().take_while(|r| r.is_header()).count();
+        if head < self.rows.len() { head } else { 0 }
+    }
+}
+
+/// [`ReaderTable::column_widths`] for its `columns`.
+pub fn column_widths(columns: &[f32], width: f32, em: f32, pad: f32) -> Vec<f32> {
+    let least = (width / columns.len().max(1) as f32 * 0.45).max(em * 2.0);
+    let wanted = |c: &f32| c.max(2.0) * em + pad;
+    let total: f32 = columns.iter().map(wanted).sum();
+    let mut widths: Vec<f32> = columns
+        .iter()
+        .map(|c| (width * wanted(c) / total).max(least))
+        .collect();
+    let scale = width / widths.iter().sum::<f32>().max(1.0);
+    widths.iter_mut().for_each(|w| *w *= scale);
+    widths
+}
+
+impl ReaderTableRow {
+    pub fn is_header(&self) -> bool {
+        !self.cells.is_empty() && self.cells.iter().all(|c| c.is_header)
+    }
+}
+
+/// The widths of the columns of `rows`: the longest line of the cells in one column only.
+fn natural_columns(rows: &[ReaderTableRow]) -> Vec<f32> {
+    let mut columns: Vec<f32> = Vec::new();
+    for row in rows {
+        let mut at = 0;
+        for cell in &row.cells {
+            let span = cell.colspan.max(1) as usize;
+            columns.resize(columns.len().max(at + span), 2.0);
+            if span == 1 {
+                let line = |l: &str| {
+                    l.chars()
+                        .map(|c| if c.is_ascii() { 0.55 } else { 1.0 })
+                        .sum()
+                };
+                let widest: f32 = cell.text.lines().map(line).fold(0.0, f32::max);
+                let image = if cell.images.is_empty() { 0.0 } else { 6.0 };
+                columns[at] = columns[at].max(widest * cell.look.scale).max(image);
+            }
+            at += span;
+        }
+    }
+    columns
 }
 
 #[derive(Clone)]
@@ -404,6 +506,10 @@ pub struct BlockContext {
     pub inset_end: f32,
     pub inset_start_pct: f32,
     pub inset_end_pct: f32,
+    /// The start margin of the quotation around it, em and a fraction of the width. The
+    /// apps indent a quotation's text themselves, what else is in it takes this.
+    pub quote_start: f32,
+    pub quote_start_pct: f32,
     /// Enclosing container width/max-width cap as a fraction of page width (1.0 = unconstrained).
     pub max_width_pct: f32,
     /// Enclosing container viewport-height fraction (0.0 = auto).
@@ -445,6 +551,8 @@ impl Default for BlockContext {
             inset_end: 0.0,
             inset_start_pct: 0.0,
             inset_end_pct: 0.0,
+            quote_start: 0.0,
+            quote_start_pct: 0.0,
             max_width_pct: 1.0,
             height_vh: 0.0,
             line_height: 0.0,
@@ -554,6 +662,53 @@ fn pct_len(len: Len) -> f32 {
     }
 }
 
+/// The text of the line that pictures may stand in.
+struct LineText {
+    /// Where it begins in the source, if there is any to see.
+    first: Option<u32>,
+    /// What comes now is after some of it.
+    begun: bool,
+}
+
+impl LineText {
+    fn of(items: &[Inline]) -> Self {
+        fn scan(items: &[Inline], first: &mut Option<u32>, seen: &mut bool) {
+            for it in items {
+                match it {
+                    Inline::Text { text, src, .. } if !text.is_empty() => {
+                        first.get_or_insert(*src);
+                        *seen |= !text.trim().is_empty();
+                    }
+                    Inline::Box { items, .. } => scan(items, first, seen),
+                    _ => {}
+                }
+            }
+        }
+        let (mut first, mut seen) = (None, false);
+        scan(items, &mut first, &mut seen);
+        Self {
+            first: first.filter(|_| seen),
+            begun: false,
+        }
+    }
+
+    /// The place of a picture here, as [`ChapterDetails::image`] takes it.
+    fn picture(&self) -> Option<Option<u32>> {
+        self.first.map(|src| (!self.begun).then_some(src))
+    }
+}
+
+/// What [`ChapterDetails::collect_cell_content`] found, in source characters
+/// (the runs in UTF-16 offsets of the chapter).
+#[derive(Default)]
+struct CellContent {
+    start: Option<u32>,
+    end: u32,
+    runs: Vec<StyledRun>,
+    /// Ends of cells of an inner table that another cell of the row follows.
+    joints: Vec<u32>,
+}
+
 /// Flattened chapter annotations and CSS styles prepared from a [`Chapter`] tree.
 #[derive(Default)]
 pub struct ChapterDetails {
@@ -588,14 +743,20 @@ impl ChapterDetails {
         offsets.to_utf16(self.cursor_src).unwrap_or(0)
     }
 
+    /// `line`: it stands among the text of a line, and the source place of the text after
+    /// it if there is none before.
+    #[allow(clippy::too_many_arguments)]
     fn image(
         &mut self,
         img: &Img,
         style: &Style,
         ctx: &BlockContext,
+        chapter: &Chapter,
         offsets: &ChapterOffsets,
-        inline: bool,
+        spine_paths: &[String],
+        line: Option<Option<u32>>,
     ) {
+        let inline = line.is_some();
         let (space_before, space_before_pct) = if !inline {
             self.space.take()
         } else {
@@ -613,7 +774,7 @@ impl ChapterDetails {
         if ctx.max_width_pct < 0.999 {
             if width_pct > 0.0 {
                 width_pct = (width_pct * ctx.max_width_pct).min(1.0);
-            } else if width == 0.0 {
+            } else if width == 0.0 && !inline {
                 width_pct = ctx.max_width_pct;
             }
         }
@@ -628,7 +789,7 @@ impl ChapterDetails {
         if ctx.height_vh > 0.0 {
             if height_pct > 0.0 {
                 height_pct = (height_pct * ctx.height_vh).min(1.0);
-            } else if height == 0.0 {
+            } else if height == 0.0 && !inline {
                 height_pct = ctx.height_vh.min(1.0);
             }
         }
@@ -649,10 +810,12 @@ impl ChapterDetails {
             Float::Left => 1,
             Float::Right => 2,
         };
+        let at = line.flatten().and_then(|src| offsets.to_utf16(src));
+        let inset = |v: f32| if fit_page { 0.0 } else { v };
         self.images.push(ReaderImage {
             path: img.path.clone(),
             fit_page,
-            offset: self.utf16_cursor(offsets),
+            offset: at.unwrap_or_else(|| self.utf16_cursor(offsets)),
             inline,
             width,
             width_pct,
@@ -665,7 +828,38 @@ impl ChapterDetails {
             space_before_pct,
             keep_group: ctx.keep_group,
             filter_invert: style.filter_invert,
+            link: img
+                .link
+                .and_then(|l| self.link_target(l, chapter, spine_paths)),
+            inset_start: inset(ctx.inset_start + ctx.quote_start),
+            inset_end: inset(ctx.inset_end),
+            inset_start_pct: inset(ctx.inset_start_pct + ctx.quote_start_pct),
+            inset_end_pct: inset(ctx.inset_end_pct),
         });
+    }
+
+    /// Where a link goes, as a link of no text at the cursor.
+    fn link_target(
+        &self,
+        link_id: u32,
+        chapter: &Chapter,
+        spine_paths: &[String],
+    ) -> Option<ChapterLink> {
+        let LinkTarget::Chapter {
+            path,
+            fragment,
+            footnote,
+        } = chapter.links.get(link_id as usize)?
+        else {
+            return None;
+        };
+        Some(ChapterLink {
+            start: 0,
+            end: 0,
+            spine: spine_paths.iter().position(|p| p == path)? as u32,
+            fragment: fragment.clone(),
+            footnote: *footnote,
+        })
     }
 
     fn advance_separator(&mut self, chars: &[char]) {
@@ -733,7 +927,14 @@ impl ChapterDetails {
         });
     }
 
-    fn rule(&mut self, style: &Style, ctx: &BlockContext, offsets: &ChapterOffsets) {
+    fn rule(
+        &mut self,
+        style: &Style,
+        ctx: &BlockContext,
+        chapter: &Chapter,
+        offsets: &ChapterOffsets,
+        spine_paths: &[String],
+    ) {
         // Scene-break ornament `<hr class="transition">` using CSS `background-image: url(...)`:
         // emit as a centered image instead of a plain rule.
         if let Some(bg_img) = &style.background_image {
@@ -742,10 +943,11 @@ impl ChapterDetails {
                 attr_w: None,
                 attr_h: None,
                 fit_page: false,
+                link: None,
             };
             let mut img_ctx = ctx.clone();
             img_ctx.align = TextAlign::Center;
-            self.image(&img, style, &img_ctx, offsets, false);
+            self.image(&img, style, &img_ctx, chapter, offsets, spine_paths, None);
             return;
         }
         let border = style
@@ -772,9 +974,9 @@ impl ChapterDetails {
             opacity: style.opacity.clamp(0.0, 1.0),
             space_before,
             space_before_pct,
-            inset_start: ctx.inset_start,
+            inset_start: ctx.inset_start + ctx.quote_start,
             inset_end: ctx.inset_end,
-            inset_start_pct: ctx.inset_start_pct,
+            inset_start_pct: ctx.inset_start_pct + ctx.quote_start_pct,
             inset_end_pct: ctx.inset_end_pct,
         });
     }
@@ -828,15 +1030,7 @@ impl ChapterDetails {
         offsets: &ChapterOffsets,
         spine_paths: &[String],
     ) {
-        let Some(LinkTarget::Chapter {
-            path,
-            fragment,
-            footnote,
-        }) = chapter.links.get(link_id as usize)
-        else {
-            return;
-        };
-        let Some(spine) = spine_paths.iter().position(|p| p == path) else {
+        let Some(link) = self.link_target(link_id, chapter, spine_paths) else {
             return;
         };
         let (Some(start), Some(end)) = (offsets.to_utf16(src), offsets.to_utf16(src + len)) else {
@@ -845,23 +1039,16 @@ impl ChapterDetails {
         if end <= start {
             return;
         }
-        let spine = spine as u32;
+        let link = ChapterLink { start, end, ..link };
         if let Some(last) = self.links.last_mut()
             && last.end == start
-            && last.spine == spine
-            && last.fragment == *fragment
-            && last.footnote == *footnote
+            && (last.spine, &last.fragment, last.footnote)
+                == (link.spine, &link.fragment, link.footnote)
         {
             last.end = end;
             return;
         }
-        self.links.push(ChapterLink {
-            start,
-            end,
-            spine,
-            fragment: fragment.clone(),
-            footnote: *footnote,
-        });
+        self.links.push(link);
     }
 
     /// Flatten a `BlockKind::Table` into `self.tables` while advancing `cursor_src`
@@ -896,30 +1083,63 @@ impl ChapterDetails {
                 };
                 let cell_bg = cell_st.background.map(color_argb);
                 let cell_border = cell_st.border.iter().find(|b| b.visible()).copied();
-                let mut cell_text = String::new();
-                let mut cell_runs: Vec<StyledRun> = Vec::new();
-                let mut cell_start_src: Option<u32> = None;
-                let mut cell_end_src = self.cursor_src;
+                let mut content = CellContent {
+                    end: self.cursor_src,
+                    ..Default::default()
+                };
+                let (images, ruby) = (self.images.len(), self.ruby.len());
+                let cell_ctx = BlockContext {
+                    align: cell_align,
+                    lang: cell.block.lang.clone().or_else(|| ctx.lang.clone()),
+                    ..Default::default()
+                };
                 self.collect_cell_content(
                     &cell.block,
                     chapter,
                     offsets,
                     spine_paths,
                     &cell_look,
-                    &mut cell_text,
-                    &mut cell_runs,
-                    &mut cell_start_src,
-                    &mut cell_end_src,
+                    &cell_ctx,
+                    &mut content,
                 );
                 self.advance_separator(&chapter.chars);
-                let u16_start = cell_start_src
-                    .and_then(|s| offsets.to_utf16(s))
+                let start_src = content.start.unwrap_or(content.end);
+                let mut cell_text: String = chapter
+                    .chars
+                    .get(start_src as usize..content.end as usize)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|&c| if c == '\0' { '\n' } else { c })
+                    .collect();
+                // The cells of a row of a table in this cell are side by side.
+                for &at in &content.joints {
+                    if let Some((byte, _)) = cell_text
+                        .char_indices()
+                        .nth((at.saturating_sub(start_src)) as usize)
+                        && cell_text[byte..].starts_with('\n')
+                    {
+                        cell_text.replace_range(byte..byte + 1, "\u{2003}");
+                    }
+                }
+                let u16_start = offsets
+                    .to_utf16(start_src)
                     .unwrap_or_else(|| self.utf16_cursor(offsets));
-                let u16_end = offsets.to_utf16(cell_end_src).unwrap_or(u16_start);
-                // Rebase runs to cell-local UTF-16 offsets.
+                let u16_end = offsets.to_utf16(content.end).unwrap_or(u16_start);
+                // Rebase to cell-local UTF-16 offsets.
+                let local = |at: u32| at.clamp(u16_start, u16_end) - u16_start;
+                let mut cell_runs = content.runs;
                 for r in &mut cell_runs {
-                    r.start = r.start.saturating_sub(u16_start);
-                    r.end = r.end.saturating_sub(u16_start);
+                    (r.start, r.end) = (local(r.start), local(r.end));
+                }
+                let mut cell_images = self.images.split_off(images);
+                for image in &mut cell_images {
+                    image.offset = local(image.offset);
+                    (image.inset_start, image.inset_end) = (0.0, 0.0);
+                    (image.inset_start_pct, image.inset_end_pct) = (0.0, 0.0);
+                }
+                let mut cell_ruby = self.ruby.split_off(ruby);
+                for r in &mut cell_ruby {
+                    (r.start, r.end) = (local(r.start), local(r.end));
                 }
                 out_cells.push(ReaderTableCell {
                     text: cell_text,
@@ -933,6 +1153,8 @@ impl ChapterDetails {
                     background: cell_bg,
                     border_color: cell_border.and_then(|b| b.color).map(color_argb),
                     border_width: cell_border.map_or(0.0, |b| b.width.clamp(0.0, 0.5)),
+                    ruby: cell_ruby,
+                    images: cell_images,
                 });
             }
             if !out_cells.is_empty() {
@@ -946,12 +1168,13 @@ impl ChapterDetails {
                 end_offset: table_end,
                 space_before,
                 space_before_pct,
-                inset_start: ctx.inset_start,
+                inset_start: ctx.inset_start + ctx.quote_start,
                 inset_end: ctx.inset_end,
-                inset_start_pct: ctx.inset_start_pct,
+                inset_start_pct: ctx.inset_start_pct + ctx.quote_start_pct,
                 inset_end_pct: ctx.inset_end_pct,
                 keep_group: ctx.keep_group,
                 border_color: table_border_color,
+                columns: natural_columns(&out_rows),
                 rows: out_rows,
             });
         }
@@ -965,84 +1188,146 @@ impl ChapterDetails {
         offsets: &ChapterOffsets,
         spine_paths: &[String],
         base_look: &TextLook,
-        out_text: &mut String,
-        out_runs: &mut Vec<StyledRun>,
-        first_src: &mut Option<u32>,
-        last_end_src: &mut u32,
+        ctx: &BlockContext,
+        out: &mut CellContent,
     ) {
-        for child in &block.children {
-            match child {
-                Child::Block(b) => {
-                    if !out_text.is_empty() && !out_text.ends_with('\n') {
-                        out_text.push('\n');
-                    }
-                    self.collect_cell_content(
-                        b,
-                        chapter,
-                        offsets,
-                        spine_paths,
-                        base_look,
-                        out_text,
-                        out_runs,
-                        first_src,
-                        last_end_src,
-                    );
-                }
-                Child::Inline(items) => {
-                    for it in items {
-                        match it {
-                            Inline::Text {
-                                text,
-                                src,
-                                style,
-                                link,
-                            } if !text.is_empty() => {
-                                let len = text.chars().count() as u32;
-                                first_src.get_or_insert(*src);
-                                *last_end_src = *src + len;
-                                self.cursor_src = *src + len;
-                                out_text.push_str(text);
-                                let mut run_look =
-                                    TextLook::of(&chapter.styles[*style as usize], true);
-                                if let Some(link_id) = *link {
-                                    self.record_link(
-                                        *src,
-                                        len,
-                                        link_id,
-                                        chapter,
-                                        offsets,
-                                        spine_paths,
-                                    );
-                                    if run_look.color == Some(0xFF26_8BD2) {
-                                        run_look.color = None;
-                                    }
-                                }
-                                if !run_look.same(base_look)
-                                    && let (Some(s), Some(e)) =
-                                        (offsets.to_utf16(*src), offsets.to_utf16(*src + len))
-                                    && e > s
-                                {
-                                    out_runs.push(StyledRun {
-                                        start: s,
-                                        end: e,
-                                        look: run_look,
-                                    });
-                                }
-                            }
-                            Inline::Break => {
-                                if chapter.chars.get(self.cursor_src as usize) == Some(&'\n') {
-                                    self.cursor_src += 1;
-                                }
-                                if !out_text.is_empty() {
-                                    out_text.push('\n');
-                                }
-                            }
-                            _ => {}
+        if block.is_footnote {
+            return;
+        }
+        match &block.kind {
+            BlockKind::Image(img) => {
+                let style = &chapter.styles[block.style as usize];
+                self.image(img, style, ctx, chapter, offsets, spine_paths, None);
+            }
+            BlockKind::Table(inner) => {
+                for row in &inner.rows {
+                    let mut last = None;
+                    for cell in &row.cells {
+                        let before = out.end;
+                        self.collect_cell_content(
+                            &cell.block,
+                            chapter,
+                            offsets,
+                            spine_paths,
+                            base_look,
+                            ctx,
+                            out,
+                        );
+                        self.advance_separator(&chapter.chars);
+                        if out.end > before {
+                            out.joints.extend(last.replace(out.end));
                         }
                     }
                 }
             }
+            BlockKind::Flow | BlockKind::Rule => {}
+        }
+        for child in &block.children {
+            match child {
+                Child::Block(b) => {
+                    self.collect_cell_content(b, chapter, offsets, spine_paths, base_look, ctx, out)
+                }
+                Child::Inline(items) => {
+                    let mut line = LineText::of(items);
+                    self.cell_inlines(
+                        items,
+                        chapter,
+                        offsets,
+                        spine_paths,
+                        base_look,
+                        ctx,
+                        out,
+                        &mut line,
+                    )
+                }
+            }
             self.advance_separator(&chapter.chars);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn cell_inlines(
+        &mut self,
+        items: &[Inline],
+        chapter: &Chapter,
+        offsets: &ChapterOffsets,
+        spine_paths: &[String],
+        base_look: &TextLook,
+        ctx: &BlockContext,
+        out: &mut CellContent,
+        line: &mut LineText,
+    ) {
+        let mut open_ruby: Option<(&String, u32)> = None;
+        for it in items {
+            match it {
+                Inline::Text {
+                    text,
+                    src,
+                    style,
+                    link,
+                } if !text.is_empty() => {
+                    let len = text.chars().count() as u32;
+                    line.begun = true;
+                    out.start.get_or_insert(*src);
+                    out.end = *src + len;
+                    self.cursor_src = *src + len;
+                    let mut run_look = TextLook::of(&chapter.styles[*style as usize], true);
+                    if let Some(link_id) = *link {
+                        self.record_link(*src, len, link_id, chapter, offsets, spine_paths);
+                        if run_look.color == Some(0xFF26_8BD2) {
+                            run_look.color = None;
+                        }
+                    }
+                    if !run_look.same(base_look)
+                        && let (Some(start), Some(end)) =
+                            (offsets.to_utf16(*src), offsets.to_utf16(*src + len))
+                        && end > start
+                    {
+                        out.runs.push(StyledRun {
+                            start,
+                            end,
+                            look: run_look,
+                        });
+                    }
+                }
+                Inline::Break => {
+                    if chapter.chars.get(self.cursor_src as usize) == Some(&'\n') {
+                        self.cursor_src += 1;
+                    }
+                }
+                Inline::RubyStart { annotation, .. } => {
+                    open_ruby = Some((annotation, self.cursor_src));
+                }
+                Inline::RubyEnd => {
+                    if let Some((reading, start)) = open_ruby.take()
+                        && let (Some(start), Some(end)) =
+                            (offsets.to_utf16(start), offsets.to_utf16(self.cursor_src))
+                        && end > start
+                    {
+                        self.ruby.push(RubyAnnotation {
+                            start,
+                            end,
+                            reading: reading.clone(),
+                        });
+                    }
+                }
+                Inline::Image { img, style, .. } => {
+                    let style = &chapter.styles[*style as usize];
+                    let place = line.picture();
+                    self.image(img, style, ctx, chapter, offsets, spine_paths, place);
+                }
+                Inline::Box { items, .. } => self.cell_inlines(
+                    items,
+                    chapter,
+                    offsets,
+                    spine_paths,
+                    base_look,
+                    ctx,
+                    out,
+                    line,
+                ),
+                Inline::Text { .. } | Inline::Anchor(_) => {}
+            }
         }
     }
 
@@ -1127,15 +1412,12 @@ impl ChapterDetails {
         if !has_box {
             self.space.padding(pad(0));
         }
-        let start_side = if own_quote {
-            0.0
+        let margin = base_len(style.margin[3]).max(0.0);
+        let margin_pct = pct_len(style.margin[3]).max(0.0);
+        let ((start_side, start_side_pct), of_quote) = if own_quote {
+            ((0.0, 0.0), (margin, margin_pct))
         } else {
-            base_len(style.margin[3]).max(0.0)
-        };
-        let start_side_pct = if own_quote {
-            0.0
-        } else {
-            pct_len(style.margin[3]).max(0.0)
+            ((margin, margin_pct), (0.0, 0.0))
         };
         let end_side = base_len(style.margin[1]).max(0.0);
         let end_side_pct = pct_len(style.margin[1]).max(0.0);
@@ -1193,9 +1475,14 @@ impl ChapterDetails {
         };
 
         // Justify body prose by default, but keep ragged-left for headings, center/end,
-        // poems/verses (hanging indent or significant left inset), or any non-body block
-        // with an explicit author `text-align: left`.
-        let has_poem_inset = inset_start_pct >= 0.04 || inset_start >= 1.5 || indent_em < -0.05 || indent_pct < -0.005;
+        // poems/verses (hanging indent or a significant inset at the start only), or any
+        // non-body block with an explicit author `text-align: left`. Only the paragraph's
+        // own inset says so: one round it, or the same at both sides, is a margin of the page.
+        let has_poem_inset = (block.paragraph
+            && (start_side_pct + pad_pct(3) - end_side_pct - pad_pct(1) >= 0.04
+                || start_side + pad(3) - end_side - pad(1) >= 1.5))
+            || indent_em < -0.05
+            || indent_pct < -0.005;
         let explicit_left_override = style.align == Align::Start && style.align_explicit;
         let justify = if heading || align != TextAlign::Start {
             false
@@ -1269,6 +1556,8 @@ impl ChapterDetails {
             inset_start,
             inset_end,
             inset_start_pct,
+            quote_start: parent.quote_start + of_quote.0,
+            quote_start_pct: parent.quote_start_pct + of_quote.1,
             inset_end_pct,
             max_width_pct: own_max_w_pct,
             height_vh,
@@ -1320,11 +1609,11 @@ impl ChapterDetails {
 
         match &block.kind {
             BlockKind::Image(img) => {
-                self.image(img, style, &ctx, offsets, false);
+                self.image(img, style, &ctx, chapter, offsets, spine_paths, None);
                 return;
             }
             BlockKind::Rule => {
-                self.rule(style, parent, offsets);
+                self.rule(style, parent, chapter, offsets, spine_paths);
                 return;
             }
             BlockKind::Table(tbl) => {
@@ -1347,10 +1636,11 @@ impl ChapterDetails {
                             attr_w: None,
                             attr_h: None,
                             fit_page: false,
+                            link: None,
                         };
-                        self.image(&img, style, &ctx, offsets, false);
+                        self.image(&img, style, &ctx, chapter, offsets, spine_paths, None);
                     } else if style.border[0].visible() || style.border[2].visible() {
-                        self.rule(style, &ctx, offsets);
+                        self.rule(style, &ctx, chapter, offsets, spine_paths);
                     }
                 }
             }
@@ -1363,7 +1653,11 @@ impl ChapterDetails {
                     self.block(child_block, chapter, offsets, spine_paths, &ctx)
                 }
                 Child::Inline(items) => {
-                    self.inlines(items, chapter, offsets, spine_paths, &ctx, &look)
+                    let mut line = LineText::of(items);
+                    self.inlines(items, chapter, offsets, spine_paths, &ctx, &look, &mut line);
+                    if line.begun {
+                        self.settle_runs(self.cursor_src, offsets);
+                    }
                 }
             }
             self.advance_separator(&chapter.chars);
@@ -1381,6 +1675,7 @@ impl ChapterDetails {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn inlines(
         &mut self,
         items: &[Inline],
@@ -1389,12 +1684,9 @@ impl ChapterDetails {
         spine_paths: &[String],
         ctx: &BlockContext,
         look: &TextLook,
+        line: &mut LineText,
     ) {
-        let has_visible_text = items
-            .iter()
-            .any(|it| matches!(it, Inline::Text { text, .. } if !text.trim().is_empty()));
         let mut open_ruby = None;
-        let mut at_segment_start = true;
         for item in items {
             match item {
                 Inline::RubyStart { annotation, .. } => open_ruby = Some((annotation, None, None)),
@@ -1407,15 +1699,15 @@ impl ChapterDetails {
                     let len = text.chars().count() as u32;
                     if !text.is_empty() {
                         let st = &chapter.styles[*style as usize];
-                        let is_drop_cap = at_segment_start
+                        let is_drop_cap = !line.begun
                             && !ctx.heading
                             && st.float == Float::Left
                             && st.font >= 1.5
                             && len <= 2
                             && items.len() > 1;
-                        if at_segment_start {
+                        if !line.begun {
                             self.record_paragraph(*src, ctx, look, offsets);
-                            at_segment_start = false;
+                            line.begun = true;
                         }
                         if is_drop_cap && let Some(para) = self.paragraphs.last_mut() {
                             para.drop_cap_chars = len as u8;
@@ -1463,25 +1755,23 @@ impl ChapterDetails {
                     }
                 }
                 Inline::Image { img, style, .. } => {
-                    // Standalone image in `<p>` or `<h1>` (no visible sibling text):
-                    // consume block spacing and inherit block alignment.
-                    let is_inline = has_visible_text;
+                    // A picture alone in `<p>` or `<h1>` takes the space around the block
+                    // and its alignment.
                     self.image(
                         img,
                         &chapter.styles[*style as usize],
                         ctx,
+                        chapter,
                         offsets,
-                        is_inline,
+                        spine_paths,
+                        line.picture(),
                     )
                 }
                 Inline::Box { items, .. } => {
-                    self.inlines(items, chapter, offsets, spine_paths, ctx, look)
+                    self.inlines(items, chapter, offsets, spine_paths, ctx, look, line)
                 }
                 Inline::Anchor(_) => {}
             }
-        }
-        if !at_segment_start {
-            self.settle_runs(self.cursor_src, offsets);
         }
     }
 }
@@ -1537,13 +1827,12 @@ mod tests {
             }
             zip.finish().unwrap();
         }
+        // Tests run at the same time.
+        static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let tmp = std::env::temp_dir().join(format!(
             "hanstat_epub_test_{}_{}.epub",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
+            MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         std::fs::write(&tmp, buf.into_inner()).unwrap();
         let epub = Epub::open(&tmp, EncodingChoice::Auto, LanguageChoice::Auto).unwrap();
@@ -1600,7 +1889,11 @@ mod tests {
         let img = &d.images[0];
         assert!(!img.inline);
         assert_eq!(img.align, TextAlign::End);
-        assert!(img.space_before > 2.0, "expected h1 top margin+padding consumed on image, got {}", img.space_before);
+        assert!(
+            img.space_before > 2.0,
+            "expected h1 top margin+padding consumed on image, got {}",
+            img.space_before
+        );
         assert!((img.width_pct - 0.55).abs() < 0.02);
 
         // Opening prose gets ONLY h1's bottom margin (<= 4.5em), not top+bottom (~8.4em).
@@ -1615,11 +1908,22 @@ mod tests {
         let p_first = &d.paragraphs[1];
         assert!((p_first.inset_start_pct - 0.09375).abs() < 0.002);
         assert!((p_first.indent_pct + 0.02187).abs() < 0.002);
-        assert!(p_first.space_before >= 0.95, "poem top margin dropped: {}", p_first.space_before);
-        assert!(!p_first.justify, "explicit text-align:left poem should not justify");
+        assert!(
+            p_first.space_before >= 0.95,
+            "poem top margin dropped: {}",
+            p_first.space_before
+        );
+        assert!(
+            !p_first.justify,
+            "explicit text-align:left poem should not justify"
+        );
 
         let p_after = &d.paragraphs[4];
-        assert!(p_after.space_before >= 0.95, "poem bottom margin dropped: {}", p_after.space_before);
+        assert!(
+            p_after.space_before >= 0.95,
+            "poem bottom margin dropped: {}",
+            p_after.space_before
+        );
     }
 
     #[test]
@@ -1636,7 +1940,11 @@ mod tests {
         let (ch, d) = build_details(&epub, 0);
         let text: String = ch.chars.iter().collect();
         assert!(text.contains("Line one\nLine two\nLine three"));
-        assert_eq!(d.paragraphs.len(), 2, "<br/> should stay inside one paragraph");
+        assert_eq!(
+            d.paragraphs.len(),
+            2,
+            "<br/> should stay inside one paragraph"
+        );
         assert!(d.paragraphs[1].space_before >= 1.45);
         assert!(!d.paragraphs[1].justify);
     }
@@ -1663,7 +1971,11 @@ mod tests {
 
         // Paragraph 0: text-transform uppercase, overline, monospace code, numeric % vertical-align super.
         let p0 = &d.paragraphs[0];
-        assert!(p0.runs.iter().any(|r| r.look.text_transform == 1 && r.look.overline));
+        assert!(
+            p0.runs
+                .iter()
+                .any(|r| r.look.text_transform == 1 && r.look.overline)
+        );
         assert!(p0.runs.iter().any(|r| r.look.family == 4));
         assert!(p0.runs.iter().any(|r| r.look.valign == 1));
 
@@ -1735,12 +2047,24 @@ mod tests {
         assert_eq!(box_paras[0].box_id, box_paras[1].box_id);
 
         // Figure image and caption share keep_group.
-        let fig_img = d.images.iter().find(|i| i.path.ends_with("fig.png")).unwrap();
+        let fig_img = d
+            .images
+            .iter()
+            .find(|i| i.path.ends_with("fig.png"))
+            .unwrap();
         assert!(fig_img.keep_group > 0);
-        assert!(d.paragraphs.iter().any(|p| p.keep_group == fig_img.keep_group));
+        assert!(
+            d.paragraphs
+                .iter()
+                .any(|p| p.keep_group == fig_img.keep_group)
+        );
 
         // Background-image <hr> becomes centered ReaderImage, empty bordered <p class="line"/> becomes ReaderRule.
-        assert!(d.images.iter().any(|i| i.path.ends_with("orn.png") && !i.inline));
+        assert!(
+            d.images
+                .iter()
+                .any(|i| i.path.ends_with("orn.png") && !i.inline)
+        );
         assert!(!d.rules.is_empty());
 
         // Inline <img> inside text paragraph marked inline=true.
@@ -1764,8 +2088,9 @@ mod tests {
   </style>
 </head>
 <body>
-  <p>A sentence with a <q>nested quote</q> and note<a epub:type="noteref" href="notes.xhtml#fn1">1</a>.</p>
+  <p>A sentence with a <q>nested quote</q> and note<a epub:type="noteref" href="notes.xhtml#fn1">1</a>, another<sup><a href="#inline-fn">2</a></sup>.</p>
   <aside epub:type="footnote" id="inline-fn"><p>Hidden inline footnote.</p></aside>
+  <aside epub:type="footnote" id="lost-fn"><p>Nothing refers to this one.</p></aside>
   <svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="#336699"/></svg>
 </body>
 </html>"##;
@@ -1805,9 +2130,14 @@ mod tests {
         // <q> auto-quotes inserted; <aside epub:type="footnote"> hidden from main flow.
         assert!(full.contains("\u{201C}nested quote\u{201D}"));
         assert!(!full.contains("Hidden inline footnote."));
+        assert!(full.contains("Nothing refers to this one."));
 
         // Footnote link resolves to non-linear spine index 1 and extracts exact note text!
-        let fn_link = d.links.iter().find(|l| l.footnote).expect("expected footnote link");
+        let fn_link = d
+            .links
+            .iter()
+            .find(|l| l.footnote)
+            .expect("expected footnote link");
         assert_eq!(fn_link.spine, 1);
         assert_eq!(fn_link.fragment.as_deref(), Some("fn1"));
         let note_path = epub.document_path(fn_link.spine as usize).unwrap();
@@ -1825,6 +2155,92 @@ mod tests {
 
         // <link media="print"> ignored (paragraph did not get uppercase from print.css).
         assert_eq!(d.paragraphs[0].look.text_transform, 0);
+    }
+
+    #[test]
+    fn notes_are_found_by_image_and_plain_links_and_the_way_back_is_no_note() {
+        let xhtml = br##"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body>
+  <p>First<a id="r1" href="#n1"><img src="note.png"/></a> and<a id="r2" href="#n2">2</a> and<a id="r3" href="#n3"><sup>3</sup></a>.</p>
+  <aside epub:type="footnote" id="n1"><p>By image.</p></aside>
+  <aside epub:type="footnote"><p id="n2">By plain link.</p></aside>
+  <p id="n3"><sup><a href="#r3">3</a></sup> <ruby>By<rt>bai</rt></ruby>  superscript.</p>
+</body></html>"##;
+        let epub = make_epub(&[("OEBPS/ch1.xhtml", xhtml)], "", "");
+        let (ch, d) = build_details(&epub, 0);
+        let full: String = ch.chars.iter().collect();
+        assert!(!full.contains("By image.") && !full.contains("By plain link."));
+        assert!(full.contains("superscript."));
+        let by_image = d.images[0].link.as_ref().expect("linked image");
+        assert_eq!(
+            (by_image.fragment.as_deref(), by_image.footnote),
+            (Some("n1"), true)
+        );
+        let notes: Vec<_> = d
+            .links
+            .iter()
+            .map(|l| (l.fragment.as_deref().unwrap(), l.footnote))
+            .collect();
+        assert_eq!(notes, [("n2", true), ("n3", true), ("r3", false)]);
+        assert_eq!(
+            epub.extract_footnote_text("OEBPS/ch1.xhtml", "n3")
+                .as_deref(),
+            Some("3 By superscript.")
+        );
+    }
+
+    #[test]
+    fn table_cells_keep_images_ruby_inner_tables_spans_and_offsets() {
+        let xhtml = "<html xmlns=\"http://www.w3.org/1999/xhtml\"><body><p>前</p><table>
+<caption>表一</caption>
+<tr><td rowspan=\"2\">左</td><td><p>一</p><p><ruby>漢<rt>かん</rt></ruby>字<img src=\"a.png\"/></p></td></tr>
+<tr><td>上<table><tr><td>甲</td><td>乙</td></tr><tr><td>丙</td></tr></table></td></tr>
+</table><p>後</p></body></html>";
+        let epub = make_epub(&[("OEBPS/ch1.xhtml", xhtml.as_bytes())], "", "");
+        let (ch, d) = build_details(&epub, 0);
+        let text: Vec<Vec<&str>> = d.tables[0]
+            .rows
+            .iter()
+            .map(|r| r.cells.iter().map(|c| c.text.as_str()).collect())
+            .collect();
+        assert_eq!(
+            text,
+            [
+                vec!["表一"],
+                vec!["左", "一\n漢字"],
+                vec!["", "上\n甲\u{2003}乙\n丙"]
+            ]
+        );
+        assert_eq!(d.tables[0].rows[0].cells[0].colspan, 2);
+        let cell = &d.tables[0].rows[1].cells[1];
+        assert_eq!((cell.ruby[0].start, cell.ruby[0].end), (2, 3));
+        assert_eq!(cell.ruby[0].reading, "かん");
+        assert_eq!((cell.images.len(), cell.images[0].offset), (1, 4));
+        assert!(d.images.is_empty() && d.ruby.is_empty());
+        for cell in d.tables[0].rows.iter().flat_map(|r| &r.cells) {
+            let here = &ch.chars[cell.utf16_start as usize..cell.utf16_end as usize];
+            assert_eq!(here.len(), cell.text.chars().count());
+            assert!(
+                here.iter()
+                    .zip(cell.text.chars())
+                    .all(|(a, b)| *a == b || *a == '\0')
+            );
+        }
+        assert_eq!(d.paragraphs.len(), 2);
+    }
+
+    #[test]
+    fn page_margins_keep_justification_and_apostrophes_start_no_word() {
+        let xhtml = br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><style>
+.page { margin: 0 5% 0 2em } .even { margin: 0 2em } .verse { margin-left: 2em }</style></head>
+<body><div class="page"><p>Prose.</p><p class="even">Prose too.</p><p class="verse">A verse.</p></div></body></html>"#;
+        let epub = make_epub(&[("OEBPS/ch1.xhtml", xhtml)], "", "");
+        let (_, d) = build_details(&epub, 0);
+        let justified: Vec<bool> = d.paragraphs.iter().map(|p| p.justify).collect();
+        assert_eq!(justified, [true, true, false]);
+        assert_eq!(
+            apply_text_transform("don't “stop’ o’neil", 3),
+            "Don't “Stop’ O’neil"
+        );
     }
 
     #[test]
@@ -1854,7 +2270,9 @@ mod tests {
             r#"<item id="f1" href="fonts/test.otf" media-type="font/otf"/>"#,
             "",
         );
-        let decoded = epub.read_font("OEBPS/fonts/test.otf").expect("font missing");
+        let decoded = epub
+            .read_font("OEBPS/fonts/test.otf")
+            .expect("font missing");
         assert_eq!(decoded, plain);
     }
 
@@ -1899,7 +2317,10 @@ mod tests {
                 assert!(img0.space_before > 1.5);
                 assert!(!img0.inline);
                 let p0 = &d.paragraphs[0];
-                eprintln!("  p0: space_before={:.3} justify={}", p0.space_before, p0.justify);
+                eprintln!(
+                    "  p0: space_before={:.3} justify={}",
+                    p0.space_before, p0.justify
+                );
                 assert!(p0.space_before < 5.0);
                 // Find the poem stanza "The law demands that we atone"
                 let poem_byte = full.find("The law demands").expect("poem missing");
@@ -1927,5 +2348,67 @@ mod tests {
             epub.spine.len()
         );
         assert!(total_tables >= 12);
+    }
+
+    fn details_of(body: &str) -> (Vec<char>, ChapterDetails) {
+        let html = format!("<html><body>{body}</body></html>");
+        let epub = make_epub(&[("OEBPS/ch1.xhtml", html.as_bytes())], "", "");
+        let (chapter, details) = build_details(&epub, 0);
+        (chapter.chars, details)
+    }
+
+    #[test]
+    fn small_pictures_stand_in_their_line() {
+        let (chars, d) = details_of(
+            r#"<p>Before it.</p>
+            <p><img src="a.png"/> Press the <sup><a href="ch1.xhtml"><img src="b.png"/></a></sup> key.</p>
+            <p><img src="c.png"/></p>
+            <table><tr><td>One</td><td>Two <img src="d.png"/></td></tr></table>"#,
+        );
+        let text: String = chars.iter().collect();
+        let place = |name: &str| {
+            let image = d.images.iter().find(|i| i.path.ends_with(name)).unwrap();
+            (image.inline, image.offset as usize)
+        };
+        // One at the start of a paragraph belongs to it, not to the one before.
+        let start = text.find("Before it.").unwrap() + "Before it.".len();
+        let second = start + text[start..].find("Press").unwrap();
+        let (inline, a) = place("a.png");
+        assert!(inline && a > start && a <= second, "{a} {start} {second}");
+        assert_eq!(place("b.png"), (true, text.find("the ").unwrap() + 4));
+        assert!(!place("c.png").0);
+        assert!(d.tables[0].rows[0].cells[1].images[0].inline);
+
+        let of = |width: f32, height: f32, natural: (f32, f32)| {
+            let mut image = d.images[0].clone();
+            (image.width, image.height) = (width, height);
+            image.line_size(natural)
+        };
+        assert_eq!(of(0.0, 1.0, (40.0, 80.0)), Some((0.5, 1.0)));
+        assert_eq!(of(0.0, 0.0, (16.0, 16.0)), Some((1.0, 1.0)));
+        // A picture of high resolution without a size of its own, and one too tall.
+        assert_eq!(of(0.0, 0.0, (64.0, 64.0)), Some((1.45, 1.45)));
+        assert_eq!(of(0.0, 0.0, (300.0, 200.0)), None);
+        assert_eq!(of(0.0, 5.0, (40.0, 40.0)), None);
+    }
+
+    #[test]
+    fn pictures_keep_the_margins_around_them() {
+        let (_, d) = details_of(
+            r#"<div style="margin: 0 2em 0 3em"><p>Text</p><div><img src="a.png"/></div></div>
+            <table style="margin-left: 4em"><tr><td><img src="b.png"/></td></tr></table>"#,
+        );
+        let image = &d.images[0];
+        assert_eq!((image.inset_start, image.inset_end), (3.0, 2.0));
+        let (_, own) = details_of(
+            r#"<p>Text</p><div style="margin-left:4em;margin-right:2em"><img src="a.png" style="display:block;width:100%"/></div>"#,
+        );
+        let image = &own.images[0];
+        assert_eq!(
+            (image.inset_start, image.inset_end),
+            (4.0, 2.0),
+            "{image:?}"
+        );
+        assert_eq!(d.tables[0].rows[0].cells[0].images[0].inset_start, 0.0);
     }
 }

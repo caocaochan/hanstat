@@ -7,9 +7,9 @@
 //! - Slide-in Contents Drawer (`Chapters | Bookmarks | Passages`) & live Reading Stats popover
 
 use crate::app::{
-    AaTab, AboutTab, ActiveModal, PopupAnkiState, PopupEdges, PopupResizeDrag, ReaderContextMenu,
-    ReaderLayoutMode, ReaderSelection, ReaderTranslation, Route, SettingsPage, WordKnownState,
-    YeduApp, format_update_tag,
+    AaTab, AboutTab, ActiveModal, NOTE_CHAPTER, PopupAnkiState, PopupEdges, PopupResizeDrag,
+    ReaderContextMenu, ReaderLayoutMode, ReaderSelection, ReaderTranslation, Route, SettingsPage,
+    WordKnownState, YeduApp, format_update_tag,
 };
 use crate::charts::progress_ring;
 use crate::components::{
@@ -62,6 +62,7 @@ use std::time::{Duration, Instant};
 mod appearance;
 mod bars;
 mod drawers;
+mod items;
 mod lookup;
 pub(crate) mod measure;
 mod menus;
@@ -516,13 +517,8 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
             && jump.chapter == ch_idx
         {
             app.reader_pending_search_jump = None;
-            if let Some(block_ix) = chapter.blocks.iter().position(|blk| {
-                matches!(
-                    blk,
-                    crate::store::ChapterBlock::Paragraph { para_idx, .. }
-                        if *para_idx == jump.para_idx
-                )
-            }) && let Some((_, state)) = app.reader_scroll_list.as_ref()
+            if let Some(block_ix) = chapter.block_of_para(jump.para_idx)
+                && let Some((_, state)) = app.reader_scroll_list.as_ref()
             {
                 let target_ix = block_ix + 1;
                 if app.reader_peek_return.is_none() {
@@ -746,7 +742,123 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
         .child(stage)
         .child(footer);
 
-    // Below every panel, menu and card: the popup belongs to the page text and
+    if let Some(fn_card) = app.reader_footnote.clone() {
+        let fn_spine = fn_card.spine;
+        let fn_frag = fn_card.fragment.clone();
+        let can_jump = fn_card.can_jump;
+        let text = items::Painter::of_note(
+            app,
+            &open,
+            rth,
+            Arc::clone(&fn_card.view),
+            NOTE_CARD_W - 34.0,
+            cx.entity(),
+        );
+        root = root.child(
+            div()
+                .id("reader-footnote-card")
+                .occlude()
+                .absolute()
+                .bottom(px(28.0))
+                .left(px(0.0))
+                .right(px(0.0))
+                .flex()
+                .justify_center()
+                .px(px(20.0))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.reader_context_menu = None;
+                        this.close_all_popups();
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    div()
+                        .w(px(NOTE_CARD_W))
+                        .max_w_full()
+                        .max_h(px(320.0))
+                        .p(px(16.0))
+                        .rounded(px(14.0))
+                        .bg(rth.page())
+                        .border_1()
+                        .border_color(rth.border())
+                        .shadow(app_th.popover_shadow())
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rth.muted())
+                                        .child("Note"),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .when(can_jump, |d| {
+                                            let frag = fn_frag.clone();
+                                            d.child(
+                                                div()
+                                                    .id("reader-footnote-jump")
+                                                    .px(px(10.0))
+                                                    .py(px(4.0))
+                                                    .rounded(px(6.0))
+                                                    .bg(with_alpha(rth.accent(), 0.14))
+                                                    .text_size(px(12.0))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(rth.accent())
+                                                    .cursor(CursorStyle::PointingHand)
+                                                    .hover(|s| s.bg(with_alpha(rth.accent(), 0.22)))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.jump_to_epub_link(
+                                                            Some(fn_spine),
+                                                            frag.as_deref(),
+                                                            None,
+                                                            cx,
+                                                        );
+                                                    }))
+                                                    .child("Go to note"),
+                                            )
+                                        })
+                                        .child(
+                                            div()
+                                                .id("reader-footnote-close")
+                                                .p(px(4.0))
+                                                .rounded(px(6.0))
+                                                .cursor(CursorStyle::PointingHand)
+                                                .hover(|s| s.bg(with_alpha(rth.muted(), 0.14)))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.reader_footnote = None;
+                                                    cx.notify();
+                                                }))
+                                                .child(icon(Icon::Close, 14.0, false, rth.muted())),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("reader-footnote-body")
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .children((0..fn_card.view.blocks.len()).map(|i| text.block(i))),
+                        ),
+                ),
+        );
+    }
+
+    // Below every panel and menu: the popup belongs to the text of the page or a note and
     // must not cover the right-click menu or the panels opened over the page.
     if app.active_lookup.is_some() {
         root = root.child(app.dict_popup_view.clone());
@@ -858,113 +970,6 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
         ));
     }
 
-    if let Some(fn_card) = app.reader_footnote.clone() {
-        let fn_spine = fn_card.spine;
-        let fn_frag = fn_card.fragment.clone();
-        let can_jump = fn_card.can_jump;
-        root = root.child(
-            div()
-                .id("reader-footnote-card")
-                .occlude()
-                .absolute()
-                .bottom(px(28.0))
-                .left(px(0.0))
-                .right(px(0.0))
-                .flex()
-                .justify_center()
-                .px(px(20.0))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(
-                    div()
-                        .w(px(540.0))
-                        .max_w_full()
-                        .max_h(px(320.0))
-                        .p(px(16.0))
-                        .rounded(px(14.0))
-                        .bg(rth.page())
-                        .border_1()
-                        .border_color(rth.border())
-                        .shadow(app_th.popover_shadow())
-                        .flex()
-                        .flex_col()
-                        .gap(px(10.0))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(8.0))
-                                .child(
-                                    div()
-                                        .text_size(px(12.5))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rth.muted())
-                                        .child("Note"),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(8.0))
-                                        .when(can_jump, |d| {
-                                            let frag = fn_frag.clone();
-                                            d.child(
-                                                div()
-                                                    .id("reader-footnote-jump")
-                                                    .px(px(10.0))
-                                                    .py(px(4.0))
-                                                    .rounded(px(6.0))
-                                                    .bg(with_alpha(rth.accent(), 0.14))
-                                                    .text_size(px(12.0))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(rth.accent())
-                                                    .cursor(CursorStyle::PointingHand)
-                                                    .hover(|s| {
-                                                        s.bg(with_alpha(rth.accent(), 0.22))
-                                                    })
-                                                    .on_click(cx.listener(
-                                                        move |this, _, _, cx| {
-                                                            this.jump_to_epub_link(
-                                                                Some(fn_spine),
-                                                                frag.as_deref(),
-                                                                None,
-                                                                cx,
-                                                            );
-                                                        },
-                                                    ))
-                                                    .child("Go to note"),
-                                            )
-                                        })
-                                        .child(
-                                            div()
-                                                .id("reader-footnote-close")
-                                                .p(px(4.0))
-                                                .rounded(px(6.0))
-                                                .cursor(CursorStyle::PointingHand)
-                                                .hover(|s| s.bg(with_alpha(rth.muted(), 0.14)))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.reader_footnote = None;
-                                                    cx.notify();
-                                                }))
-                                                .child(icon(Icon::Close, 14.0, false, rth.muted())),
-                                        ),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .id("reader-footnote-body")
-                                .flex_1()
-                                .min_h_0()
-                                .overflow_y_scroll()
-                                .text_size(px(14.0))
-                                .line_height(px(21.0))
-                                .text_color(rth.ink())
-                                .child(fn_card.text),
-                        ),
-                ),
-        );
-    }
-
     if let Some(ed) = app.reader_note_editor.clone() {
         root = root.child(render_note_editor_modal(app, &ed, rth, &app_th, window, cx));
     }
@@ -975,6 +980,9 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
 
     root
 }
+
+/// How wide the card with a note is, px.
+const NOTE_CARD_W: f32 = 540.0;
 
 use hanstat_reading_core::typeset::{RubyRun, place_ruby, ruby_size, split_ruby};
 

@@ -577,10 +577,15 @@ pub(super) fn sync_dropbox_with(
         }
     }
     let mut cloud_analysis_paths: BTreeMap<String, CloudFile> = BTreeMap::new();
-    if prefs.book_analysis
-        && let Ok(files) = unlisted("Book analyses", dropbox::ANALYSIS_FOLDER, true)
-    {
-        cloud_analysis_paths = by_path(files);
+    let mut analyses_unlisted = false;
+    if prefs.book_analysis {
+        match unlisted("Book analyses", dropbox::ANALYSIS_FOLDER, true) {
+            Ok(files) => cloud_analysis_paths = by_path(files),
+            Err(()) => {
+                prefs.book_analysis = false;
+                analyses_unlisted = true;
+            }
+        }
     }
     client.check()?;
 
@@ -625,11 +630,15 @@ pub(super) fn sync_dropbox_with(
     let mut known_cloud_packs: BTreeMap<String, Vec<CloudAudioPack>> = BTreeMap::new();
     // What this computer said last time, for what isn't looked at now.
     let mut said_before: BTreeMap<String, (bool, Vec<CloudAudioPack>)> = BTreeMap::new();
+    let mut said_analyses = BTreeMap::new();
     let mut said_voices = BTreeMap::new();
     if let Some(prev) = own_previous_state {
         tombstones.merge_remote(&prev.tombstones);
         for (id, b) in &prev.books {
             said_before.insert(id.clone(), (b.has_cloud_file, b.audio_packs.clone()));
+            if let Some(meta) = &b.analysis {
+                said_analyses.insert(id.clone(), meta.clone());
+            }
         }
         said_voices = prev.voices;
         for (bid, bstate) in prev.books {
@@ -1051,8 +1060,7 @@ pub(super) fn sync_dropbox_with(
                         )
                         .and_then(|()| {
                             let bytes = std::fs::read(&tmp).map_err(|e| e.to_string())?;
-                            let hist_path = hanstat::history::History::path();
-                            import_synced_analysis_to_desktop(bid, &bytes, &hist_path)
+                            import_synced_analysis_to_desktop(bid, &bytes)
                         });
                         let _ = std::fs::remove_file(&tmp);
                         match res {
@@ -1830,8 +1838,6 @@ pub(super) fn sync_dropbox_with(
         let place = |(id, _): &(&String, _)| Some(((*id).clone(), disk.get(id)?));
         listed.iter().filter_map(place).collect::<BTreeMap<_, _>>()
     })?;
-    let analysis_hist_path = hanstat::history::History::path();
-    let (analysis_hist, _) = hanstat::history::History::load_from(analysis_hist_path.clone());
     for (id, (title, path)) in listed {
         let format = if path
             .extension()
@@ -1931,18 +1937,7 @@ pub(super) fn sync_dropbox_with(
             Vec::new()
         };
         let analysis = if prefs.book_analysis {
-            let enc = format!("{:?}", input.settings.inputs_for(path, Some(id)).encoding)
-                .to_ascii_lowercase();
-            let local_meta =
-                hanstat_sync::analysis::read_analysis_meta(&synced_analysis_path(id)).or_else(
-                    || {
-                        analysis_hist
-                            .find(id)
-                            .and_then(|e| {
-                                ensure_backfilled_from_profile(e, &analysis_hist_path, &enc)
-                            })
-                    },
-                );
+            let local_meta = hanstat_sync::analysis::read_analysis_meta(&synced_analysis_path(id));
             if let Some(meta) = local_meta {
                 let remote_path = dropbox::cloud_analysis_path(id, &meta.hash);
                 let lower = remote_path.to_ascii_lowercase();
@@ -1965,6 +1960,8 @@ pub(super) fn sync_dropbox_with(
             } else {
                 None
             }
+        } else if analyses_unlisted {
+            said_analyses.get(id).cloned()
         } else {
             None
         };
@@ -2393,6 +2390,27 @@ pub(super) fn sync_dropbox_with(
         let _ = client.delete(&my_extra_path);
     }
     client.put(&my_path, &payload)?;
+    // Analyses replaced by newer ones, or of books deleted everywhere. Only
+    // when every device's list was read: what one of them names is in use.
+    if prefs.book_analysis && all_read {
+        let listed: Vec<(String, u64)> = cloud_analysis_paths
+            .values()
+            .filter(|f| !f.path.is_empty())
+            .map(|f| (f.path.clone(), f.server_ms))
+            .collect();
+        let kept: Vec<String> = remotes
+            .iter()
+            .chain([&local_state])
+            .flat_map(|d| &d.books)
+            .filter_map(|(id, b)| {
+                Some(dropbox::cloud_analysis_path(id, &b.analysis.as_ref()?.hash))
+            })
+            .collect();
+        let now = now_unix_ms();
+        for path in hanstat_sync::analysis::obsolete_analysis_paths(&listed, &kept, now) {
+            let _ = client.delete(&path);
+        }
+    }
     // Atomic reload-merge-save of tombstones so concurrent foreground UI deletes/resets are NEVER clobbered!
     if let Err(e) = LocalSyncTombstones::update(|disk| disk.absorb(&tombstones)) {
         outcome

@@ -485,6 +485,54 @@ pub fn typeset_is_pinyin_reading(reading: String) -> bool {
     ts::is_pinyin_reading(&reading)
 }
 
+/// CSS `text-transform` (1 upper, 2 lower, 3 capitalize, 4 full-width), as long as `text`.
+#[uniffi::export]
+pub fn typeset_text_transform(text: String, mode: u8) -> String {
+    let out = hanstat_reading_core::chapter::apply_text_transform(&text, mode);
+    if out.encode_utf16().count() == text.encode_utf16().count() {
+        out
+    } else {
+        text
+    }
+}
+
+/// The font size of a drop cap and its baseline below the top of the first line.
+#[derive(Clone, Copy, Debug, uniffi::Record)]
+pub struct DropCapSize {
+    pub size: f32,
+    pub baseline: f32,
+}
+
+#[uniffi::export]
+pub fn typeset_drop_cap(
+    ideographic: bool,
+    lines: u32,
+    line_height: f32,
+    font_size: f32,
+    baseline: f32,
+) -> DropCapSize {
+    let (size, baseline) = hanstat_reading_core::typeset::drop_cap(
+        ideographic,
+        lines as usize,
+        line_height,
+        font_size,
+        baseline,
+    );
+    DropCapSize { size, baseline }
+}
+
+/// How many of a paragraph's remaining lines go on a page: [`ts::lines_for_page`].
+#[uniffi::export]
+pub fn typeset_lines_for_page(
+    hyphens: Vec<bool>,
+    fit: u32,
+    first: bool,
+    together: u32,
+    page_empty: bool,
+) -> u32 {
+    ts::lines_for_page(&hyphens, fit as usize, first, together as usize, page_empty) as u32
+}
+
 /// Split ruby text proportionally across wrapped line widths.
 #[uniffi::export]
 pub fn typeset_split_ruby(text: String, widths: Vec<f32>) -> Vec<String> {

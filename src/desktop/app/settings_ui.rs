@@ -493,7 +493,7 @@ impl YeduApp {
                                 }
                             }
                         } else if let Some(synced) =
-                            crate::sync_backend::synced_anki_for_lang(lang)
+                            crate::sync_backend::synced_anki_for_lang(lang, None)
                         {
                             anki_words.extend(synced.mature);
                             anki_words.extend(synced.young);

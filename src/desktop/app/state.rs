@@ -770,6 +770,8 @@ pub struct PendingSearchJump {
 #[derive(Clone, Debug)]
 pub struct ReaderContextMenu {
     pub position: gpui::Point<gpui::Pixels>,
+    /// The text is in the note card, not in the chapter.
+    pub in_note: bool,
     pub para_idx: usize,
     pub text: String,
     pub context: Option<String>,
@@ -809,9 +811,13 @@ pub struct ReaderTranslation {
     pub cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
-#[derive(Clone, Debug)]
+/// The chapter number of lookups and selections in the note card.
+pub const NOTE_CHAPTER: usize = usize::MAX;
+
+#[derive(Clone)]
 pub struct ReaderFootnote {
-    pub text: String,
+    /// The note as a chapter of its own, a paragraph for each line, in the script shown.
+    pub view: std::sync::Arc<crate::store::ChapterView>,
     pub spine: usize,
     pub fragment: Option<String>,
     pub can_jump: bool,

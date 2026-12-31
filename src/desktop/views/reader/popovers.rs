@@ -130,7 +130,7 @@ pub(super) fn render_more_popover(
             item(
                 "rmore-bookmark",
                 if is_bookmarked {
-                    "Remove bookmark".to_owned()
+                    "Delete bookmark".to_owned()
                 } else {
                     "Bookmark chapter".to_owned()
                 },
@@ -152,10 +152,13 @@ pub(super) fn render_more_popover(
                     if added {
                         "Bookmarked chapter"
                     } else {
-                        "Bookmark removed"
+                        "Deleted bookmark"
                     },
                     cx,
                 );
+                if !added {
+                    this.trigger_dropbox_sync_soon(cx);
+                }
             })),
         )
         .child(

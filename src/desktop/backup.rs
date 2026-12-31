@@ -126,12 +126,18 @@ fn export_with_app_dir(
         }
     }
     let analysis_dir = crate::sync_backend::synced_analysis_dir();
+    let known: std::collections::HashSet<&str> = books.iter().map(|(id, _)| id.as_str()).collect();
     if let Ok(entries) = std::fs::read_dir(&analysis_dir) {
         for entry in entries.flatten() {
             let p = entry.path();
             let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
+            // Not those of books that are gone.
+            let id = name.strip_suffix(".zst").unwrap_or(name);
+            if !known.contains(id) {
+                continue;
+            }
             let rel = format!("{}{name}", backup::ANALYSIS);
             if p.is_file() && backup::is_analysis(&rel) {
                 inputs.push(Input {
@@ -337,7 +343,6 @@ pub fn restore(
             Some(id),
         )?);
     }
-    let hist_path = hanstat::history::History::path();
     for entry in &prepared.manifest.files {
         if let Some(id) = entry
             .path
@@ -345,7 +350,7 @@ pub fn restore(
             .and_then(|n| n.strip_suffix(".zst"))
             && let Ok(bytes) = std::fs::read(prepared.directory.join(&entry.path))
         {
-            let _ = crate::sync_backend::import_synced_analysis_to_desktop(id, &bytes, &hist_path);
+            let _ = crate::sync_backend::import_synced_analysis_to_desktop(id, &bytes);
         }
     }
     if let Some(ref ak) = prepared.profile.settings.anki_known {
@@ -591,6 +596,8 @@ impl YeduApp {
                 self.reload_reader_presets(cx);
                 self.bookmarks = crate::reader_state::BookmarksStore::load();
                 self.dict_engine.reload();
+                // Analyses that came with it are used now.
+                self.auto_refresh_done_key = None;
                 self.trigger_library_recompute(cx);
                 self.reload_comics(None, cx);
                 self.review_synced(cx);
@@ -679,6 +686,8 @@ impl YeduApp {
                 self.custom_themes = crate::theme::load_custom_themes();
                 self.reload_reader_presets(cx);
                 self.bookmarks = crate::reader_state::BookmarksStore::load();
+                // Analyses that came with it are used now.
+                self.auto_refresh_done_key = None;
                 self.trigger_library_recompute(cx);
                 self.reload_comics(None, cx);
                 self.review_synced(cx);

@@ -45,6 +45,7 @@ mod updates;
 pub use script::ScriptTarget;
 mod vn;
 mod vocab;
+pub use analysis::{LocalAnalyzerInfo, local_analyzer_for_book};
 pub use anki::{
     AnkiScriptForms, anki_default_field_template, anki_freq_marker_name, anki_resolve_scripts,
 };
@@ -62,7 +63,6 @@ pub use catalogues::{
 pub use comic_view::{
     ComicFrame, ComicGroup, ComicPlace, ComicSheet, ComicSize, ComicStrip, ComicView,
 };
-pub use analysis::{LocalAnalyzerInfo, local_analyzer_for_book};
 pub use comics::{
     ComicBubble, ComicModelFile, ComicReader, ComicRect, ComicSpot, ComicText, comic_language,
     comic_model_files,
@@ -100,12 +100,13 @@ pub use stats::{
     stats_speed_cpm, stats_split_proportional,
 };
 pub use sync::{
-    SyncMergeJson, SyncPlaceChange, dropbox_cloud_analysis_path, sync_analysis_meta_beats,
+    SyncMergeJson, SyncPlaceChange, dropbox_cloud_analysis_path, dropbox_obsolete_analysis_paths,
+    sync_analysis_meta_beats, sync_anki_known_for_sync_json, sync_anki_known_langs_to_apply,
     sync_build_local_anki_known_json, sync_canonical_column_key, sync_compare_places_json,
-    sync_dict_title_key, sync_is_valid_audio_rel_path, sync_merge_anki_known_json,
-    sync_merge_custom_columns_json, sync_merge_lastingtales_json, sync_merge_lookups_json,
-    sync_merge_read_books_json, sync_merge_saved_items_json, sync_merge_tombstones_json,
-    sync_parse_danmei_code,
+    sync_dict_title_key, sync_dismiss_anki_known_json, sync_is_valid_audio_rel_path,
+    sync_merge_anki_known_json, sync_merge_custom_columns_json, sync_merge_lastingtales_json,
+    sync_merge_lookups_json, sync_merge_read_books_json, sync_merge_saved_items_json,
+    sync_merge_tombstones_json, sync_parse_danmei_code,
 };
 pub use vn::{
     VnBuiltSlide, VnChapterBlock, VnGroupingKind, VnSlideFragment, VnTextRange, vn_build_slides,
@@ -279,6 +280,21 @@ pub struct ReaderImage {
     pub keep_group: u32,
     /// Hint to invert dark-on-transparent line-art images on dark themes.
     pub filter_invert: bool,
+    /// Where a tap on it leads (`start` and `end` mean nothing).
+    pub link: Option<ChapterLink>,
+    /// The number of the cell it is in, counted through all tables of the chapter.
+    pub cell: Option<u32>,
+    /// Its own width in CSS pixels; 0: the file does not say.
+    pub natural_width: f32,
+    /// Its size, a multiple of the reader's text size, where it stands in its line as a
+    /// character does; 0: it has a place of its own.
+    pub line_width: f32,
+    pub line_height: f32,
+    /// The margins of the blocks around it, as those of a paragraph.
+    pub inset_start: f32,
+    pub inset_end: f32,
+    pub inset_start_pct: f32,
+    pub inset_end_pct: f32,
 }
 
 /// How the book's CSS sets a run of text (the desktop reader draws the same).
@@ -422,6 +438,15 @@ impl From<hanstat_reading_core::chapter::ReaderImage> for ReaderImage {
             space_before_pct: i.space_before_pct,
             keep_group: i.keep_group,
             filter_invert: i.filter_invert,
+            link: i.link.map(Into::into),
+            cell: None,
+            natural_width: 0.0,
+            line_width: 0.0,
+            line_height: 0.0,
+            inset_start: i.inset_start,
+            inset_end: i.inset_end,
+            inset_start_pct: i.inset_start_pct,
+            inset_end_pct: i.inset_end_pct,
         }
     }
 }
@@ -469,7 +494,6 @@ impl From<hanstat_reading_core::chapter::StyledRun> for StyledRun {
 impl From<hanstat_reading_core::chapter::ReaderTableCell> for ReaderTableCell {
     fn from(c: hanstat_reading_core::chapter::ReaderTableCell) -> Self {
         Self {
-            text: c.text,
             utf16_start: c.utf16_start,
             utf16_end: c.utf16_end,
             colspan: c.colspan,
@@ -505,6 +529,7 @@ impl From<hanstat_reading_core::chapter::ReaderTable> for ReaderTable {
             inset_end_pct: t.inset_end_pct,
             keep_group: t.keep_group,
             border_color: t.border_color,
+            columns: t.columns,
             rows: t.rows.into_iter().map(Into::into).collect(),
         }
     }
@@ -675,7 +700,6 @@ pub struct ReaderRule {
 
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct ReaderTableCell {
-    pub text: String,
     pub utf16_start: u32,
     pub utf16_end: u32,
     pub colspan: u16,
@@ -706,6 +730,23 @@ pub struct ReaderTable {
     pub keep_group: u32,
     pub border_color: Option<u32>,
     pub rows: Vec<ReaderTableRow>,
+    /// The widths the columns ask for (`table_column_widths`).
+    pub columns: Vec<f32>,
+}
+
+/// The widths of the columns of a table `width` wide (`ReaderTable::columns`).
+#[uniffi::export]
+pub fn table_column_widths(columns: Vec<f32>, width: f32, em: f32, pad: f32) -> Vec<f32> {
+    hanstat_reading_core::chapter::column_widths(&columns, width, em, pad)
+}
+
+/// The text of a note, a line for each paragraph.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct NoteText {
+    /// In the script the book is shown in.
+    pub shown: String,
+    /// In the book's own script, letter for letter as `shown`: for lookups.
+    pub original: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -899,11 +940,11 @@ impl ReaderBook {
     }
 
     pub fn image(&self, path: String) -> Option<Vec<u8>> {
-        if path.starts_with("__inline_svg__/") {
+        if path.starts_with(hanstat_reading_core::tree::INLINE_SVG) {
             let cache = self.cache.lock().ok()?;
             for entry in cache.entries.iter().rev() {
                 if let Some(svg) = entry.tree.inline_svgs.get(&path) {
-                    return hanstat_reading_core::epub::rasterize_svg_to_png(svg, 1280);
+                    return self.epub.inline_svg_image(&path, svg, 1280);
                 }
             }
             return None;
@@ -917,9 +958,15 @@ impl ReaderBook {
 
     /// Extract plain-text footnote content for a target `(spine, fragment)` — works for
     /// both linear chapters and `linear="no"` footnote/endnote documents.
-    pub fn footnote_text(&self, spine: u32, fragment: String) -> Option<String> {
+    pub fn footnote_text(&self, spine: u32, fragment: String) -> Option<NoteText> {
         let path = self.epub.document_path(spine as usize)?;
-        self.epub.extract_footnote_text(path, &fragment)
+        let original = self.epub.extract_footnote_text(path, &fragment)?;
+        Some(NoteText {
+            shown: self
+                .in_shown_script(&original)
+                .unwrap_or_else(|| original.clone()),
+            original,
+        })
     }
 
     pub fn fragment_offset(
@@ -942,6 +989,20 @@ impl ReaderBook {
         })
     }
 
+    /// `position` as another device gave it with the text around it, in this
+    /// version of the text (`Chapter::relocate`).
+    pub fn relocate(
+        &self,
+        position: SourcePosition,
+        excerpt: String,
+    ) -> Result<Option<SourcePosition>, ReaderError> {
+        let spine = position.spine;
+        self.with_chapter(spine, |_, chapter| {
+            let source = chapter.tree.relocate(position.source, &excerpt)?;
+            Some(SourcePosition { spine, source })
+        })
+    }
+
     pub(crate) fn chapter_plain_text(&self, spine: u32) -> Result<String, ReaderError> {
         self.with_chapter(spine, |_, chapter| chapter.tree.chars.iter().collect())
     }
@@ -949,11 +1010,50 @@ impl ReaderBook {
     pub fn chapter(&self, spine: u32) -> Result<ChapterSource, ReaderError> {
         let all_paths = self.epub.all_document_paths();
         self.with_chapter(spine, |path, chapter| {
-            let annotations = hanstat_reading_core::chapter::ChapterDetails::build(
+            let mut annotations = hanstat_reading_core::chapter::ChapterDetails::build(
                 &chapter.tree,
                 &chapter.offsets,
                 &all_paths,
             );
+            let picture = |i: hanstat_reading_core::chapter::ReaderImage| {
+                let own = match chapter.tree.inline_svgs.get(&i.path) {
+                    Some(svg) => hanstat_reading_core::epub::svg_size(svg),
+                    None => self.epub.image_size(&i.path),
+                };
+                let in_line = own.and_then(|own| i.line_size(own)).unwrap_or_default();
+                ReaderImage {
+                    natural_width: own.map_or(0.0, |s| s.0),
+                    line_width: in_line.0,
+                    line_height: in_line.1,
+                    ..i.into()
+                }
+            };
+            // Readings and images in the cells of tables, at their place in the chapter.
+            let mut images: Vec<ReaderImage> = std::mem::take(&mut annotations.images)
+                .into_iter()
+                .map(picture)
+                .collect();
+            let cells = annotations
+                .tables
+                .iter_mut()
+                .flat_map(|t| &mut t.rows)
+                .flat_map(|r| &mut r.cells);
+            for (number, cell) in (0u32..).zip(cells) {
+                let at = cell.utf16_start;
+                annotations.ruby.extend(cell.ruby.drain(..).map(|mut r| {
+                    r.start += at;
+                    r.end += at;
+                    r
+                }));
+                images.extend(cell.images.drain(..).map(|i| {
+                    let mut image = picture(i);
+                    image.offset += at;
+                    image.cell = Some(number);
+                    image
+                }));
+            }
+            annotations.ruby.sort_by_key(|r| r.start);
+            images.sort_by_key(|i| i.offset);
             let mut text: String = chapter.tree.chars.iter().collect();
             let original = self
                 .shown_text(spine, chapter.tree.chars.len())
@@ -977,7 +1077,7 @@ impl ReaderBook {
                 path: path.to_owned(),
                 text,
                 ruby: annotations.ruby.into_iter().map(Into::into).collect(),
-                images: annotations.images.into_iter().map(Into::into).collect(),
+                images,
                 rules: annotations.rules.into_iter().map(Into::into).collect(),
                 tables: annotations.tables.into_iter().map(Into::into).collect(),
                 paragraphs: annotations.paragraphs.into_iter().map(Into::into).collect(),

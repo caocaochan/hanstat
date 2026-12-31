@@ -63,7 +63,7 @@ internal fun BackupSettings(model: OfflineLibraryModel) {
                             add(ProgressBackup, "profile", File(temp, ProgressBackup).also(model.history::writeBackup))
                             collect(File(context.filesDir, CoverPictures), "covers", "profile")
                             model.syncedAnalysisDir.listFiles().orEmpty()
-                                .filter { it.isFile && it.name.endsWith(".zst") && it.name.length == 68 }
+                                .filter { f -> f.isFile && books.any { f.name == "${it.id}.zst" } }
                                 .sortedBy { it.name }
                                 .forEach { add("analysis/${it.name}", "profile", it) }
                             model.comicStore.writeBackup(temp)?.let { add(it.name, "profile", it) }

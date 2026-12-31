@@ -302,7 +302,7 @@ internal fun VocabularyScreen(
             return@Column
         }
         if (tab == VocabularyTab.Notes) {
-            SavedNotesScreen(offlineLibrary.books, selectedLang, onOpenSaved)
+            SavedNotesScreen(offlineLibrary.books, selectedLang, onOpenSaved, offlineLibrary::savedItemsChanged)
             return@Column
         }
         val cachedMatches = remember(tab, query, selectedLang, filter, vocabVersion) {

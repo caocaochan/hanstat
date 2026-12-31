@@ -527,6 +527,7 @@ pub struct YeduApp {
     pub goal_draft_mins: u32,
     pub goal_draft_chars: u64,
     pub reset_stats_armed: bool,
+    pub clear_synced_armed: bool,
     pub azure_key_input: Entity<TextInput>,
     pub azure_region_input: Entity<TextInput>,
     pub azure_live_voices: Vec<(String, String)>,
@@ -1655,15 +1656,7 @@ impl YeduApp {
                                             && let Some(open) = &app.store.open_book
                                             && let Some(ch) =
                                                 open.chapters.get(open.current_chapter)
-                                            && let Some(bi) = ch.blocks.iter().position(|b| {
-                                                matches!(
-                                                    b,
-                                                    crate::store::ChapterBlock::Paragraph {
-                                                        para_idx,
-                                                        ..
-                                                    } if *para_idx == tts_idx
-                                                )
-                                            })
+                                            && let Some(bi) = ch.block_of_para(tts_idx)
                                             && let Some((_, ls)) = &app.reader_scroll_list
                                         {
                                             ls.scroll_to_reveal_item(bi + 1);
@@ -2278,6 +2271,7 @@ impl YeduApp {
             goal_draft_mins,
             goal_draft_chars,
             reset_stats_armed: false,
+            clear_synced_armed: false,
             azure_key_input,
             azure_region_input,
             azure_live_voices: Vec::new(),

@@ -103,6 +103,14 @@ pub struct ReviewStats {
     pub split: u32,
 }
 
+const REVIEWED: &str = "Local AI segmentation review (Qwen3.5-4B): ";
+
+/// Whether a book's `llm_note` tells of a review that was done, not of one
+/// that was skipped.
+pub fn was_reviewed(note: Option<&str>) -> bool {
+    note.is_some_and(|n| n.starts_with(REVIEWED))
+}
+
 impl ReviewStats {
     pub fn note(self) -> String {
         let mut parts = Vec::new();
@@ -114,7 +122,7 @@ impl ReviewStats {
         }
         parts.push(format!("split {} glued phrases/fragments", self.split));
         format!(
-            "Local AI segmentation review (Qwen3.5-4B): {} ({} candidates checked).",
+            "{REVIEWED}{} ({} candidates checked).",
             parts.join(", "),
             self.reviewed
         )

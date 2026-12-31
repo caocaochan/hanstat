@@ -12,6 +12,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -51,6 +52,7 @@ internal class ReaderSavedItems(
     private val scope: CoroutineScope,
     private val tombstones: SyncTombstonesStore? = null,
     private val bookDigest: String = "",
+    private val onChanged: () -> Unit = {},
 ) {
     var items by mutableStateOf<List<ReaderSavedItem>?>(null)
         private set
@@ -102,6 +104,7 @@ internal class ReaderSavedItems(
                         ),
                     )
                 }
+                onChanged()
             }
             updated
         }, onSuccess)
@@ -112,7 +115,10 @@ internal class ReaderSavedItems(
         run("Couldn’t save changes. Try again.", {
             val existing = read()
             val updated = transform(existing)
-            if (updated != existing) write(updated)
+            if (updated != existing) {
+                write(updated)
+                onChanged()
+            }
             updated
         }, onSuccess)
     }
@@ -349,7 +355,8 @@ internal class ReaderSavedItems(
 }
 
 @Composable
-internal fun rememberReaderSavedItems(bookId: String): ReaderSavedItems {
+internal fun rememberReaderSavedItems(bookId: String, onChanged: () -> Unit): ReaderSavedItems {
+    val changed by rememberUpdatedState(onChanged)
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     val saved = remember(context, bookId, scope) {
@@ -358,6 +365,7 @@ internal fun rememberReaderSavedItems(bookId: String): ReaderSavedItems {
             scope = scope,
             tombstones = if (bookId.startsWith("quick-")) null else SyncTombstonesStore(context),
             bookDigest = bookId.substringBefore('/'),
+            onChanged = { scope.launch { changed() } },
         )
     }
     LaunchedEffect(saved) { saved.reload() }

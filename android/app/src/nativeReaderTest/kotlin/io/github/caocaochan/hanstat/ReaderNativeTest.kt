@@ -907,7 +907,7 @@ class ReaderNativeTest {
                 // OpenCC S->T folding (Simplified query -> Traditional entry).
                 val mist = store.lookup("薄雾")
                 assertEquals("薄霧", mist.first().term)
-                assertEquals(listOf("thin mist", "light fog"), mist.first().senses.single().glosses)
+                assertEquals(listOf("thin mist; light fog"), mist.first().senses.single().glosses)
 
                 // Reordering swaps lookup sense order.
                 store.move(d2.id, -1)
@@ -1420,7 +1420,61 @@ class ReaderNativeTest {
         }
     }
 
-    private fun writeMixedEpub(file: File) {
+    @Test
+    fun tablesKeepTheirTextHeadersAndImagesOnEveryPage() {
+        val rows = (1..60).joinToString("") { "<tr><td>第${it}行</td><td><p>这一格的文字比较长，所以要分成好几行才放得下，行号是$it。</p><p>第二段。</p></td></tr>" }
+        val long = "很长的一格，比一页还要高，应该在两行之间断开。".repeat(120)
+        val body = "<p>表前。</p><table><thead><tr><th>编号</th><th>内容</th></tr></thead><tbody>$rows" +
+            "<tr><td>长<a href=\"#end\"><img src=\"art1.png\"/></a></td><td>$long</td></tr></tbody></table><p id=\"end\">表后。</p>"
+        val file = File.createTempFile("reader-tables-", ".epub", cacheDir)
+        try {
+            writeMixedEpub(file, body)
+            ReaderBook.open(file.path, TextEncoding.AUTO, TextLanguage.AUTO).use { reader ->
+                val chapter = NativeBookSession(reader, "table-test").chapter("表", 0)
+                val source = requireNotNull(chapter.source)
+                val table = source.tables.single()
+                assertEquals(1, table.headerRows)
+                val density = InstrumentationRegistry.getInstrumentation().targetContext.resources.displayMetrics.density
+                fun lay(scroll: Boolean) = NativeReaderLayoutEngine.layout(
+                    language = BookLanguage.Simplified, chapter = chapter, fullPageBitmap = null, widthPx = 1080, heightPx = 1800,
+                    density = density, fontScale = 1f, layout = ReaderLayout(fontSize = 20f, vertical = false, spread = false, continuousScroll = scroll),
+                )
+                for (laid in listOf(false, true).map(::lay)) {
+                    val lines = laid.pages.flatMap { it.lines }
+                    // Every letter of the table is there once.
+                    val shown = lines.filterNot { it.repeated }.sortedBy { it.utf16Start }
+                    shown.zipWithNext().forEach { (a, b) -> assertTrue("${a.text}|${b.text}", a.utf16End <= b.utf16Start) }
+                    val letters = shown.sumOf { line -> line.text.count { !it.isWhitespace() } }
+                    assertEquals(chapter.paragraphs.sumOf { text -> text.count { !it.isWhitespace() } }, letters)
+                    assertEquals(1, laid.pages.sumOf { it.images.size })
+                    assertEquals("end", laid.pages.flatMap { it.images }.single().link?.fragment)
+                }
+                // Scrolling draws every line that is on the screen, though cells stand side by side.
+                val scrolled = lay(true)
+                val all = scrolled.pages.single().lines
+                for (top in 0..scrolled.contentHeight.toInt() step 400) {
+                    val drawn = scrolled.visibleLineRange(top.toFloat(), 1800f)
+                    all.forEachIndexed { i, line -> if (line.y < top + 1800f && line.y + line.height > top) assertTrue("$top: ${line.text}", i in drawn) }
+                }
+                val paged = lay(false)
+                assertTrue(paged.pages.size > 3)
+                paged.pages.zipWithNext().forEach { (a, b) -> assertTrue(a.startOffset < b.startOffset) }
+                for ((number, page) in paged.pages.withIndex()) {
+                    for (line in page.lines) assertTrue("page $number: ${line.text}", line.y + line.height <= 1800f)
+                    // Pages with more of the table begin with its header.
+                    val inTable = page.lines.first().utf16Start in table.offset until table.endOffset
+                    if (number > 0 && inTable) assertTrue("page $number", page.lines.first().repeated)
+                }
+            }
+        } finally {
+            file.delete()
+        }
+    }
+
+    private fun writeMixedEpub(
+        file: File,
+        body: String = """<h2>第一章 渡口</h2><p>正文𠀀<ruby>雾<rt>wù</rt></ruby>起。</p><div><img src="art1.png" style="display:block"/></div><hr/><blockquote style="margin-left:2em"><p>引文一句。</p></blockquote><p style="text-align:center;text-indent:0">尾声</p><div><img src="art2.png" style="display:block"/></div>""",
+    ) {
         val entries = mapOf(
             "META-INF/container.xml" to """<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
               <rootfiles><rootfile full-path="package.opf" media-type="application/oebps-package+xml"/></rootfiles></container>""",
@@ -1431,7 +1485,7 @@ class ReaderNativeTest {
               <item id="img2" href="art2.png" media-type="image/png"/></manifest>
               <spine><itemref idref="a"/></spine></package>""",
             "chapter.xhtml" to """<html xmlns="http://www.w3.org/1999/xhtml">
-              <body><h2>第一章 渡口</h2><p>正文𠀀<ruby>雾<rt>wù</rt></ruby>起。</p><div><img src="art1.png" style="display:block"/></div><hr/><blockquote style="margin-left:2em"><p>引文一句。</p></blockquote><p style="text-align:center;text-indent:0">尾声</p><div><img src="art2.png" style="display:block"/></div></body></html>""",
+              <body>$body</body></html>""",
         )
         val png = Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==")
         ZipOutputStream(file.outputStream()).use { zip ->
@@ -1444,6 +1498,87 @@ class ReaderNativeTest {
                 zip.putNextEntry(ZipEntry(name))
                 zip.write(png)
                 zip.closeEntry()
+            }
+        }
+    }
+
+    @Test
+    fun smallPicturesStandInTheLineAndOthersKeepTheirMargins() = runBlocking {
+        val file = File.createTempFile("reader-pictures-", ".epub", cacheDir)
+        try {
+            writeMixedEpub(
+                file,
+                """<p>先点<img src="art1.png" style="height:1em"/>再继续。</p>
+                <p style="text-align:center"><img src="art1.png" style="height:1em"/>开头</p>
+                <div style="margin-left:4em;margin-right:2em"><img src="art2.png" style="display:block;width:100%"/></div>
+                <p>""" + "江面有灯。".repeat(60) + "</p>",
+            )
+            ReaderBook.open(file.path, TextEncoding.AUTO, TextLanguage.AUTO).use { reader ->
+                val chapter = NativeBookSession(reader).chapter("第一章", 0)
+                val illustrations = requireNotNull(chapter.source).illustrations
+                assertEquals(listOf(1f, 1f, 0f), illustrations.map { it.lineHeight })
+                for (vertical in listOf(false, true)) {
+                    val laid = NativeReaderLayoutEngine.layout(
+                        language = BookLanguage.Simplified,
+                        chapter = chapter,
+                        fullPageBitmap = null,
+                        widthPx = 1080,
+                        heightPx = 1800,
+                        density = 3f,
+                        fontScale = 1f,
+                        layout = ReaderLayout(vertical = vertical),
+                    )
+                    val page = laid.pages.first()
+                    val (inText, atStart, block) = laid.pages.flatMap { it.images }
+                    // Every page can be turned to, also one with only a picture.
+                    laid.pages.forEachIndexed { number, one -> assertEquals(number, laid.pageIndexForOffset(one.startOffset)) }
+                    val line = page.lines.first { it.text.contains("再继续") }
+                    assertTrue(line.text.contains("先点再继续"))
+                    val k = line.text.indexOf('再')
+                    if (vertical) {
+                        assertTrue(inText.dest.top >= line.y + line.charOffsets[k - 1] + line.fontSize * 0.9f)
+                        assertTrue(inText.dest.bottom <= line.y + line.charOffsets[k] + 0.1f)
+                        assertTrue(atStart.dest.bottom <= page.lines.first { it.text == "开头" }.y + 0.1f)
+                    } else {
+                        assertTrue(inText.dest.left >= line.x + line.charOffsets[k - 1] + line.fontSize * 0.9f)
+                        assertTrue(inText.dest.right <= line.x + line.charOffsets[k] + 0.1f)
+                        assertTrue(inText.dest.top >= line.y && inText.dest.bottom <= line.y + line.height)
+                        val start = page.lines.first { it.text == "开头" }
+                        assertTrue(atStart.dest.right <= start.x + 0.1f)
+                        // Centred with the picture.
+                        assertEquals(laid.pageWidth - (start.x + start.width), atStart.dest.left, 4f)
+                        assertEquals(line.fontSize * 4f, block.dest.left, 1f)
+                        assertTrue(block.dest.right <= laid.pageWidth - line.fontSize * 2f + 1f)
+                    }
+                }
+            }
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
+    fun pagesLeaveNoLineAlone() {
+        for (vertical in listOf(false, true)) {
+            for (length in 20..400 step 19) {
+                val chapter = ReaderChapter("第一章", List(12) { "江面有灯火远山含烟水平如镜".repeat(40).take(length + it * 7) })
+                val laid = NativeReaderLayoutEngine.layout(
+                    language = BookLanguage.Simplified,
+                    chapter = chapter,
+                    fullPageBitmap = null,
+                    widthPx = 1080,
+                    heightPx = 1800,
+                    density = 3f,
+                    fontScale = 1f,
+                    layout = ReaderLayout(vertical = vertical),
+                )
+                var start = 0
+                for (paragraph in chapter.paragraphs) {
+                    val end = start + paragraph.length
+                    val perPage = laid.pages.map { page -> page.lines.count { it.utf16End > start && it.utf16Start < end } }.filter { it > 0 }
+                    if (perPage.size > 1) assertTrue("$vertical $length: $perPage", perPage.first() > 1 && perPage.last() > 1)
+                    start = end + 1
+                }
             }
         }
     }
@@ -4826,12 +4961,15 @@ class ReaderNativeTest {
                     paragraphSpacing = -1f, // Book default: full line-grid lock
                     marginH = 20,
                     marginV = 20,
+                    // Lines meet across facing pages; a single page keeps the book's spacing.
+                    spread = true,
+                    forceSpread = true,
                 )
                 val laid = NativeReaderLayoutEngine.layout(
                     language = BookLanguage.Simplified,
                     chapter = ch,
                     fullPageBitmap = null,
-                    widthPx = 420,
+                    widthPx = 900,
                     heightPx = 2400,
                     density = 1f,
                     fontScale = 1f,

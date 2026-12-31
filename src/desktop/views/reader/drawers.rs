@@ -344,7 +344,7 @@ pub(super) fn render_contents_drawer(
                                                 .justify_center()
                                                 .cursor(CursorStyle::PointingHand)
                                                 .hover(move |s| s.bg(act_hover))
-                                                .tooltip(tip("Remove bookmark", app_th.dark))
+                                                .tooltip(tip("Delete bookmark", app_th.dark))
                                                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                                     cx.stop_propagation();
                                                 })
@@ -565,7 +565,7 @@ pub(super) fn render_contents_drawer(
                                                 .justify_center()
                                                 .cursor(CursorStyle::PointingHand)
                                                 .hover(move |s| s.bg(act_hover))
-                                                .tooltip(tip("Remove passage", app_th.dark))
+                                                .tooltip(tip("Delete passage", app_th.dark))
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.request_delete_saved_item(
                                                         bid_del.clone(),

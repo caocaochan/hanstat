@@ -2,6 +2,7 @@
 
 use super::measure::ParaSet;
 use super::*;
+use crate::typography::DropCap;
 
 /// Custom GPUI paragraph element powered by our CLREQ/KLREQ print-grade East Asian
 /// typography engine (`crate::typography`), with exact character-level Shift-hover lookup,
@@ -56,9 +57,8 @@ pub(super) struct ReaderParagraph {
     /// Block vertical padding in px (`ChapterDetails` `pad_top`/`pad_bottom`).
     pub(super) pad_top: f32,
     pub(super) pad_bottom: f32,
-    /// Blockquote accent bar and list item bullet markers.
+    /// Blockquote accent bar.
     pub(super) quote: bool,
-    pub(super) list_item: bool,
     /// Per-side CSS borders `[top, right, bottom, left]`.
     pub(super) side_borders: [bool; 4],
     /// Internal/external EPUB `<a href>` links inside this slice.
@@ -70,6 +70,8 @@ pub(super) struct ReaderParagraph {
     pub(super) border_color: Hsla,
     /// Inline EPUB CSS visual spans (colours flipped via `BookColors` on dark themes).
     pub(super) css_spans: Vec<StyledTextSpan>,
+    /// The small pictures of the whole paragraph, as its spans number them.
+    pub(super) pictures: Vec<LineImage>,
     /// Optional EPUB block background colour (dark-theme adjusted).
     pub(super) block_bg: Option<Hsla>,
     /// Optional EPUB block border `(color, width_px)` (dark-theme adjusted).
@@ -79,13 +81,26 @@ pub(super) struct ReaderParagraph {
     /// True when this paragraph continues a multi-paragraph CSS box (`box_id`) from above or below.
     pub(super) box_join_top: bool,
     pub(super) box_join_bottom: bool,
+    /// How far above the paragraph is that the box comes from, if it is on the page.
+    pub(super) join_above: f32,
     pub(super) modifier: LookupModifier,
     pub(super) hover_targets: ReaderModifierLookupTargets,
     /// Optional UTF-8 byte prefix cutoff for paint-time VN typewriter reveal.
     /// Layout always runs on the full `text` so line breaks and height never jump.
     pub(super) reveal_bytes: Option<usize>,
+    /// The initial `text` starts with.
+    pub(super) drop: Option<DropCap>,
     /// The paragraph `text` is a part of, when it goes over a page.
     pub(super) whole: Option<ParaSet>,
+}
+
+/// A small picture in the text.
+pub(super) struct LineImage {
+    pub(super) size: (f32, f32),
+    pub(super) image: Option<Arc<gpui::RenderImage>>,
+    /// The byte of the slice it stands before.
+    pub(super) at: usize,
+    pub(super) link: Option<hanstat_reading_core::chapter::ChapterLink>,
 }
 
 /// Pre-laid-out VN heading element that reveals characters at paint time without shifting layout.
@@ -278,6 +293,8 @@ pub(super) fn css_spans_in_slice(
                 valign: sp.valign,
                 font_family,
                 object: None,
+                picture: 0,
+                scale: sp.scale,
             })
         })
         .collect();
@@ -301,6 +318,8 @@ pub(super) fn css_spans_in_slice(
                 valign: 0,
                 font_family: None,
                 object: None,
+                picture: 0,
+                scale: 0.0,
             });
         }
     }
@@ -403,7 +422,11 @@ pub(super) fn para_typo_opts(
         } else if let Some(tag) = elem_lang {
             // EPUB 3.3 `xml:lang` / `lang`: don't apply the book's hyphenation dictionary
             // to a foreign-language paragraph/quote.
-            let primary = tag.split(['-', '_']).next().unwrap_or("").to_ascii_lowercase();
+            let primary = tag
+                .split(['-', '_'])
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase();
             let book_primary = latin.lang.tag().split('-').next().unwrap_or("");
             if !primary.is_empty() && primary != book_primary {
                 latin.hyphenate = hanstat_reading_core::typeset::HyphenationMode::Manual;
@@ -653,6 +676,7 @@ impl ReaderParagraph {
             opts: self.typo_opts,
             keep: kept_ranges(&self.text, &self.ruby, &self.css_spans).into(),
             spans: self.css_spans.clone(),
+            drop: self.drop,
             only: None,
         }
     }
@@ -668,7 +692,7 @@ impl ReaderParagraph {
             ms *= s;
             me *= s;
         }
-        let w = (bounds.size.width - px(ms + me)).max(px(80.0));
+        let w = (bounds.size.width - px(ms + me)).max(px(24.0));
         let h = (bounds.size.height - px(self.pad_top + self.pad_bottom)).max(px(1.0));
         Bounds::new(
             point(bounds.origin.x + px(ms), bounds.origin.y + px(self.pad_top)),
@@ -680,6 +704,8 @@ impl ReaderParagraph {
 pub(super) struct ParagraphPrepaint {
     pub(super) typeset: Arc<TypesetParagraph>,
     pub(super) hitbox: Hitbox,
+    /// Where the small pictures are, and the hitbox of those that lead somewhere.
+    pub(super) pictures: Vec<(usize, Bounds<Pixels>, Option<Hitbox>)>,
 }
 
 impl IntoElement for ReaderParagraph {
@@ -732,13 +758,13 @@ impl Element for ReaderParagraph {
                         AvailableSpace::MaxContent => px(640.0),
                     },
                 }
-                .max(px(80.0));
+                .max(px(24.0));
                 let outer_w = wrap_w;
                 let total_w = f32::from(outer_w);
                 let margins = ((margin_start + margin_start_pct * total_w).max(0.0)
                     + (margin_end + margin_end_pct * total_w).max(0.0))
                 .min(total_w * 0.45);
-                let wrap_w = (wrap_w - px(margins)).max(px(80.0));
+                let wrap_w = (wrap_w - px(margins)).max(px(24.0));
 
                 let ts = set.typeset(f32::from(wrap_w), window, cx);
                 size(outer_w, ts.height().max(line_height) + px(pad_v))
@@ -756,10 +782,32 @@ impl Element for ReaderParagraph {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        let wrap_w = f32::from(self.inner(bounds).size.width);
-        let typeset = self.set().typeset(wrap_w, window, cx);
+        let inner = self.inner(bounds);
+        let typeset = self.set().typeset(f32::from(inner.size.width), window, cx);
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
-        ParagraphPrepaint { typeset, hitbox }
+        let (lh, pad) = (
+            typeset.line_height,
+            self.font_size * super::measure::PICTURE_PAD,
+        );
+        let mut pictures = Vec::new();
+        for (row, line) in typeset.lines.iter().enumerate() {
+            for &(k, x) in &line.pictures {
+                let Some(picture) = self.pictures.get(k) else {
+                    continue;
+                };
+                let (w, h) = (px(picture.size.0), px(picture.size.1));
+                let top = inner.origin.y + lh * row as f32 + (lh - h) / 2.0;
+                let at = Bounds::new(point(inner.origin.x + px(x) + pad, top), size(w, h));
+                let link = picture.link.is_some() && self.reveal_bytes.is_none();
+                let hit = link.then(|| window.insert_hitbox(at, HitboxBehavior::Normal));
+                pictures.push((k, at, hit));
+            }
+        }
+        ParagraphPrepaint {
+            typeset,
+            hitbox,
+            pictures,
+        }
     }
 
     fn paint(
@@ -783,8 +831,8 @@ impl Element for ReaderParagraph {
 
         let outer_bounds = bounds;
         if let Some(bg) = self.block_bg {
-            let top_ext = if self.box_join_top { 6.0 } else { 2.0 };
-            let bot_ext = if self.box_join_bottom { 6.0 } else { 2.0 };
+            let top_ext = (self.join_above - 2.0).max(2.0);
+            let bot_ext = 2.0;
             let box_bounds = Bounds::new(
                 point(bounds.origin.x - px(4.0), bounds.origin.y - px(top_ext)),
                 size(
@@ -810,8 +858,8 @@ impl Element for ReaderParagraph {
             }
             window.paint_quad(quad);
         } else if let Some((bc, bw)) = self.block_border {
-            let top_ext = if self.box_join_top { 6.0 } else { 2.0 };
-            let bot_ext = if self.box_join_bottom { 6.0 } else { 2.0 };
+            let top_ext = (self.join_above - 2.0).max(2.0);
+            let bot_ext = 2.0;
             let box_bounds = Bounds::new(
                 point(bounds.origin.x - px(4.0), bounds.origin.y - px(top_ext)),
                 size(
@@ -851,18 +899,12 @@ impl Element for ReaderParagraph {
                 .corner_radii(px(1.5)),
             );
         }
-        if self.list_item && self.byte_offset == 0 {
-            let dot_x = outer_bounds.origin.x + px((self.margin_start - 12.0).max(2.0));
-            let dot_y = outer_bounds.origin.y + self.line_height * 0.5 - px(2.5);
-            window.paint_quad(
-                fill(
-                    Bounds::new(point(dot_x, dot_y), size(px(5.0), px(5.0))),
-                    self.secondary_ink,
-                )
-                .corner_radii(px(2.5)),
-            );
-        }
         if self.side_borders.iter().any(|&b| b) && self.block_border.is_none() {
+            let up = px(self.join_above);
+            let outer_bounds = Bounds::new(
+                point(outer_bounds.origin.x, outer_bounds.origin.y - up),
+                size(outer_bounds.size.width, outer_bounds.size.height + up),
+            );
             let bc = with_alpha(self.border_color, 0.85);
             if self.side_borders[0] {
                 window.paint_quad(fill(
@@ -1012,6 +1054,34 @@ impl Element for ReaderParagraph {
             reveal_bytes,
             window,
         );
+
+        for (k, at, hit) in &prepaint.pictures {
+            let picture = &self.pictures[*k];
+            if reveal_bytes.is_some_and(|lim| picture.at >= lim) {
+                continue;
+            }
+            if let Some(image) = picture.image.clone() {
+                let _ = window.paint_image(*at, gpui::Corners::default(), image, 0, false);
+            }
+            let (Some(hit), Some(link)) = (hit, picture.link.clone()) else {
+                continue;
+            };
+            window.set_cursor_style(CursorStyle::PointingHand, hit);
+            let (hit, entity) = (hit.clone(), self.entity.clone());
+            // Before the paragraph has it, which would begin a selection.
+            window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
+                if phase == gpui::DispatchPhase::Capture
+                    && ev.button == MouseButton::Left
+                    && hit.is_hovered(window)
+                {
+                    cx.stop_propagation();
+                    entity.update(cx, |app, cx| {
+                        let fragment = link.fragment.as_deref();
+                        app.follow_epub_link(link.spine as usize, fragment, link.footnote, cx)
+                    });
+                }
+            });
+        }
 
         paint_ruby(
             &typeset,
@@ -1288,6 +1358,7 @@ impl Element for ReaderParagraph {
                     }
                     app.reader_context_menu = Some(ReaderContextMenu {
                         position: pos,
+                        in_note: chapter_idx == NOTE_CHAPTER,
                         para_idx,
                         text: chosen,
                         context,
@@ -1314,18 +1385,7 @@ impl Element for ReaderParagraph {
                     {
                         cx.stop_propagation();
                         entity_click.update(cx, |app, cx| {
-                            app.reader_context_menu = None;
-                            app.close_all_popups();
-                            if lk.footnote {
-                                app.open_epub_footnote(lk.spine, lk.fragment.as_deref(), cx);
-                            } else {
-                                app.jump_to_epub_link(
-                                    Some(lk.spine),
-                                    lk.fragment.as_deref(),
-                                    None,
-                                    cx,
-                                );
-                            }
+                            app.follow_epub_link(lk.spine, lk.fragment.as_deref(), lk.footnote, cx)
                         });
                         return;
                     }
@@ -1350,6 +1410,7 @@ impl Element for ReaderParagraph {
                     app.close_all_popups();
                     // Click-to-jump while Read Aloud is active (non-VN modes; in VN mode clicking advances)
                     if app.reader_layout != ReaderLayoutMode::VisualNovel
+                        && chapter_idx != NOTE_CHAPTER
                         && app.tts.is_active()
                         && app.tts.current_para() != Some(para_idx)
                     {

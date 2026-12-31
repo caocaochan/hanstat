@@ -686,6 +686,7 @@ impl YeduApp {
     /// Turn pages cleanly inside the current chapter, seamlessly crossing chapter
     /// boundaries and recording read characters for live reading speed.
     pub fn step_reader_page(&mut self, dir: isize, cx: &mut Context<Self>) {
+        self.reader_footnote = None;
         if self.reader_layout == ReaderLayoutMode::VisualNovel {
             self.ensure_vn_slides();
         }
@@ -759,26 +760,7 @@ impl YeduApp {
                 .scroll_high_water
                 .get(&ch_idx)
                 .unwrap_or(&0);
-            let mut rem = 0u64;
-            for blk in chapter.blocks.get(hw..).unwrap_or(&[]) {
-                match blk {
-                    crate::store::ChapterBlock::Heading {
-                        text, uncounted, ..
-                    } if !*uncounted => {
-                        rem += crate::reader_state::count_counted_chars(text, chapter_lang);
-                    }
-                    crate::store::ChapterBlock::Paragraph {
-                        para_idx,
-                        uncounted,
-                        ..
-                    } if !*uncounted => {
-                        if let Some(p) = chapter.paragraphs.get(*para_idx) {
-                            rem += crate::reader_state::count_counted_chars(p, chapter_lang);
-                        }
-                    }
-                    _ => {}
-                }
-            }
+            let rem = chapter.counted_in(chapter.blocks.get(hw..).unwrap_or(&[]), chapter_lang);
             (rem, chapter.blocks.len())
         } else {
             (0, 0)
@@ -961,26 +943,7 @@ impl YeduApp {
                         index: cur_ch,
                     }
                     .scroll(ch, ch.blocks.len());
-                    let mut rem = 0u64;
-                    for blk in ch.blocks.get(hw..).unwrap_or(&[]) {
-                        match blk {
-                            crate::store::ChapterBlock::Heading {
-                                text, uncounted, ..
-                            } if !*uncounted => {
-                                rem += crate::reader_state::count_counted_chars(text, b.lang);
-                            }
-                            crate::store::ChapterBlock::Paragraph {
-                                para_idx,
-                                uncounted,
-                                ..
-                            } if !*uncounted => {
-                                if let Some(p) = ch.paragraphs.get(*para_idx) {
-                                    rem += crate::reader_state::count_counted_chars(p, b.lang);
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
+                    let rem = ch.counted_in(ch.blocks.get(hw..).unwrap_or(&[]), b.lang);
                     self.reader_timer.add_chars(rem);
                     self.reader_timer
                         .scroll_high_water

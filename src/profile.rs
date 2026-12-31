@@ -383,10 +383,13 @@ pub fn analyse_file(
         crate::analyze::AnalysisOptions::default(),
         cache,
         fold_chars,
+        &|_, _| {},
         &never,
     )
 }
 
+/// `adjust` may change the counts before the report, the names and the
+/// positions are made from them.
 #[allow(clippy::too_many_arguments)]
 pub fn analyse_file_ext(
     path: &Path,
@@ -399,6 +402,7 @@ pub fn analyse_file_ext(
     options: crate::analyze::AnalysisOptions,
     cache: Option<&crate::cache::Cache>,
     fold_chars: bool,
+    adjust: &dyn Fn(&crate::extract::Book, &mut crate::analyze::Prepared),
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<Analysed, String> {
     use crate::{analyze, discover};
@@ -416,7 +420,7 @@ pub fn analyse_file_ext(
     } else {
         lang_names(book.lang)
     };
-    let prep = analyze::analyze_book_with_variant_ext(
+    let mut prep = analyze::analyze_book_with_variant_ext(
         &book,
         kind,
         variant,
@@ -427,6 +431,7 @@ pub fn analyse_file_ext(
         &|_, _| {},
         cancel,
     )?;
+    adjust(&book, &mut prep);
     let included: Vec<bool> = match included {
         Some(inc) if inc.len() == book.sections.len() => inc.to_vec(),
         _ => book.sections.iter().map(|s| s.default_included()).collect(),
@@ -437,7 +442,15 @@ pub fn analyse_file_ext(
     have.extend(report.auto_names.iter().cloned());
     let mut names = user;
     names.extend(report.auto_names.iter().cloned());
-    if !book.lang.is_ko() {
+    if book.lang.is_ja() {
+        let found = crate::japanese::name_suggestions(&report.proper_names, 3);
+        names.extend(
+            found
+                .into_iter()
+                .map(|(w, _)| w)
+                .filter(|w| !have.contains(w)),
+        );
+    } else if zh {
         names.extend(
             discover::discover(
                 &book,

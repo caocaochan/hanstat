@@ -237,7 +237,9 @@ pub fn export(
             // Text of our own shrinks to a tenth. Already-compressed files stay stored.
             let method = match input.scope {
                 Scope::Profile
-                    if input.path != REVIEW && !is_cover(&input.path) && !is_analysis(&input.path) =>
+                    if input.path != REVIEW
+                        && !is_cover(&input.path)
+                        && !is_analysis(&input.path) =>
                 {
                     CompressionMethod::Deflated
                 }

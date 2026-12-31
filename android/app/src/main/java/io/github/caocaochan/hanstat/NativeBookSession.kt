@@ -61,6 +61,19 @@ internal data class ChapterIllustration(
     val spaceBeforePct: Float = 0f,
     val keepGroup: Int = 0,
     val filterInvert: Boolean = false,
+    /** Where a tap on it leads. */
+    val link: ReaderLink? = null,
+    /** The number of the cell it is in, counted through all tables of the chapter; -1: in none. */
+    val cell: Int = -1,
+    /** Its own width in dp; 0: not known. */
+    val naturalWidth: Float = 0f,
+    /** Its size in em where it stands in its line as a character does; 0: it has a place of its own. */
+    val lineWidth: Float = 0f,
+    val lineHeight: Float = 0f,
+    val insetStart: Float = 0f,
+    val insetEnd: Float = 0f,
+    val insetStartPct: Float = 0f,
+    val insetEndPct: Float = 0f,
 )
 
 /** How the book's CSS sets a run of text (Rust `TextLook`). */
@@ -150,6 +163,8 @@ internal data class ParagraphLayout(
     val dropCapChars: Int = 0,
     val dropCapLines: Int = 0,
     val lang: String? = null,
+    /** In a table's cell. */
+    val inCell: Boolean = false,
 )
 
 /** An internal EPUB `<a href>` chapter or footnote link. */
@@ -176,16 +191,12 @@ internal data class RuleLayout(
     val insetEndPct: Float = 0f,
 )
 
+/** Its text is the chapter's paragraphs from [utf16Start] to [utf16End]. */
 internal data class TableCellLayout(
-    val text: String,
     val utf16Start: Int,
     val utf16End: Int,
     val colspan: Int,
-    val isHeader: Boolean,
-    val align: TextAlign,
-    val look: TextStyleLook,
     val background: Int? = null,
-    val borderColor: Int? = null,
 )
 
 internal data class TableRowLayout(
@@ -203,8 +214,12 @@ internal data class TableLayout(
     val insetEnd: Float = 0f,
     val insetStartPct: Float = 0f,
     val insetEndPct: Float = 0f,
-    val borderColor: Int? = null,
-)
+    /** The widths the columns ask for (`tableColumnWidths`). */
+    val columns: List<Float> = emptyList(),
+) {
+    /** The rows at the top that a page with the rest of the table repeats. */
+    val headerRows: Int = rows.takeWhile { it.isHeaderRow }.size.let { if (it < rows.size) it else 0 }
+}
 
 internal data class ContentsPoint(val entryIndex: Int, val utf16Offset: Int)
 
@@ -226,6 +241,24 @@ internal class ImportedChapter(
     fun originalAt(offset: Int, length: Int, shown: String): String =
         if (original === raw || offset < 0 || offset + length > original.length) shown
         else original.substring(offset, offset + length)
+
+    /**
+     * Where the saved passage [text] is. Another version of the app may have left out other text
+     * (notes, list markers) before it, which moves its offsets: then the nearest place with the text.
+     */
+    fun passageRange(start: Int, end: Int, text: String): IntRange {
+        val part = text.trim().substringBefore('\n')
+        if (part.isEmpty() || start >= 0 && (raw.startsWith(part, start) || original.startsWith(part, start))) return start until end
+        var best = -1
+        for (source in if (original === raw) listOf(raw) else listOf(raw, original)) {
+            var at = source.indexOf(part)
+            while (at >= 0) {
+                if (best < 0 || kotlin.math.abs(at - start) < kotlin.math.abs(best - start)) best = at
+                at = source.indexOf(part, at + 1)
+            }
+        }
+        return if (best < 0) start until end else best until best + (end - start)
+    }
 
     private val sourceLength = raw.length
     // At and beyond each low surrogate, the UTF-16 offset exceeds the Rust offset by one.
@@ -388,16 +421,21 @@ internal class NativeBookSession(val reader: ReaderBook, private val cachePrefix
         val mixedImages = if (paragraphs.isNotEmpty() && chapter.images.isNotEmpty()) {
             val decodedByPath = HashMap<String, Bitmap?>()
             val out = mutableListOf<ChapterIllustration>()
-            var budget = if (BuildConfig.EREADER_BUILD) 8 * 1024 * 1024 else 16 * 1024 * 1024
+            val whole = if (BuildConfig.EREADER_BUILD) 8 * 1024 * 1024 else 16 * 1024 * 1024
+            // Small pictures in the text, and the others.
+            val budgets = intArrayOf(whole / 2, whole)
+            var large = 0
             for (img in chapter.images) {
-                if (out.size >= 16) break
-                val bmp = decodedByPath.getOrPut(img.path) {
-                    if (budget <= 0) return@getOrPut null
+                val inLine = img.lineWidth > 0f
+                if (!inLine && large >= 16) continue
+                val kind = if (inLine) 0 else 1
+                val bmp = decodedByPath.getOrPut("$kind${img.path}") {
+                    if (budgets[kind] <= 0) return@getOrPut null
                     reader.image(img.path)?.let { raw ->
-                        decodeBookBitmap(raw, 1024)?.let { decoded ->
+                        decodeBookBitmap(raw, if (inLine) 512 else 1024)?.let { decoded ->
                             val bytes = decoded.allocationByteCount
-                            if (bytes <= budget) {
-                                budget -= bytes
+                            if (bytes <= budgets[kind]) {
+                                budgets[kind] -= bytes
                                 decoded
                             } else {
                                 decoded.recycle()
@@ -407,6 +445,7 @@ internal class NativeBookSession(val reader: ReaderBook, private val cachePrefix
                     }
                 }
                 if (bmp != null) {
+                    if (!inLine) large++
                     out.add(
                         ChapterIllustration(
                             offset = img.offset.toInt(),
@@ -424,6 +463,15 @@ internal class NativeBookSession(val reader: ReaderBook, private val cachePrefix
                             spaceBeforePct = img.spaceBeforePct,
                             keepGroup = img.keepGroup.toInt(),
                             filterInvert = img.filterInvert,
+                            link = img.link?.let { ReaderLink(0, 0, it.spine.toInt(), it.fragment, it.footnote) },
+                            cell = img.cell?.toInt() ?: -1,
+                            naturalWidth = img.naturalWidth,
+                            lineWidth = img.lineWidth,
+                            lineHeight = img.lineHeight,
+                            insetStart = img.insetStart,
+                            insetEnd = img.insetEnd,
+                            insetStartPct = img.insetStartPct,
+                            insetEndPct = img.insetEndPct,
                         ),
                     )
                 }
@@ -482,6 +530,33 @@ internal class NativeBookSession(val reader: ReaderBook, private val cachePrefix
                     )
                 }
             }
+            for (cell in chapter.tables.asSequence().flatMap { it.rows }.flatMap { it.cells }) {
+                val from = cell.utf16Start.toInt()
+                val to = cell.utf16End.toInt()
+                val look = cell.look.toLayout().let { if (cell.isHeader) it.copy(bold = true) else it }
+                var idx = starts.binarySearch(from).let { if (it >= 0) it else -it - 1 }
+                while (idx < starts.size && starts[idx] < to) {
+                    // Runs count from the start of the cell.
+                    val at = starts[idx] - from
+                    val length = paragraphs[idx].length
+                    put(
+                        idx,
+                        ParagraphLayout(
+                            align = cell.align,
+                            justify = false,
+                            ownIndent = true,
+                            look = look,
+                            runs = cell.runs.mapNotNull {
+                                val start = (it.start.toInt() - at).coerceAtLeast(0)
+                                val end = (it.end.toInt() - at).coerceAtMost(length)
+                                if (end > start) StyledSpan(start, end, it.look.toLayout()) else null
+                            },
+                            inCell = true,
+                        ),
+                    )
+                    idx++
+                }
+            }
         }
         val rules = chapter.rules.map {
             RuleLayout(
@@ -506,15 +581,10 @@ internal class NativeBookSession(val reader: ReaderBook, private val cachePrefix
                     TableRowLayout(
                         cells = row.cells.map { c ->
                             TableCellLayout(
-                                text = c.text,
                                 utf16Start = c.utf16Start.toInt(),
                                 utf16End = c.utf16End.toInt(),
                                 colspan = c.colspan.toInt().coerceAtLeast(1),
-                                isHeader = c.isHeader,
-                                align = c.align,
-                                look = c.look.toLayout(),
                                 background = c.background?.toInt(),
-                                borderColor = c.borderColor?.toInt(),
                             )
                         },
                         isHeaderRow = row.cells.isNotEmpty() && row.cells.all { it.isHeader },
@@ -526,7 +596,7 @@ internal class NativeBookSession(val reader: ReaderBook, private val cachePrefix
                 insetEnd = tbl.insetEnd,
                 insetStartPct = tbl.insetStartPct,
                 insetEndPct = tbl.insetEndPct,
-                borderColor = tbl.borderColor?.toInt(),
+                columns = tbl.columns,
             )
         }
         val spoilers = chapter.spoilerRanges.map { it.start.toInt() until it.end.toInt() }

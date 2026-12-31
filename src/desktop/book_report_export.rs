@@ -46,7 +46,10 @@ fn general_report(
     cancel: &AtomicBool,
 ) -> Result<Report, String> {
     let clean;
-    let prep = if prep.user_words == 0 && prep.known_words.is_empty() && prep.llm_note.is_none() {
+    let prep = if prep.user_words == 0
+        && prep.known_words.is_empty()
+        && !hanstat::seg_llm::was_reviewed(prep.llm_note.as_deref())
+    {
         prep
     } else {
         clean = analyze::analyze_book_cancellable(

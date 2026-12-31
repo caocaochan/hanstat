@@ -430,7 +430,10 @@ pub fn media_ok(q: &str) -> bool {
         if one.contains("prefers-color-scheme") && one.contains("dark") {
             features_ok = false;
         }
-        if one.contains("monochrome") && !one.contains("monochrome: 0") && !one.contains("monochrome:0") {
+        if one.contains("monochrome")
+            && !one.contains("monochrome: 0")
+            && !one.contains("monochrome:0")
+        {
             features_ok = false;
         }
         // Reject tiny max-width breakpoints (e.g. `max-width: 512px`) designed for
@@ -443,7 +446,9 @@ pub fn media_ok(q: &str) -> bool {
                     .chars()
                     .take_while(|c| c.is_ascii_digit() || *c == '.')
                     .collect();
-                let unit_start = colon + 1 + after[colon + 1..].len() - after[colon + 1..].trim_start().len() + num_str.len();
+                let unit_start = colon + 1 + after[colon + 1..].len()
+                    - after[colon + 1..].trim_start().len()
+                    + num_str.len();
                 let unit = after.get(unit_start..).unwrap_or("").trim_start();
                 if let Ok(n) = num_str.parse::<f32>()
                     && unit.starts_with("px")

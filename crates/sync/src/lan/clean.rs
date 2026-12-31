@@ -364,10 +364,7 @@ pub fn clean_receipt(
         r.audio_files,
         agreed.iter().map(|p| p.audio_files.len()).sum(),
     );
-    r.analyses = at_most(
-        r.analyses,
-        agreed.iter().filter(|p| p.analysis).count(),
-    );
+    r.analyses = at_most(r.analyses, agreed.iter().filter(|p| p.analysis).count());
     r.assets = r.assets.min(20_000);
     r.errors.truncate(200_000);
 }

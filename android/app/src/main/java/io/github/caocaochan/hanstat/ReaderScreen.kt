@@ -437,6 +437,7 @@ internal fun ReaderScreen(
     vocabMatcher: io.github.caocaochan.hanstat.readerbridge.VocabMatcher? = null,
     ankiState: AnkiDroidState = AnkiDroidState(),
     onRefreshAnki: () -> Unit = {},
+    onSavedItemsChanged: () -> Unit = {},
     onCheckAnkiDuplicate: suspend (String, BookLanguage) -> Boolean = { _, _ -> false },
     onAddAnkiNoteFields: suspend (BookLanguage, List<String>, String, AnkiCardContext?, Boolean) -> AnkiAddResult = { _, _, _, _, _ -> AnkiAddResult.Failed("Not connected") },
     onQuickAddAnkiCard: suspend (AnkiCardContext, BookLanguage) -> AnkiAddResult = { _, _ -> AnkiAddResult.Failed("Not connected") },
@@ -514,6 +515,8 @@ internal fun ReaderScreen(
     reviewSentence: Pair<Int, String>? = null,
     /** Opens Chapter preparation for the given next chapter spine. */
     onPrepareNextChapter: ((Int) -> Unit)? = null,
+    /** Looks up words in notes. */
+    model: OfflineLibraryModel? = null,
 ) {
     val p = LocalYedu.current
     val context = LocalContext.current
@@ -592,7 +595,7 @@ internal fun ReaderScreen(
     }
     val saveDisplay = { onDisplay(ReaderDisplay(layout, theme, pageColor, textColor, customColors)) }
     val pagePalette = if (BuildConfig.EREADER_BUILD) p else theme.palette(p, pageColor, textColor, customColors)
-    val saved = rememberReaderSavedItems(book.imported?.positionKey ?: book.id)
+    val saved = rememberReaderSavedItems(book.imported?.positionKey ?: book.id, onSavedItemsChanged)
     var savedQuery by rememberSaveable { mutableStateOf("") }
     var savedPreviewLabel by rememberSaveable { mutableStateOf(savedFirst?.label) }
     var linkBackStack by remember { mutableStateOf<List<ReaderPosition>>(emptyList()) }
@@ -884,10 +887,10 @@ internal fun ReaderScreen(
             }
         }
     }
-    val highlights = remember(items, visible.chapter, reviewHighlight) {
+    val highlights = remember(items, visible.chapter, entry, reviewHighlight) {
         buildList {
             items.filter { it.passage != null && it.position.chapter == visible.chapter && it.endOffset > it.position.offset }
-                .forEach { add(it.position.offset until it.endOffset) }
+                .forEach { add(entry.source?.passageRange(it.position.offset, it.endOffset, it.passage.orEmpty()) ?: (it.position.offset until it.endOffset)) }
             if (reviewHighlight != null) add(reviewHighlight)
         }
     }
@@ -1190,7 +1193,7 @@ internal fun ReaderScreen(
         pendingContents = null
         contentsError = null
     }
-    var activeFootnote by remember { mutableStateOf<Triple<String, ReaderLink, Boolean>?>(null) }
+    var activeFootnote by remember { mutableStateOf<OpenNote?>(null) }
     val jumpToLink: (ReaderLink) -> Unit = { link ->
         val targetSpine = link.spine.coerceIn(0, book.chapters.lastIndex)
         val origin = visible
@@ -1214,15 +1217,17 @@ internal fun ReaderScreen(
         val isLinear = link.spine in book.chapters.indices
         if (link.footnote || !isLinear) {
             lookupScope.launch {
-                val noteText = withContext(Dispatchers.IO) {
+                val note = withContext(Dispatchers.IO) {
                     runCatching {
                         native?.reader?.footnoteText(link.spine.toUInt(), link.fragment.orEmpty())
                     }.getOrNull()
                 }
-                if (!noteText.isNullOrBlank()) {
-                    activeFootnote = Triple(noteText, link, isLinear)
+                if (note != null && note.shown.isNotBlank()) {
+                    activeFootnote = OpenNote(note.shown, note.original, link, isLinear)
                 } else if (isLinear) {
                     jumpToLink(link)
+                } else {
+                    android.widget.Toast.makeText(context, "This part of the book has no text to show", android.widget.Toast.LENGTH_SHORT).show()
                 }
             }
         } else {
@@ -1453,6 +1458,12 @@ internal fun ReaderScreen(
         clearPeek()
         savedPreviewLabel = it.label
         peek = it.position
+        val passage = it.passage
+        if (passage != null) lookupScope.launch {
+            val chapter = native?.let { session -> runCatching { session.chapter(book.chapters[it.position.chapter].title, it.position.chapter) }.getOrNull() }
+            val at = chapter?.source?.passageRange(it.position.offset, it.endOffset, passage)?.first
+            if (at != null && at != it.position.offset && peek == it.position) peek = it.position.copy(offset = at)
+        }
         panel = null
         if (fullscreen) onFullscreen(false)
     }
@@ -2812,60 +2823,23 @@ internal fun ReaderScreen(
                 .align(Alignment.BottomEnd)
                 .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Bottom + WindowInsetsSides.End)),
         )
-        activeFootnote?.let { (noteText, noteLink, canJump) ->
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = pagePalette.base,
-                border = androidx.compose.foundation.BorderStroke(1.dp, pagePalette.border),
-                shadowElevation = if (BuildConfig.EREADER_BUILD) 0.dp else 8.dp,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(horizontal = 16.dp, vertical = 20.dp)
-                    .widthIn(max = 520.dp)
-                    .fillMaxWidth()
-                    .windowInsetsPadding(WindowInsets.navigationBars),
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            "Note",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = pagePalette.muted,
-                        )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            if (canJump) {
-                                TextButton(
-                                    onClick = {
-                                        activeFootnote = null
-                                        jumpToLink(noteLink)
-                                    },
-                                ) {
-                                    Text("Go to note", color = pagePalette.accent)
-                                }
-                            }
-                            GlyphButton(Glyph.Close, "Close") { activeFootnote = null }
-                        }
-                    }
-                    Text(
-                        text = noteText,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = pagePalette.text,
-                        modifier = Modifier
-                            .heightIn(max = 260.dp)
-                            .verticalScroll(rememberScrollState()),
-                    )
-                }
-            }
+        activeFootnote?.let { note ->
+            NoteCard(
+                note = note,
+                book = book,
+                chapter = visible.chapter,
+                place = { Triple(visible.chapter, hud.page?.start, vnSlideIndex) },
+                font = layout.font,
+                textSize = layout.fontSize,
+                palette = pagePalette,
+                appPalette = p,
+                model = model,
+                onJump = {
+                    activeFootnote = null
+                    jumpToLink(note.link)
+                },
+                onClose = { activeFootnote = null },
+            )
         }
     }
 
@@ -3461,7 +3435,7 @@ internal fun ReaderScreen(
                             TextButton(onClick = { panel = ReaderPanel.RemoveSavedItem }) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Symbol(Glyph.Delete, p.red, 17)
-                                    Text("Remove saved item", color = p.red)
+                                    Text(if (item.passage == null) "Delete bookmark" else "Delete passage", color = p.red)
                                 }
                             }
                         }
@@ -3494,11 +3468,11 @@ internal fun ReaderScreen(
                 }
                 ReaderPanel.RemoveSavedItem -> {
                     val notedBookmark = activeItem?.takeIf { it.passage == null && it.note.isNotBlank() }
-                    SectionHeading(if (activeItem?.passage == null) "Remove bookmark?" else "Remove saved item?")
+                    SectionHeading(if (activeItem?.passage == null) "Delete bookmark?" else "Delete saved passage?")
                     ReaderSavedItemsStatus(saved)
                     if (notedBookmark != null) {
                         Text(
-                            "This bookmark has a private note attached. You can clear only the note, or remove the bookmark and its note.",
+                            "This bookmark has a private note attached. You can clear only the note, or delete the bookmark and its note.",
                             color = p.muted,
                         )
                         OutlinedButton(
@@ -3508,7 +3482,7 @@ internal fun ReaderScreen(
                             },
                         ) { Text("Clear note only") }
                     } else if (!activeItem?.note.isNullOrEmpty()) {
-                        Text("The attached note will be removed too.", color = p.muted)
+                        Text("The attached note will be deleted too.", color = p.muted)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(onClick = { panel = ReaderPanel.SavedItem }) { Text("Cancel") }
@@ -3517,7 +3491,7 @@ internal fun ReaderScreen(
                             onClick = {
                                 activeItemId?.let { saved.remove(it) { panel = detailReturn } }
                             },
-                        ) { Text(if (activeItem?.passage == null) "Delete bookmark" else "Remove") }
+                        ) { Text(if (activeItem?.passage == null) "Delete bookmark" else "Delete passage") }
                     }
                 }
                 ReaderPanel.Quote -> QuoteExportPanel(

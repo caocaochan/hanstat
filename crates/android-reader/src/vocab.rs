@@ -1683,7 +1683,13 @@ pub(crate) struct SectionAnalysis {
 pub struct BookAnalysisSession {
     lang: Lang,
     sections: Vec<SectionAnalysis>,
-    parsed: Option<hanstat_reading_core::extract::Book>,
+    /// The book's text. Of a synced analysis it is read when first needed, so
+    /// that the analysis opens at once.
+    parsed: std::sync::OnceLock<Option<hanstat_reading_core::extract::Book>>,
+    source: Option<(
+        std::path::PathBuf,
+        hanstat_reading_core::extract::EncodingChoice,
+    )>,
     auto_names: Vec<String>,
     notes: Vec<String>,
     /// The segmenter a Chinese book was cut with.
@@ -1695,6 +1701,22 @@ pub struct BookAnalysisSession {
 }
 
 impl BookAnalysisSession {
+    fn parsed(&self) -> Option<&hanstat_reading_core::extract::Book> {
+        use hanstat_reading_core::extract;
+        let load = || {
+            let (path, encoding) = self.source.as_ref()?;
+            let choice = extract::LanguageChoice::from_lang(self.lang);
+            let book = extract::load_for_language(path, *encoding, choice).ok()?;
+            // Counted from another extraction of the file, the sections would be mixed up.
+            self.sections
+                .iter()
+                .filter_map(|s| s.extract_index)
+                .all(|i| i < book.sections.len())
+                .then_some(book)
+        };
+        self.parsed.get_or_init(load).as_ref()
+    }
+
     /// The study list `words` of the whole book, as the reading path takes it.
     pub(crate) fn path_study_tsv(
         &self,
@@ -1729,7 +1751,7 @@ impl BookAnalysisSession {
         words: &[(String, u32)],
     ) -> HashMap<String, &str> {
         use hanstat_analysis::study_list::{Words, first_paragraphs};
-        let Some(book) = &self.parsed else {
+        let Some(book) = self.parsed() else {
             return HashMap::new();
         };
         let user = matcher.user_names(self.lang);
@@ -1820,7 +1842,8 @@ impl BookAnalysisSession {
         Arc::new(Self {
             lang,
             sections: full.sections,
-            parsed: full.parsed,
+            parsed: full.parsed.into(),
+            source: None,
             auto_names: full.auto_names,
             notes: full.notes,
             segmenter: crate::analysis::resolve_segmenter_kind(segmenter_override.as_deref()),
@@ -1837,12 +1860,11 @@ impl BookAnalysisSession {
         synced_path: String,
         book: Option<Arc<ReaderBook>>,
     ) -> Result<Arc<Self>, crate::ReaderError> {
-        let decoded = hanstat_sync::analysis::read_synced_analysis(std::path::Path::new(
-            &synced_path,
-        ))
-        .ok_or_else(|| crate::ReaderError::Open {
-            detail: "Synced book analysis could not be read.".to_owned(),
-        })?;
+        let decoded =
+            hanstat_sync::analysis::read_synced_analysis(std::path::Path::new(&synced_path))
+                .ok_or_else(|| crate::ReaderError::Open {
+                    detail: "Synced book analysis could not be read.".to_owned(),
+                })?;
         let lang = Lang::from_code(&decoded.meta.lang).unwrap_or(Lang::Zh);
         let analyzer = decoded.meta.analyzer_kind();
         let spine_opt: Option<&[String]> = book.as_deref().map(|b| b.epub_ref().spine.as_slice());
@@ -1872,11 +1894,8 @@ impl BookAnalysisSession {
                 } else {
                     s.index
                 };
-                let chars: FxHashMap<char, u32> = s
-                    .chars
-                    .chars()
-                    .zip(s.char_counts.iter().copied())
-                    .collect();
+                let chars: FxHashMap<char, u32> =
+                    s.chars.chars().zip(s.char_counts.iter().copied()).collect();
                 let words = unpack_pairs(&s.words);
                 let grammar = unpack_pairs(&s.grammar);
                 let proper_names = unpack_pairs(&s.proper_names);
@@ -1895,7 +1914,7 @@ impl BookAnalysisSession {
                     total_chars: s.total_chars,
                     total_words,
                     grammar,
-                    extract_index: None,
+                    extract_index: Some(s.index as usize),
                     han_total: s.han_total,
                     unglued,
                     proper_names,
@@ -1915,7 +1934,8 @@ impl BookAnalysisSession {
         Ok(Arc::new(Self {
             lang,
             sections,
-            parsed: None,
+            parsed: std::sync::OnceLock::new(),
+            source: book.map(|b| (b.source.0.clone(), b.source.1)),
             auto_names: decoded.auto_names,
             notes: decoded.notes,
             segmenter,
@@ -1936,7 +1956,7 @@ impl BookAnalysisSession {
         &self,
         excluded_spines: Vec<u32>,
     ) -> Option<crate::european::EuropeanReadability> {
-        let parsed = self.parsed.as_ref()?;
+        let parsed = self.parsed()?;
         if !parsed.lang.is_latin() {
             return None;
         }
@@ -2054,7 +2074,7 @@ impl BookAnalysisSession {
             });
             return rows;
         }
-        let Some(parsed) = &self.parsed else {
+        let Some(parsed) = self.parsed() else {
             return Vec::new();
         };
         let mut mask = vec![false; parsed.sections.len()];

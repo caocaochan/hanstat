@@ -109,6 +109,7 @@ pub(super) fn render_settings_analysis(
                         if let Some(a) = &mut this.full_analysis {
                             let entry = crate::stats_engine::rebuild_book_report(
                                 a,
+                                this.default_segmenter,
                                 &this.store.settings,
                                 &this.store.known,
                             );

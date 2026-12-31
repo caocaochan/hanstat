@@ -726,6 +726,7 @@ fn render_settings_modal(
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.select_settings_page(page, cx);
                     this.reset_stats_armed = false;
+                    this.clear_synced_armed = false;
                     this.chinese_ui_font_dropdown_open = false;
                     this.settings_dict_theme_open = false;
                     this.settings_dict_lang_open = None;

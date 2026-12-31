@@ -1,6 +1,7 @@
 //! The page itself: text, images, visual novel and scrolling.
 
-use super::measure::{OnlyLines, ParaSet, ParaSetter};
+use super::items::{Painter, Shown, follows};
+use super::measure::ParaSetter;
 use super::*;
 
 #[allow(clippy::too_many_arguments)]
@@ -21,23 +22,19 @@ pub(super) fn render_stage(
     let setter = ParaSetter::of(app, open);
     let ParaSetter {
         font_size,
-        line_h,
         font: reader_font,
         weight: reader_weight,
         slot_fonts,
         typo_opts,
         ..
     } = &setter;
-    let (font_size, line_h, reader_weight, typo_opts) =
-        (*font_size, *line_h, *reader_weight, *typo_opts);
+    let (font_size, reader_weight, typo_opts) = (*font_size, *reader_weight, *typo_opts);
     let para_gap = resolved_paragraph_gap(font_size, app.reader_prefs.paragraph_spacing);
     let show_ruby = app.reader_prefs.show_ruby;
     let subtitles = typo_opts.centered;
     let entity = cx.entity().clone();
-    let modifier = app.dict_engine.modifier;
     let hover_targets = app.reader_hover_targets.clone();
     let active_lookup = app.active_lookup.clone();
-    let active_selection = app.reader_selection.clone();
     let highlight_mode = app.reader_word_highlights;
     let knowledge = app.knowledge_of(open.lang).cloned();
     let (marked, highlight_mode) = match then(app, &open.id) {
@@ -66,13 +63,11 @@ pub(super) fn render_stage(
         None
     };
 
-    let ko_indent = app.reader_prefs.ko_indent;
     let mscale_est = app.reader_prefs.margins.clamp(0.5, 1.8);
     let est_avail_w = match app.reader_layout {
-        ReaderLayoutMode::TwoPageSpread => {
-            ((f32::from(viewport.width).min(1320.0) - 28.0) * 0.5 - (38.0 * mscale_est * 2.0))
-                .max(200.0)
-        }
+        ReaderLayoutMode::TwoPageSpread => ((f32::from(viewport.width).min(1320.0) - 28.0) * 0.5
+            - (38.0 * mscale_est * 2.0))
+            .max(200.0),
         _ => (app
             .reader_prefs
             .page_width
@@ -81,292 +76,24 @@ pub(super) fn render_stage(
             - (48.0 * mscale_est * 2.0))
             .max(200.0),
     };
-    let make_para = |idx: usize,
-                     text: &str,
-                     byte_offset: usize,
-                     indent: bool,
-                     on_page: Option<&PageLines>| {
-        let rendered = SharedString::from(text.to_owned());
-        let lay = chapter.layout_of(idx);
-        let box_w = on_page.map_or(est_avail_w, |p| p.width);
-        let first_line_indent = if indent {
-            setter.indent_for_width(chapter, idx, box_w)
-        } else {
-            0.0
-        };
-        // A page can end inside a word, so words, matches and sentences are looked for in the
-        // whole paragraph and then cut to the part of it on this page.
-        let on_slice = |r: &Range<usize>| range_in_slice(r, byte_offset, rendered.len());
-        let shown_para = chapter
-            .paragraphs
-            .get(idx)
-            .filter(|p| p.get(byte_offset..byte_offset + text.len()) == Some(text));
-        let highlights: Vec<Range<usize>> = active_lookup
-            .as_ref()
-            .filter(|a| a.chapter_idx == ch_idx && a.para_idx == idx)
-            .map(|a| {
-                a.highlight_byte_ranges
-                    .iter()
-                    .filter_map(on_slice)
-                    .collect()
-            })
-            .unwrap_or_default();
-        let search_ranges = if search_norm_q.is_empty() {
-            Vec::new()
-        } else {
-            let find = |t: &str| {
-                find_search_byte_ranges_for_lang(t, &search_raw_q, &search_norm_q, open.lang)
-            };
-            match shown_para {
-                Some(whole) => find(whole).iter().filter_map(on_slice).collect(),
-                None => find(text),
-            }
-        };
-        let review_sent_range = app
-            .review
-            .return_to
-            .as_ref()
-            .filter(|r| {
-                r.book_id == open.id && r.chapter == ch_idx && !r.sentence.trim().is_empty()
-            })
-            .and_then(|r| {
-                let needle = r.sentence.trim();
-                let find = |t: &str| {
-                    t.find(needle).map(|s| s..s + needle.len()).or_else(|| {
-                        let short: String = needle.chars().take(18).collect();
-                        (!short.is_empty())
-                            .then(|| t.find(&short).map(|s| s..s + short.len()))
-                            .flatten()
-                    })
-                };
-                match shown_para {
-                    Some(whole) => find(whole).as_ref().and_then(on_slice),
-                    None => find(text),
-                }
-            });
-        let search_active_range = active_search_hit
-            .as_ref()
-            .filter(|(p, _)| *p == idx)
-            .and_then(|(_, r)| {
-                let slice_end = byte_offset + rendered.len();
-                if r.end <= byte_offset || r.start >= slice_end {
-                    return None;
-                }
-                let rel_s = r.start.saturating_sub(byte_offset);
-                let rel_e = r.end.min(slice_end).saturating_sub(byte_offset);
-                (rel_s < rel_e
-                    && rendered.is_char_boundary(rel_s)
-                    && rendered.is_char_boundary(rel_e))
-                .then_some(rel_s..rel_e)
-            })
-            .or(review_sent_range);
-        let selection_range = active_selection
-            .as_ref()
-            .filter(|s| s.chapter_idx == ch_idx && s.para_idx == idx && s.text_start == byte_offset)
-            .map(ReaderSelection::byte_range)
-            .filter(|r| r.start < r.end);
-        let word_marks = if let Some(k) = &marked {
-            let (whole, start) = chapter.whole_text(idx, byte_offset, text);
-            let marks =
-                compute_word_marks(whole, k, user_names, highlight_mode, open.lang, match_forms);
-            marks_in_slice(marks, byte_offset - start, text.len())
-        } else {
-            Arc::new(Vec::new())
-        };
-        let highlight_audio = app.reader_layout != ReaderLayoutMode::VisualNovel;
-        let tts_sent_range = app.tts.current_sentence().and_then(|(p, r)| {
-            if !highlight_audio || p != idx {
-                return None;
-            }
-            let slice_end = byte_offset + rendered.len();
-            if r.end <= byte_offset || r.start >= slice_end {
-                return None;
-            }
-            let rel_s = r.start.saturating_sub(byte_offset);
-            let rel_e = r.end.min(slice_end).saturating_sub(byte_offset);
-            (rel_s < rel_e && rendered.is_char_boundary(rel_s) && rendered.is_char_boundary(rel_e))
-                .then_some(rel_s..rel_e)
-        });
-        let tts_bg =
-            if highlight_audio && tts_sent_range.is_none() && app.tts.current_para() == Some(idx) {
-                Some(with_alpha(hex(rth.cyan), 0.20))
-            } else {
-                None
-            };
-
-        let rendered_len = rendered.len();
-        let para_ink = lay
-            .block_color
-            .map(|c| book_text_hsla(c, rth.page, rth.dark))
-            .unwrap_or_else(|| rth.ink());
-        let css_spans = css_spans_in_slice(
-            chapter.css_spans_of(idx),
-            chapter.links_of(idx),
-            byte_offset,
-            rendered_len,
-            rth.page,
-            rth.dark,
-            rth.accent(),
-            slot_fonts,
-        );
-        let links_in_slice: Vec<ParaLink> = chapter
-            .links_of(idx)
-            .iter()
-            .filter_map(|lk| {
-                let s = lk.bytes.start.max(byte_offset);
-                let e = lk.bytes.end.min(byte_offset + rendered_len);
-                (s < e).then(|| ParaLink {
-                    bytes: s - byte_offset..e - byte_offset,
-                    spine: lk.spine,
-                    fragment: lk.fragment.clone(),
-                    footnote: lk.footnote,
-                })
-            })
-            .collect();
-        let saved_ranges: Vec<(String, Range<usize>)> = app
-            .bookmarks
-            .saved_passage_byte_ranges_for_para(&open.id, ch_idx, chapter, idx)
-            .into_iter()
-            .filter_map(|(id, r)| {
-                let s = r.start.max(byte_offset);
-                let e = r.end.min(byte_offset + rendered_len);
-                (s < e).then(|| (id, s - byte_offset..e - byte_offset))
-            })
-            .collect();
-        let para_line_h = setter.para_line_h(chapter, idx);
-        let para_opts = para_typo_opts(
-            typo_opts,
-            Some(lay.align),
-            lay.word_break,
-            lay.hyphens,
-            lay.justify,
-            lay.lang.as_deref(),
-        );
-        // A part of the paragraph keeps the lines the whole of it has.
-        let whole = on_page.and_then(|p| {
-            let all = chapter.paragraphs.get(idx)?;
-            Some(ParaSet {
-                text: SharedString::from(all.clone()),
-                font_family: reader_font.clone(),
-                font_weight: reader_weight,
-                font_size: px(font_size),
-                line_height: px(para_line_h),
-                indent: setter.indent_for_width(chapter, idx, p.width),
-                opts: para_opts,
-                keep: Arc::clone(&p.keep),
-                spans: css_spans_in_slice(
-                    chapter.css_spans_of(idx),
-                    chapter.links_of(idx),
-                    0,
-                    all.len(),
-                    rth.page,
-                    rth.dark,
-                    rth.accent(),
-                    slot_fonts,
-                ),
-                only: Some(OnlyLines {
-                    lines: p.lines.clone(),
-                    width: p.width,
-                }),
-            })
-        });
-        let block_bg = lay.block_bg.map(|c| {
-            let mut h = book_fill_hsla(c, rth.dark);
-            if let Some(op) = lay.block_opacity {
-                h.a *= op;
-            }
-            h
-        });
-        let block_border = (lay.block_border_width_em > 0.0).then(|| {
-            let bc = lay
-                .block_border_color
-                .map(|c| book_fill_hsla(c, rth.dark))
-                .unwrap_or_else(|| rth.border());
-            (bc, (lay.block_border_width_em * font_size).clamp(1.0, 4.0))
-        });
-        let block_radius = (lay.block_radius_em * font_size).clamp(0.0, 14.0);
-        let box_join_top = lay.box_id > 0
-            && idx > 0
-            && chapter.layout_of(idx - 1).box_id == lay.box_id;
-        let box_join_bottom = lay.box_id > 0
-            && idx + 1 < chapter.paragraphs.len()
-            && chapter.layout_of(idx + 1).box_id == lay.box_id;
-        ReaderParagraph {
-            entity: entity.clone(),
-            book_id: open.id.clone(),
-            chapter_idx: ch_idx,
-            para_idx: idx,
-            byte_offset,
-            text: rendered,
-            font_family: reader_font.clone(),
-            font_weight: reader_weight,
-            font_size: px(font_size),
-            line_height: px(para_line_h),
-            first_line_indent,
-            typo_opts: para_opts,
-            whole,
-            margin_start: lay.start_em * font_size,
-            margin_end: lay.end_em * font_size,
-            margin_start_pct: lay.start_pct,
-            margin_end_pct: lay.end_pct,
-            pad_top: lay.pad_top * font_size,
-            pad_bottom: lay.pad_bottom * font_size,
-            quote: lay.quote,
-            list_item: lay.list_item,
-            side_borders: [
-                lay.border_top > 0.0,
-                lay.border_right > 0.0,
-                lay.border_bottom > 0.0,
-                lay.border_left > 0.0,
-            ],
-            links: links_in_slice,
-            saved_ranges,
-            saved_bg: with_alpha(hex(rth.yellow), if rth.dark { 0.22 } else { 0.28 }),
-            accent_color: rth.accent(),
-            border_color: rth.border(),
-            ink: para_ink,
-            page_rgb: rth.page,
-            dark_theme: rth.dark,
-            css_spans,
-            block_bg,
-            block_border,
-            block_radius,
-            box_join_top,
-            box_join_bottom,
-            secondary_ink: rth.muted(),
-            highlight_bg: with_alpha(hex(rth.yellow), if rth.dark { 0.30 } else { 0.38 }),
-            search_bg: with_alpha(hex(rth.yellow), if rth.dark { 0.26 } else { 0.36 }),
-            search_active_bg: with_alpha(hex(rth.orange), if rth.dark { 0.44 } else { 0.46 }),
-            search_active_border: hex(rth.orange),
-            search_ranges,
-            search_active_range,
-            search_rects: Rc::clone(&app.reader_search_rects),
-            selection_bg: with_alpha(rth.accent(), if rth.dark { 0.34 } else { 0.26 }),
-            selection_range,
-            tts_sent_bg: with_alpha(hex(rth.cyan), if rth.dark { 0.28 } else { 0.24 }),
-            tts_sent_range,
-            word_colors: [
-                hex(rth.words[0]),
-                hex(rth.words[1]),
-                hex(rth.words[2]),
-                hex(rth.words[3]),
-                hex(rth.words[4]),
-            ],
-            highlight_underline: app.reader_prefs.highlight_underline,
-            highlight_by_anki: highlight_mode == WordHighlightMode::ByAnkiStatus,
-            highlight_statuses: app.reader_prefs.highlight_statuses,
-            tts_bg,
-            highlights,
-            word_marks,
-            ruby: ruby_in_slice(&setter.ruby(chapter, idx), byte_offset, rendered_len),
-            emphasis: emphasis_in_slice(chapter.emphasis_of(idx), byte_offset, rendered_len),
-            emphasis_under: open.lang.is_zh(),
-            modifier,
-            hover_targets: hover_targets.clone(),
-            reveal_bytes: None,
-        }
-    };
-
+    let painter = Rc::new(Painter::new(
+        app,
+        open,
+        Shown {
+            setter: setter.clone(),
+            ch_idx,
+            width: est_avail_w,
+            page_h: (f32::from(viewport.height) - 160.0).max(200.0),
+            rth,
+            marked: marked.clone(),
+            highlight_mode,
+            user_names,
+            search_norm: Arc::clone(&search_norm_q),
+            search_raw: search_raw_q.clone(),
+            search_hit: active_search_hit.clone(),
+        },
+        entity.clone(),
+    ));
     let nav_arrow = |id: &'static str, ic: Icon, enabled: bool, delta: isize| {
         div()
             .id(id)
@@ -417,181 +144,6 @@ pub(super) fn render_stage(
     }];
 
     let is_vertical = app.reader_layout == ReaderLayoutMode::Vertical;
-
-    let render_page_item = |bi: usize, item: &PageItem, max_img_w: f32| -> AnyElement {
-        match item {
-            PageItem::ChapterTitle(title) => div()
-                .pb(px(10.0))
-                .border_b_1()
-                .border_color(rth.border())
-                .font_family(reader_font.clone())
-                .text_size(px(font_size + 4.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rth.text())
-                .child(title.clone())
-                .into_any_element(),
-            PageItem::Heading(text, start, align) => div()
-                .w_full()
-                .when(*align == crate::store::ParaAlign::Start, |d| {
-                    d.pl(px(*start))
-                })
-                .when(*align == crate::store::ParaAlign::Center, |d| {
-                    d.text_center()
-                })
-                .when(*align == crate::store::ParaAlign::End, |d| d.text_right())
-                .pt(px(6.0))
-                .pb(px(2.0))
-                .font_family(reader_font.clone())
-                .text_size(px(font_size + 3.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rth.text())
-                .child(text.clone())
-                .into_any_element(),
-            PageItem::Rule => div()
-                .w_full()
-                .py(px(6.0))
-                .flex()
-                .justify_center()
-                .child(div().w(px(140.0)).h(px(1.0)).bg(rth.border()))
-                .into_any_element(),
-            PageItem::Image {
-                path,
-                fit_page,
-                meta,
-                space_before,
-            } => {
-                if let Some((render_img, iw, ih)) = open.images.get(path) {
-                    let cap_h = (f32::from(viewport.height) - 210.0).clamp(240.0, 620.0);
-                    let mut target_w = if *fit_page {
-                        max_img_w
-                    } else if let Some(m) = meta {
-                        if m.width > 0.0 {
-                            (m.width * font_size).min(max_img_w)
-                        } else if m.width_pct > 0.0 {
-                            (max_img_w * m.width_pct).min(max_img_w)
-                        } else {
-                            (*iw).min(max_img_w)
-                        }
-                    } else {
-                        (*iw).min(max_img_w * 0.92)
-                    };
-                    if let Some(m) = meta {
-                        if m.max_width_pct > 0.0 {
-                            target_w = target_w.min(max_img_w * m.max_width_pct);
-                        }
-                        if m.height > 0.0 {
-                            let h_px = (m.height * font_size).min(cap_h);
-                            if *ih > 0.0 {
-                                target_w = target_w.min(h_px * (*iw / *ih));
-                            }
-                        } else if m.height_pct > 0.0 {
-                            let h_px = (cap_h * m.height_pct).min(cap_h);
-                            if *ih > 0.0 {
-                                target_w = target_w.min(h_px * (*iw / *ih));
-                            }
-                        }
-                    }
-                    let scale = (target_w / (*iw).max(1.0)).min(cap_h / (*ih).max(1.0));
-                    let dw = (*iw * scale).clamp(24.0, max_img_w);
-                    let dh = (*ih * scale).clamp(16.0, cap_h);
-                    let align = meta.as_ref().map(|m| m.align);
-                    div()
-                        .w_full()
-                        .mt(px(*space_before))
-                        .py(px(4.0))
-                        .flex()
-                        .when(
-                            align == Some(hanstat_reading_core::chapter::TextAlign::Start),
-                            |d| d.justify_start(),
-                        )
-                        .when(
-                            align == Some(hanstat_reading_core::chapter::TextAlign::End),
-                            |d| d.justify_end(),
-                        )
-                        .when(
-                            !matches!(
-                                align,
-                                Some(hanstat_reading_core::chapter::TextAlign::Start)
-                                    | Some(hanstat_reading_core::chapter::TextAlign::End)
-                            ),
-                            |d| d.justify_center(),
-                        )
-                        .child(img(render_img.clone()).w(px(dw)).h(px(dh)))
-                        .into_any_element()
-                } else {
-                    div().into_any_element()
-                }
-            }
-            PageItem::Table {
-                table_idx,
-                space_before,
-            } => {
-                if let Some(tbl) = chapter.tables.get(*table_idx) {
-                    render_reader_table(tbl, font_size, line_h, reader_font, rth, *space_before)
-                } else {
-                    div().into_any_element()
-                }
-            }
-            PageItem::Paragraph {
-                text,
-                para_idx,
-                byte_offset,
-                indent,
-                uncounted,
-                spoiler,
-                space_before,
-                on_page,
-            } => {
-                let p_idx = *para_idx;
-                if *spoiler {
-                    let revealed = app.reader_revealed_spoilers.contains(&(ch_idx, p_idx));
-                    let trans_size = (font_size * 0.80).clamp(13.5, 19.5);
-                    return render_spoiler_translation(
-                        ("spoiler-blk", bi),
-                        text,
-                        revealed,
-                        trans_size,
-                        open.lang,
-                        false,
-                        ch_idx,
-                        p_idx,
-                        rth,
-                        cx.entity().clone(),
-                    )
-                    .into_any_element();
-                }
-                let el = make_para(p_idx, text, *byte_offset, *indent, on_page.as_ref());
-                let lay = chapter.layout_of(p_idx);
-                let uncounted_bar = *uncounted && !lay.quote && lay.border_left <= 0.0;
-                if uncounted_bar {
-                    div()
-                        .w_full()
-                        .mt(px(*space_before))
-                        .when(lay.block_opacity.is_none(), |d| d.opacity(0.68))
-                        .pl(px(10.0))
-                        .border_l_2()
-                        .border_color(rth.border())
-                        .child(el)
-                        .into_any_element()
-                } else if *uncounted && lay.block_opacity.is_none() {
-                    div()
-                        .w_full()
-                        .mt(px(*space_before))
-                        .opacity(0.68)
-                        .child(el)
-                        .into_any_element()
-                } else if *space_before > 0.0 {
-                    div()
-                        .w_full()
-                        .mt(px(*space_before))
-                        .child(el)
-                        .into_any_element()
-                } else {
-                    el.into_any_element()
-                }
-            }
-        }
-    };
 
     let mscale = app.reader_prefs.margins.clamp(0.5, 1.8);
     let pad_single = (48.0 * mscale).round();
@@ -669,7 +221,7 @@ pub(super) fn render_stage(
                 .overflow_hidden();
             if let Some(slice) = pages.get(page_idx) {
                 for (bi, item) in slice.items.iter().enumerate() {
-                    body = body.child(render_page_item(bi, item, 660.0));
+                    body = body.child(painter.item(bi, item, follows(&slice.items, bi)));
                 }
             }
             if is_book_end {
@@ -712,10 +264,6 @@ pub(super) fn render_stage(
                     px(360.0),
                 )
             });
-            let chapters_arc = Arc::clone(&open.chapters);
-            let images_arc = Arc::clone(&open.images);
-            let is_korean = open.lang.is_ko();
-            let scroll_lang = open.lang;
             let page_header = chapter
                 .page_header
                 .as_deref()
@@ -725,37 +273,9 @@ pub(super) fn render_stage(
             let block_count = chapter.blocks.len();
             let rth_c = *rth;
             let reader_font_c = reader_font.clone();
-            let slot_fonts_c = slot_fonts.clone();
+            let entity_c = entity.clone();
             let book_id_c = open.id.clone();
             let app_review_on = app.store.settings.review;
-            let review_return_sent_c: Option<String> = app
-                .review
-                .return_to
-                .as_ref()
-                .filter(|r| {
-                    r.book_id == open.id && r.chapter == ch_idx && !r.sentence.trim().is_empty()
-                })
-                .map(|r| r.sentence.trim().to_owned());
-            let bookmarks_c = app.bookmarks.clone();
-            let show_ruby_c = show_ruby;
-            let hl_underline_c = app.reader_prefs.highlight_underline;
-            let hl_statuses_c = app.reader_prefs.highlight_statuses;
-            let entity_c = entity.clone();
-            let hover_targets_c = hover_targets.clone();
-            let knowledge_c = knowledge.clone();
-            let marked_c = marked.clone();
-            let user_names_c = user_names.clone();
-            let active_lookup_c = active_lookup.clone();
-            let active_selection_c = active_selection.clone();
-            let search_norm_q_c = Arc::clone(&search_norm_q);
-            let search_raw_q_c = search_raw_q.clone();
-            let furigana_mode_c = furigana_mode;
-            let active_search_hit_c = active_search_hit.clone();
-            let search_rects_c = Rc::clone(&app.reader_search_rects);
-            let revealed_spoilers_c = app.reader_revealed_spoilers.clone();
-            let tts_sent_c = app.tts.current_sentence();
-            let tts_para_c = app.tts.current_para();
-            let vp_h = f32::from(viewport.height);
             let list_el = gpui::list(list_state, move |ix, _win, _cx| {
                 let item_el: AnyElement = if ix == 0 {
                     if let Some(header) = &page_header {
@@ -775,436 +295,7 @@ pub(super) fn render_stage(
                         div().h(px(28.0)).into_any_element()
                     }
                 } else if ix <= block_count {
-                    let blk = &chapters_arc[ch_idx].blocks[ix - 1];
-                    match blk {
-                        crate::store::ChapterBlock::Heading {
-                            text,
-                            start_em,
-                            align,
-                            ..
-                        } => div()
-                            .w_full()
-                            .when(
-                                scroll_lang.is_ja() && *align == crate::store::ParaAlign::Start,
-                                |d| d.pl(px(start_em * font_size)),
-                            )
-                            .when(*align == crate::store::ParaAlign::Center, |d| {
-                                d.text_center()
-                            })
-                            .when(*align == crate::store::ParaAlign::End, |d| d.text_right())
-                            .pt(px(6.0))
-                            .pb(px(2.0 + para_gap))
-                            .font_family(reader_font_c.clone())
-                            .text_size(px(font_size + 3.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rth_c.text())
-                            .child(text.clone())
-                            .into_any_element(),
-                        crate::store::ChapterBlock::Rule => div()
-                            .w_full()
-                            .py(px(6.0))
-                            .pb(px(6.0 + para_gap))
-                            .flex()
-                            .justify_center()
-                            .child(div().w(px(140.0)).h(px(1.0)).bg(rth_c.border()))
-                            .into_any_element(),
-                        crate::store::ChapterBlock::Image { path, fit_page } => {
-                            if let Some((render_img, iw, ih)) = images_arc.get(path) {
-                                let meta = chapters_arc[ch_idx].image_meta.get(&(ix - 1));
-                                let cap_w = (single_w - pad_single * 2.0).max(200.0);
-                                let cap_h = (vp_h - 210.0).clamp(240.0, 620.0);
-                                let mut target_w = if *fit_page {
-                                    cap_w
-                                } else if let Some(m) = meta {
-                                    if m.width > 0.0 {
-                                        (m.width * font_size).min(cap_w)
-                                    } else if m.width_pct > 0.0 {
-                                        (cap_w * m.width_pct).min(cap_w)
-                                    } else {
-                                        (*iw).min(cap_w)
-                                    }
-                                } else {
-                                    (*iw).min(cap_w * 0.92)
-                                };
-                                if let Some(m) = meta {
-                                    if m.max_width_pct > 0.0 {
-                                        target_w = target_w.min(cap_w * m.max_width_pct);
-                                    }
-                                    if m.height > 0.0 && *ih > 0.0 {
-                                        target_w =
-                                            target_w.min((m.height * font_size).min(cap_h) * (*iw / *ih));
-                                    } else if m.height_pct > 0.0 && *ih > 0.0 {
-                                        target_w =
-                                            target_w.min((cap_h * m.height_pct).min(cap_h) * (*iw / *ih));
-                                    }
-                                }
-                                let scale =
-                                    (target_w / (*iw).max(1.0)).min(cap_h / (*ih).max(1.0));
-                                let dw = (*iw * scale).clamp(24.0, cap_w);
-                                let dh = (*ih * scale).clamp(16.0, cap_h);
-                                let align = meta.map(|m| m.align);
-                                let mt_px = meta
-                                    .map_or(0.0, |m| {
-                                        m.space_before * font_size + m.space_before_pct * cap_h
-                                    })
-                                    .clamp(0.0, cap_h * 0.45);
-                                div()
-                                    .w_full()
-                                    .mt(px(mt_px))
-                                    .py(px(4.0))
-                                    .pb(px(4.0 + para_gap))
-                                    .flex()
-                                    .when(
-                                        align
-                                            == Some(hanstat_reading_core::chapter::TextAlign::Start),
-                                        |d| d.justify_start(),
-                                    )
-                                    .when(
-                                        align
-                                            == Some(hanstat_reading_core::chapter::TextAlign::End),
-                                        |d| d.justify_end(),
-                                    )
-                                    .when(
-                                        !matches!(
-                                            align,
-                                            Some(hanstat_reading_core::chapter::TextAlign::Start)
-                                                | Some(
-                                                    hanstat_reading_core::chapter::TextAlign::End
-                                                )
-                                        ),
-                                        |d| d.justify_center(),
-                                    )
-                                    .child(img(render_img.clone()).w(px(dw)).h(px(dh)))
-                                    .into_any_element()
-                            } else {
-                                div().h(px(para_gap)).into_any_element()
-                            }
-                        }
-                        crate::store::ChapterBlock::Table(table_idx) => {
-                            if let Some(tbl) = chapters_arc[ch_idx].tables.get(*table_idx) {
-                                div()
-                                    .w_full()
-                                    .pb(px(para_gap))
-                                    .child(render_reader_table(
-                                        tbl,
-                                        font_size,
-                                        line_h,
-                                        &reader_font_c,
-                                        &rth_c,
-                                        tbl.space_before * font_size,
-                                    ))
-                                    .into_any_element()
-                            } else {
-                                div().into_any_element()
-                            }
-                        }
-                        crate::store::ChapterBlock::Paragraph {
-                            para_idx,
-                            uncounted,
-                            spoiler,
-                        } => {
-                            let p_idx = *para_idx;
-                            let text = chapters_arc[ch_idx]
-                                .paragraphs
-                                .get(p_idx)
-                                .map(String::as_str)
-                                .unwrap_or("");
-                            if *spoiler {
-                                let revealed = revealed_spoilers_c.contains(&(ch_idx, p_idx));
-                                let trans_size = (font_size * 0.80).clamp(13.5, 19.5);
-                                render_spoiler_translation(
-                                    ("spoiler-sc", ix),
-                                    text,
-                                    revealed,
-                                    trans_size,
-                                    scroll_lang,
-                                    false,
-                                    ch_idx,
-                                    p_idx,
-                                    &rth_c,
-                                    entity_c.clone(),
-                                )
-                                .mb(px(para_gap))
-                                .into_any_element()
-                            } else {
-                                let rendered = SharedString::from(text.to_owned());
-                                let ja = scroll_lang.is_ja();
-                                let chapter_c = &chapters_arc[ch_idx];
-                                let lay = chapter_c.layout_of(p_idx);
-                                let scroll_avail_w = (single_w - pad_single * 2.0).max(200.0);
-                                let base_indent = if ja {
-                                    chapter_c.ja_indent_em(p_idx) * font_size
-                                } else if is_korean {
-                                    chapter_c.ko_indent_em(p_idx, ko_indent) * font_size
-                                } else if scroll_lang.is_latin() {
-                                    chapter_c.latin_indent_em(p_idx) * font_size
-                                } else {
-                                    chapter_c.zh_indent_em(p_idx) * font_size
-                                };
-                                let raw_indent = base_indent + lay.indent_pct * scroll_avail_w;
-                                let first_line_indent = if raw_indent < 0.0 {
-                                    let left_inset =
-                                        (lay.start_em * font_size + lay.start_pct * scroll_avail_w)
-                                            .max(0.0);
-                                    raw_indent.max(-left_inset)
-                                } else {
-                                    raw_indent
-                                };
-                                let highlights = active_lookup_c
-                                    .as_ref()
-                                    .filter(|a| a.chapter_idx == ch_idx && a.para_idx == p_idx)
-                                    .map(|a| a.highlight_byte_ranges.clone())
-                                    .unwrap_or_default();
-                                let search_ranges = if search_norm_q_c.is_empty() {
-                                    Vec::new()
-                                } else {
-                                    find_search_byte_ranges_for_lang(
-                                        &rendered,
-                                        &search_raw_q_c,
-                                        &search_norm_q_c,
-                                        scroll_lang,
-                                    )
-                                };
-                                let review_sent_range =
-                                    review_return_sent_c.as_deref().and_then(|needle| {
-                                        rendered.find(needle).map(|s| s..s + needle.len()).or_else(
-                                            || {
-                                                let short: String =
-                                                    needle.chars().take(18).collect();
-                                                (!short.is_empty())
-                                                    .then(|| {
-                                                        rendered
-                                                            .find(&short)
-                                                            .map(|s| s..s + short.len())
-                                                    })
-                                                    .flatten()
-                                            },
-                                        )
-                                    });
-                                let search_active_range = active_search_hit_c
-                                    .as_ref()
-                                    .filter(|(p, _)| *p == p_idx)
-                                    .and_then(|(_, r)| {
-                                        let a = r.start.min(rendered.len());
-                                        let b = r.end.min(rendered.len());
-                                        (a < b
-                                            && rendered.is_char_boundary(a)
-                                            && rendered.is_char_boundary(b))
-                                        .then_some(a..b)
-                                    })
-                                    .or(review_sent_range);
-                                let selection_range = active_selection_c
-                                    .as_ref()
-                                    .filter(|s| s.chapter_idx == ch_idx && s.para_idx == p_idx)
-                                    .map(ReaderSelection::byte_range)
-                                    .filter(|r| r.start < r.end);
-                                let word_marks = if let Some(k) = &marked_c {
-                                    compute_word_marks(
-                                        chapters_arc[ch_idx].original_text(p_idx, 0, &rendered),
-                                        k,
-                                        &user_names_c,
-                                        highlight_mode,
-                                        scroll_lang,
-                                        match_forms,
-                                    )
-                                } else {
-                                    Arc::new(Vec::new())
-                                };
-                                let tts_sent_range = tts_sent_c.as_ref().and_then(|(p, r)| {
-                                    if *p != p_idx {
-                                        return None;
-                                    }
-                                    let a = r.start.min(rendered.len());
-                                    let b = r.end.min(rendered.len());
-                                    (a < b
-                                        && rendered.is_char_boundary(a)
-                                        && rendered.is_char_boundary(b))
-                                    .then_some(a..b)
-                                });
-                                let tts_bg =
-                                    if tts_sent_range.is_none() && tts_para_c == Some(p_idx) {
-                                        Some(with_alpha(hex(rth_c.cyan), 0.20))
-                                    } else {
-                                        None
-                                    };
-                                let ruby = if show_ruby_c {
-                                    let full_ruby = compute_para_ruby(
-                                        &rendered,
-                                        chapters_arc[ch_idx].ruby_of(p_idx),
-                                        knowledge_c.as_deref(),
-                                        furigana_mode_c,
-                                        scroll_lang,
-                                    );
-                                    ruby_in_slice(&full_ruby, 0, rendered.len())
-                                } else {
-                                    Vec::new()
-                                };
-                                let para_ink = lay
-                                    .block_color
-                                    .map(|c| book_text_hsla(c, rth_c.page, rth_c.dark))
-                                    .unwrap_or_else(|| rth_c.ink());
-                                let css_spans = css_spans_in_slice(
-                                    chapter_c.css_spans_of(p_idx),
-                                    chapter_c.links_of(p_idx),
-                                    0,
-                                    rendered.len(),
-                                    rth_c.page,
-                                    rth_c.dark,
-                                    rth_c.accent(),
-                                    &slot_fonts_c,
-                                );
-                                let links_c = chapter_c.links_of(p_idx).to_vec();
-                                let saved_ranges_c = bookmarks_c
-                                    .saved_passage_byte_ranges_for_para(
-                                        &book_id_c, ch_idx, chapter_c, p_idx,
-                                    );
-                                let para_line_h = if lay.line_height > 0.0 {
-                                    (font_size * lay.line_height.clamp(1.0, 3.0)).max(16.0)
-                                } else {
-                                    line_h
-                                };
-                                let block_bg = lay.block_bg.map(|c| {
-                                    let mut h = book_fill_hsla(c, rth_c.dark);
-                                    if let Some(op) = lay.block_opacity {
-                                        h.a *= op;
-                                    }
-                                    h
-                                });
-                                let block_border = (lay.block_border_width_em > 0.0).then(|| {
-                                    let bc = lay
-                                        .block_border_color
-                                        .map(|c| book_fill_hsla(c, rth_c.dark))
-                                        .unwrap_or_else(|| rth_c.border());
-                                    (bc, (lay.block_border_width_em * font_size).clamp(1.0, 4.0))
-                                });
-                                let block_radius =
-                                    (lay.block_radius_em * font_size).clamp(0.0, 14.0);
-                                let box_join_top = lay.box_id > 0
-                                    && p_idx > 0
-                                    && chapter_c.layout_of(p_idx - 1).box_id == lay.box_id;
-                                let box_join_bottom = lay.box_id > 0
-                                    && p_idx + 1 < chapter_c.paragraphs.len()
-                                    && chapter_c.layout_of(p_idx + 1).box_id == lay.box_id;
-                                let para_el = ReaderParagraph {
-                                    whole: None,
-                                    ruby,
-                                    emphasis: emphasis_in_slice(
-                                        chapter_c.emphasis_of(p_idx),
-                                        0,
-                                        rendered.len(),
-                                    ),
-                                    emphasis_under: scroll_lang.is_zh(),
-                                    margin_start: lay.start_em * font_size,
-                                    margin_end: lay.end_em * font_size,
-                                    margin_start_pct: lay.start_pct,
-                                    margin_end_pct: lay.end_pct,
-                                    pad_top: lay.pad_top * font_size,
-                                    pad_bottom: lay.pad_bottom * font_size,
-                                    quote: lay.quote,
-                                    list_item: lay.list_item,
-                                    side_borders: [
-                                        lay.border_top > 0.0,
-                                        lay.border_right > 0.0,
-                                        lay.border_bottom > 0.0,
-                                        lay.border_left > 0.0,
-                                    ],
-                                    links: links_c,
-                                    saved_ranges: saved_ranges_c,
-                                    saved_bg: with_alpha(
-                                        hex(rth_c.yellow),
-                                        if rth_c.dark { 0.22 } else { 0.28 },
-                                    ),
-                                    accent_color: rth_c.accent(),
-                                    border_color: rth_c.border(),
-                                    entity: entity_c.clone(),
-                                    book_id: book_id_c.clone(),
-                                    chapter_idx: ch_idx,
-                                    para_idx: p_idx,
-                                    byte_offset: 0,
-                                    text: rendered,
-                                    font_family: reader_font_c.clone(),
-                                    font_weight: reader_weight,
-                                    font_size: px(font_size),
-                                    line_height: px(para_line_h),
-                                    first_line_indent,
-                                    typo_opts: para_typo_opts(
-                                        typo_opts,
-                                        Some(lay.align),
-                                        lay.word_break,
-                                        lay.hyphens,
-                                        lay.justify,
-                                        lay.lang.as_deref(),
-                                    ),
-                                    ink: para_ink,
-                                    page_rgb: rth_c.page,
-                                    dark_theme: rth_c.dark,
-                                    css_spans,
-                                    block_bg,
-                                    block_border,
-                                    block_radius,
-                                    box_join_top,
-                                    box_join_bottom,
-                                    secondary_ink: rth_c.muted(),
-                                    highlight_bg: with_alpha(
-                                        hex(rth_c.yellow),
-                                        if rth_c.dark { 0.30 } else { 0.38 },
-                                    ),
-                                    search_bg: with_alpha(
-                                        hex(rth_c.yellow),
-                                        if rth_c.dark { 0.26 } else { 0.36 },
-                                    ),
-                                    search_active_bg: with_alpha(
-                                        hex(rth_c.orange),
-                                        if rth_c.dark { 0.44 } else { 0.46 },
-                                    ),
-                                    search_active_border: hex(rth_c.orange),
-                                    search_ranges,
-                                    search_active_range,
-                                    search_rects: Rc::clone(&search_rects_c),
-                                    selection_bg: with_alpha(
-                                        rth_c.accent(),
-                                        if rth_c.dark { 0.34 } else { 0.26 },
-                                    ),
-                                    selection_range,
-                                    tts_sent_bg: with_alpha(
-                                        hex(rth_c.cyan),
-                                        if rth_c.dark { 0.28 } else { 0.32 },
-                                    ),
-                                    tts_sent_range,
-                                    word_colors: [
-                                        with_alpha(hex(rth_c.words[0]), 0.72),
-                                        with_alpha(hex(rth_c.words[1]), 0.72),
-                                        with_alpha(hex(rth_c.words[2]), 0.78),
-                                        with_alpha(hex(rth_c.words[3]), 0.68),
-                                        with_alpha(hex(rth_c.words[4]), 0.55),
-                                    ],
-                                    highlight_underline: hl_underline_c,
-                                    highlight_by_anki: highlight_mode
-                                        == WordHighlightMode::ByAnkiStatus,
-                                    highlight_statuses: hl_statuses_c,
-                                    tts_bg,
-                                    highlights,
-                                    word_marks,
-                                    modifier,
-                                    hover_targets: hover_targets_c.clone(),
-                                    reveal_bytes: None,
-                                };
-                                let mut wrap = div().w_full().pb(px(para_gap));
-                                if *uncounted {
-                                    if lay.block_opacity.is_none() {
-                                        wrap = wrap.opacity(0.68);
-                                    }
-                                    if !lay.quote && lay.border_left <= 0.0 {
-                                        wrap = wrap
-                                            .pl(px(10.0))
-                                            .border_l_2()
-                                            .border_color(rth_c.border());
-                                    }
-                                }
-                                wrap.child(para_el).into_any_element()
-                            }
-                        }
-                    }
+                    painter.block(ix - 1)
                 } else {
                     let ent_prev = entity_c.clone();
                     let ent_next = entity_c.clone();
@@ -1381,7 +472,7 @@ pub(super) fn render_stage(
                 .overflow_hidden();
             if let Some(slice) = pages.get(page_idx) {
                 for (bi, item) in slice.items.iter().enumerate() {
-                    left_col = left_col.child(render_page_item(bi, item, 520.0));
+                    left_col = left_col.child(painter.item(bi, item, follows(&slice.items, bi)));
                 }
             }
 
@@ -1397,7 +488,8 @@ pub(super) fn render_stage(
                 .overflow_hidden();
             if let Some(slice) = pages.get(page_idx + 1) {
                 for (bi, item) in slice.items.iter().enumerate() {
-                    right_col = right_col.child(render_page_item(1000 + bi, item, 520.0));
+                    right_col =
+                        right_col.child(painter.item(1000 + bi, item, follows(&slice.items, bi)));
                 }
             }
             if is_book_end {
@@ -1573,7 +665,7 @@ pub(super) fn render_stage(
                     vert_saved.insert(p, ranges);
                 }
             }
-            let vert_blocks: Arc<Vec<ChapterBlock>> = Arc::new(chapter.blocks.clone());
+            let vert_blocks: Arc<Vec<ChapterBlock>> = Arc::new(chapter.leaves().cloned().collect());
             let vert_images = Arc::clone(&open.images);
             let tts_sent_hl = app.tts.current_sentence();
             let tts_para_hl = tts_sent_hl
@@ -2321,14 +1413,15 @@ pub(super) fn render_stage(
                                     &fragment.display,
                                 );
                                 card_body = card_body.child(
-                                    make_para(
-                                        fragment.para,
-                                        &text[fragment.display.clone()],
-                                        fragment.source_start,
-                                        false,
-                                        None,
-                                    )
-                                    .reveal_bytes(frag_reveal),
+                                    painter
+                                        .paragraph(
+                                            fragment.para,
+                                            &text[fragment.display.clone()],
+                                            fragment.source_start,
+                                            false,
+                                            None,
+                                        )
+                                        .reveal_bytes(frag_reveal),
                                 );
                             }
                         }
@@ -2646,71 +1739,4 @@ pub(super) fn render_stage(
                     right_delta,
                 )),
         )
-}
-
-fn render_reader_table(
-    tbl: &hanstat_reading_core::chapter::ReaderTable,
-    font_size: f32,
-    line_h: f32,
-    reader_font: &SharedString,
-    rth: &ReaderTheme,
-    space_before: f32,
-) -> AnyElement {
-    let cell_fs = (font_size * 0.92).max(12.0);
-    let cell_lh = (line_h * 0.92).max(cell_fs * 1.25);
-    let border_col = with_alpha(rth.border(), 0.75);
-    let header_bg = with_alpha(rth.muted(), if rth.dark { 0.14 } else { 0.08 });
-
-    let mut table_el = div()
-        .w_full()
-        .mt(px(space_before))
-        .my(px(4.0))
-        .rounded(px(4.0))
-        .border_1()
-        .border_color(border_col)
-        .overflow_hidden()
-        .flex()
-        .flex_col();
-
-    for (ri, row) in tbl.rows.iter().enumerate() {
-        let is_header_row = !row.cells.is_empty() && row.cells.iter().all(|c| c.is_header);
-        let mut row_el = div()
-            .w_full()
-            .flex()
-            .flex_row()
-            .when(ri > 0, |d| d.border_t_1().border_color(border_col))
-            .when(is_header_row, |d| d.bg(header_bg));
-
-        for (ci, cell) in row.cells.iter().enumerate() {
-            let span = cell.colspan.max(1) as f32;
-            let mut cell_el = div()
-                .flex_basis(px(0.0))
-                .flex_grow()
-                .min_w_0()
-                .px(px(8.0))
-                .py(px(5.0))
-                .when(ci > 0, |d| d.border_l_1().border_color(border_col))
-                .font_family(reader_font.clone())
-                .text_size(px(cell_fs))
-                .line_height(px(cell_lh))
-                .text_color(rth.ink())
-                .when(cell.is_header, |d| d.font_weight(FontWeight::SEMIBOLD))
-                .when(
-                    cell.align == hanstat_reading_core::chapter::TextAlign::Center,
-                    |d| d.text_center(),
-                )
-                .when(
-                    cell.align == hanstat_reading_core::chapter::TextAlign::End,
-                    |d| d.text_right(),
-                )
-                .child(cell.text.clone());
-            if span > 1.0 {
-                cell_el.style().flex_grow = Some(span);
-            }
-            row_el = row_el.child(cell_el);
-        }
-        table_el = table_el.child(row_el);
-    }
-
-    table_el.into_any_element()
 }

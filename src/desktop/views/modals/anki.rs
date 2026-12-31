@@ -930,24 +930,8 @@ pub(super) fn render_anki_collection(
                 )
                 .when_some(
                     {
-                        let synced = crate::sync_backend::load_anki_known_store();
-                        let total = synced.total_words();
-                        let known: usize = synced
-                            .by_lang
-                            .values()
-                            .map(|b| b.known_words_count())
-                            .sum();
-                        let langs = synced
-                            .by_lang
-                            .values()
-                            .filter(|b| !b.is_empty())
-                            .count();
-                        let src = synced
-                            .by_lang
-                            .values()
-                            .find(|b| !b.is_empty() && !b.source_name.trim().is_empty())
-                            .map(|b| b.source_name.trim().to_owned());
-                        (total > 0).then_some((known, total, langs, src))
+                        let s = crate::sync_backend::synced_anki_summary();
+                        (s.total > 0).then_some((s.known, s.total, s.langs, s.source))
                     },
                     |d, (known, total, langs, src)| {
                         let via = src
@@ -977,9 +961,17 @@ pub(super) fn render_anki_collection(
                                 .child(
                                     button(
                                         "set-anki-clear-synced",
-                                        "Clear synced",
+                                        if app.clear_synced_armed {
+                                            "Click again to confirm"
+                                        } else {
+                                            "Clear synced"
+                                        },
                                         Some(Icon::Delete),
-                                        ButtonVariant::Ghost,
+                                        if app.clear_synced_armed {
+                                            ButtonVariant::Danger
+                                        } else {
+                                            ButtonVariant::Ghost
+                                        },
                                         false,
                                         th,
                                     )
@@ -987,10 +979,14 @@ pub(super) fn render_anki_collection(
                                     .px(px(8.0))
                                     .text_size(th.sz(11.5))
                                     .on_click(cx.listener(|this, _, _, cx| {
+                                        this.clear_synced_armed = !this.clear_synced_armed;
+                                        if this.clear_synced_armed {
+                                            return cx.notify();
+                                        }
                                         crate::sync_backend::clear_synced_anki_known();
                                         crate::views::vocab_modal::invalidate_anki_view_cache();
                                         this.trigger_library_recompute(cx);
-                                        this.push_toast("Cleared synced Anki words", cx);
+                                        this.push_toast("Cleared the Anki words of your other devices", cx);
                                     })),
                                 ),
                         )

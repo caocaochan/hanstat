@@ -455,7 +455,8 @@ pub fn read_synced_analysis_meta_json(synced_path: String) -> Option<String> {
 }
 
 /// True if `synced_path` contains a valid analysis matching `(lang, encoding)` that
-/// should be preferred over running Android's current local analyzer.
+/// should be used instead of analysing the book here
+/// (`AnalysisMeta::beats_local`).
 #[uniffi::export]
 pub fn synced_analysis_beats_local(
     synced_path: String,
@@ -463,23 +464,19 @@ pub fn synced_analysis_beats_local(
     encoding: String,
     segmenter_override: Option<String>,
 ) -> bool {
-    let Some(meta) = hanstat_sync::analysis::read_analysis_meta(Path::new(&synced_path)) else {
+    let Some(meta) = hanstat_sync::analysis::read_analysis_head(Path::new(&synced_path)) else {
         return false;
     };
-    if !meta.matches_book(&lang, &encoding) {
-        return false;
-    }
-    if segmenter_override
-        .as_deref()
-        .is_some_and(|s| s.eq_ignore_ascii_case("jieba"))
-    {
-        return false;
-    }
     let parsed_lang = Lang::from_code(&lang).unwrap_or(Lang::Zh);
     let (local_kind, _) =
         crate::analysis::local_analyzer_kind(parsed_lang, segmenter_override.as_deref());
-    meta.effective_tier() > local_kind.quality_tier()
-        || (meta.effective_tier() == local_kind.quality_tier() && meta.effective_tier() >= 30)
+    let chosen = parsed_lang.is_zh()
+        && segmenter_override
+            .as_deref()
+            .is_some_and(|s| s.eq_ignore_ascii_case("jieba"));
+    // An analysis of this phone never outranks what it can do now, unless its
+    // model is gone, and then it is the better one.
+    meta.beats_local(&lang, &encoding, local_kind.quality_tier(), chosen, "")
 }
 
 /// Materialize Android's cached `PersistedProfile` + `.pos` sidecar directly from a
@@ -504,7 +501,10 @@ pub fn materialize_synced_book_profile(
     let mut pos_sections = Vec::with_capacity(decoded.sections.len());
     let mut word_sec_hits: FxHashMap<String, Vec<(u32, u32)>> = FxHashMap::default();
     let mut running_start = 0u64;
+    // As a profile made here, without the analyzer's own proper nouns: those are
+    // suggestions, and the user's names come with the matcher.
     let mut names = decoded.auto_names.clone();
+    names.extend(decoded.recommended_names.iter().cloned());
 
     for (sec_idx, sec) in decoded.sections.iter().enumerate() {
         let mut sec_w = 0u64;
@@ -519,11 +519,6 @@ pub fn materialize_synced_book_profile(
                     .entry(w.clone())
                     .or_default()
                     .push((sec_idx as u32, n));
-            }
-        }
-        for &[idx, _] in sec.proper_names.as_chunks::<2>().0 {
-            if let Some(w) = decoded.strings.get(idx as usize) {
-                names.push(w.clone());
             }
         }
         for (ch, &n) in sec.chars.chars().zip(&sec.char_counts) {
@@ -592,6 +587,7 @@ pub fn build_and_save_book_profile_with_sync(
     encoding: String,
     lang_override: Option<String>,
     analyzed_at: u64,
+    device_id: String,
 ) -> Result<ShelfBookSummary, ReaderError> {
     let info = book.info();
     let lang = lang_override
@@ -613,7 +609,7 @@ pub fn build_and_save_book_profile_with_sync(
                 cv.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
                 let href = spine.get(sec.spine as usize).cloned();
                 hanstat_sync::analysis::SyncedSection {
-                    index: idx as u32,
+                    index: sec.extract_index.unwrap_or(idx) as u32,
                     href,
                     label: sec.title.clone(),
                     total_chars: sec.total_chars,
@@ -621,12 +617,10 @@ pub fn build_and_save_book_profile_with_sync(
                     chars: cv.iter().map(|(c, _)| *c).collect(),
                     char_counts: cv.iter().map(|(_, n)| *n).collect(),
                     words: interner.push_pairs(sec.words.iter().map(|(k, &v)| (k.as_str(), v))),
-                    grammar: interner
-                        .push_pairs(sec.grammar.iter().map(|(k, &v)| (k.as_str(), v))),
+                    grammar: interner.push_pairs(sec.grammar.iter().map(|(k, &v)| (k.as_str(), v))),
                     proper_names: interner
                         .push_pairs(sec.proper_names.iter().map(|(k, &v)| (k.as_str(), v))),
-                    unglued: interner
-                        .push_pairs(sec.unglued.iter().map(|(k, &v)| (k.as_str(), v))),
+                    unglued: interner.push_pairs(sec.unglued.iter().map(|(k, &v)| (k.as_str(), v))),
                 }
             })
             .collect();
@@ -642,20 +636,17 @@ pub fn build_and_save_book_profile_with_sync(
                 model_version: full.model_version.clone(),
                 analyzed_at,
                 source_platform: "android".to_owned(),
+                source_device: device_id,
             },
             book_id,
             variant: full.variant.clone(),
             auto_names: full.auto_names.clone(),
+            recommended_names: Vec::new(),
             notes: full.notes.clone(),
             strings: interner.into_strings(),
             sections: synced_sections,
         };
-        if let Ok((bytes, _)) = hanstat_sync::analysis::encode_synced_analysis(&portable) {
-            let _ = hanstat_sync::analysis::save_synced_analysis_if_better(
-                Path::new(&synced_path),
-                &bytes,
-            );
-        }
+        let _ = hanstat_sync::analysis::save_own_analysis(Path::new(&synced_path), &portable);
     }
 
     let names = full.auto_names;
@@ -1651,6 +1642,8 @@ mod tests {
 
     #[test]
     fn synced_kiwi_beats_fallback_and_synced_anki_counts_without_resegmentation() {
+        let own = crate::korean::MORPHOLOGY_IN_TEST.lock();
+        let _own = own.unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("yedu-synced-ko-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -1687,10 +1680,12 @@ mod tests {
                 model_version: "0.26.0".into(),
                 analyzed_at: 10_000,
                 source_platform: "desktop".into(),
+                source_device: "pc".into(),
             },
             book_id: "b".repeat(64),
             variant: String::new(),
             auto_names: Vec::new(),
+            recommended_names: Vec::new(),
             notes: vec!["Desktop Kiwi".into()],
             strings: it.into_strings(),
             sections: vec![hanstat_sync::analysis::SyncedSection {
@@ -1709,11 +1704,9 @@ mod tests {
         };
         let (zst_bytes, _) = hanstat_sync::analysis::encode_synced_analysis(&portable).unwrap();
         let synced_path = dir.join("book.zst");
-        let imp = import_synced_book_analysis(
-            synced_path.to_string_lossy().into_owned(),
-            zst_bytes,
-        )
-        .unwrap();
+        let imp =
+            import_synced_book_analysis(synced_path.to_string_lossy().into_owned(), zst_bytes)
+                .unwrap();
         assert!(imp.accepted);
         assert!(synced_analysis_beats_local(
             synced_path.to_string_lossy().into_owned(),

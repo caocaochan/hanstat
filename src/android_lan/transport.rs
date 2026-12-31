@@ -1115,8 +1115,8 @@ fn run_exchange(
             && let Some(meta) = &offer.analysis
         {
             let key = wire::analysis_key(&offer.id);
-            let got = receive(stream, &key, &meta.hash, &offer.title, meta.bytes)?
-                .and_then(|path| {
+            let got =
+                receive(stream, &key, &meta.hash, &offer.title, meta.bytes)?.and_then(|path| {
                     let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
                     let _ = std::fs::remove_file(&path);
                     Ok(bytes)
@@ -1550,7 +1550,9 @@ fn collect_outgoing(
                 .analysis
                 .as_ref()
                 .zip(book.analysis_path.as_ref())
-                .map(|(meta, path)| open(path, meta.bytes).map(|fh| (meta.bytes, path.clone(), fh)));
+                .map(|(meta, path)| {
+                    open(path, meta.bytes).map(|fh| (meta.bytes, path.clone(), fh))
+                });
             match sent {
                 Some(Ok((bytes, path, fh))) => out.push(Outgoing {
                     key: wire::analysis_key(&offer.id),
@@ -1688,8 +1690,14 @@ fn read_passage(
         .get(locator.spine as usize)
         .ok_or("Reading position is outside this book.")?;
     let tree = tree::build(&epub, chapter, &mut tree::SheetCache::default());
+    let source = match &place.passage {
+        Some(proof) => tree.relocate(locator.source, &proof.excerpt).ok_or(
+            "The phone and desktop decoded this passage differently. Match the book’s reading options.",
+        )?,
+        None => locator.source,
+    };
     let offset = tree
-        .text_offset_for_source(locator.source)
+        .text_offset_for_source(source)
         .ok_or("Reading position is outside this chapter.")?;
     let passage = Passage {
         encoding: epub.text_encoding.map(str::to_owned),
@@ -1701,10 +1709,10 @@ fn read_passage(
                 || format!("Chapter {}", locator.spine + 1),
                 |entry| entry.label.chars().take(250).collect(),
             ),
-        excerpt: tree.source_excerpt(locator.source).unwrap_or_default(),
+        excerpt: tree.source_excerpt(source).unwrap_or_default(),
     };
     if let Some(proof) = &place.passage
-        && (proof.encoding != passage.encoding || proof.excerpt != passage.excerpt)
+        && proof.encoding != passage.encoding
     {
         return Err("The phone and desktop decoded this passage differently. Match the book’s reading options.".into());
     }

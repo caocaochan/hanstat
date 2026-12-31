@@ -14,6 +14,7 @@ import androidx.core.content.FileProvider
 import androidx.core.content.edit
 import io.github.caocaochan.hanstat.readerbridge.AnkiSampleNote
 import io.github.caocaochan.hanstat.readerbridge.sortAnkiSources
+import io.github.caocaochan.hanstat.readerbridge.syncDismissAnkiKnownJson
 import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
@@ -331,10 +332,15 @@ internal class AnkiDroidStore(
         parsed
     }
 
+    /** Forgets the words of other devices. A sync brings back only what they read from Anki after this. */
     fun clearSyncedAnkiKnown(): SyncedAnkiKnownState = synchronized(lock) {
-        syncedKnownFile.delete()
-        SyncedAnkiKnownState()
+        if (!syncedKnownFile.isFile) return SyncedAnkiKnownState()
+        saveSyncedAnkiKnownJson(
+            syncDismissAnkiKnownJson(syncedKnownFile.readText(Charsets.UTF_8), ownDevice, System.currentTimeMillis().toULong()),
+        )
     }
+
+    private val ownDevice by lazy { LanPeerStore(context).deviceId() }
 
     private fun parseSyncedAnkiKnown(rawJson: String): SyncedAnkiKnownState {
         if (rawJson.isBlank()) return SyncedAnkiKnownState()
@@ -360,6 +366,8 @@ internal class AnkiDroidStore(
         while (keys.hasNext()) {
             val lang = keys.next().trim().lowercase()
             val b = byLangObj.optJSONObject(lang) ?: continue
+            // What this phone read itself is kept there for the others.
+            if (b.optString("source_device") == ownDevice) continue
             val m = readList(b, "mature")
             val y = readList(b, "young")
             val l = readList(b, "learning")

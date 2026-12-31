@@ -98,7 +98,7 @@ impl YeduApp {
         if self.card_text_shown() {
             return self.card_text(para_idx);
         }
-        let chapter = self.store.open_book.as_ref()?.chapters.get(chapter_idx)?;
+        let chapter = self.text_chapter(chapter_idx)?;
         chapter.original_paragraph(para_idx).cloned()
     }
 
@@ -1035,11 +1035,8 @@ impl YeduApp {
         // Look up the book's own text while the 简/繁 switch shows it converted (same byte offsets),
         // and the whole paragraph, as a page can end inside a word.
         let whole = self
-            .store
-            .open_book
-            .as_ref()
+            .text_chapter(chapter_idx)
             .filter(|_| !self.no_book_shown())
-            .and_then(|b| b.chapters.get(chapter_idx))
             .map(|c| {
                 let (whole, start) = c.whole_text(para_idx, byte_offset, text);
                 (whole.to_owned(), start)
@@ -1313,6 +1310,7 @@ impl YeduApp {
                             if hanstat::progress_history::DETAIL
                                 .load(std::sync::atomic::Ordering::Relaxed)
                                 && let Some(cur) = &app.active_lookup
+                                && cur.chapter_idx != NOTE_CHAPTER
                             {
                                 let shown = &cur.highlight_byte_ranges;
                                 let len = shown.last().map_or(0, |r| r.end)

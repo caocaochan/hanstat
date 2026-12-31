@@ -406,6 +406,9 @@ pub struct FullBookAnalysis {
     pub style_score: Option<f32>,
     pub suggestions: Arc<Vec<Candidate>>,
     pub knowledge: Arc<Knowledge>,
+    /// What counted the words, here or (`synced`) on another device.
+    pub analyzer: hanstat_reading_core::analysis_quality::AnalyzerKind,
+    pub synced: bool,
 }
 
 /// Analysis + coverage input fingerprint (matches pre-GPUI `Entry.inputs` format).
@@ -422,6 +425,40 @@ impl InputsDigest {
 
     pub fn analysis_of(inputs: &str) -> Option<&str> {
         inputs.split_once('/').map(|(a, _)| a)
+    }
+
+    /// For one book: another device's analysis is an input when it is used.
+    pub fn for_book(
+        &self,
+        id: &str,
+        lang: Lang,
+        segmenter: SegmenterKind,
+        settings: &Settings,
+    ) -> InputsDigest {
+        let mut digest = self.clone();
+        // The path is only asked for when the id is missing.
+        let encoding = settings
+            .inputs_for(std::path::Path::new(""), Some(id))
+            .encoding;
+        let choice = local_choice(lang, segmenter, settings, encoding);
+        if let Some(meta) = crate::sync_backend::better_synced_analysis(id, choice) {
+            digest.analysis.push_str(&format!("+{}", meta.analyzed_at));
+        }
+        digest
+    }
+}
+
+fn local_choice(
+    lang: Lang,
+    segmenter: SegmenterKind,
+    settings: &Settings,
+    encoding: hanstat::extract::EncodingChoice,
+) -> crate::sync_backend::LocalChoice {
+    crate::sync_backend::LocalChoice {
+        lang,
+        segmenter,
+        llm_review: settings.llm_segmentation,
+        encoding,
     }
 }
 
@@ -521,6 +558,7 @@ pub fn load_combined_knowledge(
     let mut source_parts: Vec<String> = Vec::new();
 
     let mut local_anki_loaded = false;
+    let mut local_tier = None;
     if anki_settings.enabled
         && let Some(col_path) = &anki_settings.collection
         && col_path.is_file()
@@ -549,13 +587,8 @@ pub fn load_combined_knowledge(
             if anki_settings.sources.is_none() || anki_settings.source(lang).is_some() {
                 source_parts.push("Anki".to_owned());
             }
-            // If another device synced higher-quality Anki lemmas (e.g. Kiwi vs local fallback),
-            // merge them in so higher-quality morphology always wins.
-            if let Some(synced) = crate::sync_backend::synced_anki_for_lang(lang)
-                && synced.effective_tier() > local_analyzer.quality_tier()
-            {
-                crate::sync_backend::merge_synced_into_knowledge(&mut knowledge, &synced);
-                anki_words = knowledge.words.values().filter(|s| s.is_known()).count();
+            if !knowledge.words.is_empty() {
+                local_tier = Some(local_analyzer.quality_tier());
             }
         }
     }
@@ -566,11 +599,10 @@ pub fn load_combined_knowledge(
         hanstat::progress_history::knowledge(known_settings, lang, &knowledge, &anki_settings);
     }
 
-    // When local Anki is unavailable/unconfigured (e.g., secondary PC without Anki),
-    // apply Anki known words synced from another device.
+    // Anki words of another device, for a language without any here or read
+    // there with a better analyzer (Kiwi against word matching).
     if anki_settings.enabled
-        && !local_anki_loaded
-        && let Some(synced) = crate::sync_backend::synced_anki_for_lang(lang)
+        && let Some(synced) = crate::sync_backend::synced_anki_for_lang(lang, local_tier)
     {
         crate::sync_backend::merge_synced_into_knowledge(&mut knowledge, &synced);
         anki_words = knowledge.words.values().filter(|s| s.is_known()).count();
@@ -1301,7 +1333,7 @@ pub fn analyze_book_full(
     };
 
     let cancel = AtomicBool::new(false);
-    let prep = Arc::new(analyze::analyze_book_with_variant_ext(
+    let mut prep = analyze::analyze_book_with_variant_ext(
         &book,
         seg_kind,
         variant,
@@ -1311,7 +1343,10 @@ pub fn analyze_book_full(
         cache.as_ref(),
         &|_, _| {},
         &cancel,
-    )?);
+    )?;
+    let choice = local_choice(lang, seg_kind, settings, input.encoding);
+    let synced = crate::sync_backend::use_better_analysis(&id, choice, &book, &mut prep);
+    let prep = Arc::new(prep);
 
     let included: Vec<bool> = match saved_sections {
         Some(inc) if inc.len() == book.sections.len() => inc,
@@ -1329,7 +1364,7 @@ pub fn analyze_book_full(
         analyzer_suggestions(&report, lang, known_settings)
     };
 
-    let mut all_names_vec: Vec<String> = user_words;
+    let mut all_names_vec: Vec<String> = user_words.clone();
     all_names_vec.extend(report.auto_names.iter().cloned());
     if zh || lang.is_ja() || lang.is_ko() {
         all_names_vec.extend(
@@ -1341,8 +1376,7 @@ pub fn analyze_book_full(
     }
     let names_set: HashSet<String> = all_names_vec.iter().cloned().collect();
 
-    let (local_analyzer, _) =
-        crate::sync_backend::desktop_local_analyzer(lang, report.segmenter, prep.llm_note.is_some());
+    let analyzer = synced.unwrap_or_else(|| analyzer_here(lang, &prep));
     if !knowledge.words.is_empty() {
         report.anki = Some(BookCoverage::compute_with_fallback(
             &knowledge,
@@ -1350,20 +1384,31 @@ pub fn analyze_book_full(
             &report.word_freq,
             &names_set,
             settings.skip_hapax,
-            lang.is_ko() && local_analyzer.is_fallback(),
+            lang.is_ko() && analyzer.is_fallback(),
         ));
     }
 
     // Persist Profile, Positions, and portable SyncedBookAnalysis.
     let mut prof = Profile::from_report(&id, &report, &all_names_vec);
-    prof.segmenter = local_analyzer.label().to_owned();
+    prof.segmenter = analyzer.label().to_owned();
     let _ = prof.save(&profile::path_in(&hist_path, &id));
     let positions = Positions::from_analysis(&book, &prep, &included, &report.word_freq);
     let _ = positions.save(&profile::positions_path_in(&hist_path, &id), prof.digest());
-    let enc_str = format!("{:?}", input.encoding).to_ascii_lowercase();
-    crate::sync_backend::save_from_prepared(&id, &book, &prep, &report, &enc_str);
+    if synced.is_none() {
+        crate::sync_backend::save_from_prepared(
+            &id,
+            &book,
+            &prep,
+            &report,
+            &all_names_vec,
+            &user_words,
+            input.encoding,
+        );
+    }
 
-    let inputs = lang_inputs_digest(lang, settings, known_settings, &knowledge).joined();
+    let inputs = lang_inputs_digest(lang, settings, known_settings, &knowledge)
+        .for_book(&id, lang, seg_kind, settings)
+        .joined();
     let title = report
         .title
         .clone()
@@ -1400,9 +1445,20 @@ pub fn analyze_book_full(
             style_score,
             suggestions: Arc::new(suggestions),
             knowledge,
+            analyzer,
+            synced: synced.is_some(),
         },
         entry,
     ))
+}
+
+/// The analyzer behind `prep`, counted on this computer.
+fn analyzer_here(
+    lang: Lang,
+    prep: &analyze::Prepared,
+) -> hanstat_reading_core::analysis_quality::AnalyzerKind {
+    let reviewed = hanstat::seg_llm::was_reviewed(prep.llm_note.as_deref());
+    crate::sync_backend::desktop_local_analyzer(lang, prep.segmenter_kind, reviewed).0
 }
 
 /// Fast coverage-only refresh from a book's saved `Profile` (no re-segmentation).
@@ -1460,17 +1516,7 @@ pub fn reanalyse_library_entry(
     let known_seg_words = known_settings.segmenter_words();
     let entry_lang = entry.stats.language.lang();
     let zh = entry_lang.is_zh();
-    let (local_kind, _) = crate::sync_backend::desktop_local_analyzer(
-        entry_lang,
-        seg_kind,
-        zh && settings.llm_segmentation && hanstat::seg_llm::models_ready(),
-    );
-    // Higher-quality synced analysis ALWAYS wins against lesser local fallback.
-    if crate::sync_backend::synced_analysis_beats_local(&entry.id, entry_lang, local_kind)
-        && let Some(refreshed) = coverage_only_refresh(entry, settings, knowledge, inputs_joined)
-    {
-        return Ok(refreshed);
-    }
+    let synced = std::cell::Cell::new(None);
     let fold = zh && knowledge.fold;
     let options = AnalysisOptions {
         llm_review: zh && settings.llm_segmentation,
@@ -1487,19 +1533,23 @@ pub fn reanalyse_library_entry(
         options,
         cache.as_ref(),
         fold,
+        &|book, prep| {
+            let choice = local_choice(book.lang, seg_kind, settings, input.encoding);
+            let id = &entry.id;
+            synced.set(crate::sync_backend::use_better_analysis(
+                id, choice, book, prep,
+            ));
+        },
         cancel,
     )?;
+    let synced = synced.get();
 
     let id = analysed.file_id.clone().unwrap_or_else(|| entry.id.clone());
     if let Some(cover) = &analysed.book.cover {
         hanstat::covers::keep_own(&id, cover);
     }
 
-    let (actual_kind, _) = crate::sync_backend::desktop_local_analyzer(
-        analysed.book.lang,
-        analysed.report.segmenter,
-        analysed.prep.llm_note.is_some(),
-    );
+    let actual_kind = synced.unwrap_or_else(|| analyzer_here(analysed.book.lang, &analysed.prep));
     let names_set: HashSet<String> = analysed.names.iter().cloned().collect();
     if !knowledge.words.is_empty() {
         analysed.report.anki = Some(BookCoverage::compute_with_fallback(
@@ -1518,14 +1568,22 @@ pub fn reanalyse_library_entry(
     let _ = analysed
         .positions
         .save(&profile::positions_path_in(&hist_path, &id), prof.digest());
-    let enc_str = format!("{:?}", input.encoding).to_ascii_lowercase();
-    crate::sync_backend::save_from_prepared(
-        &id,
-        &analysed.book,
-        &analysed.prep,
-        &analysed.report,
-        &enc_str,
-    );
+    if synced.is_none() {
+        let user = if analysed.book.lang.is_zh() {
+            zh_user_words
+        } else {
+            user_words_for(analysed.book.lang, known_settings)
+        };
+        crate::sync_backend::save_from_prepared(
+            &id,
+            &analysed.book,
+            &analysed.prep,
+            &analysed.report,
+            &analysed.names,
+            &user,
+            input.encoding,
+        );
+    }
 
     let title = analysed
         .report
@@ -1555,6 +1613,7 @@ pub fn reanalyse_library_entry(
 /// after toggling section checkboxes or `skip_hapax`.
 pub fn rebuild_book_report(
     analysis: &mut FullBookAnalysis,
+    segmenter: SegmenterKind,
     settings: &Settings,
     known_settings: &known::Settings,
 ) -> Entry {
@@ -1580,7 +1639,7 @@ pub fn rebuild_book_report(
         analyzer_suggestions(&report, lang, known_settings)
     };
 
-    let mut all_names_vec: Vec<String> = user_words;
+    let mut all_names_vec: Vec<String> = user_words.clone();
     all_names_vec.extend(report.auto_names.iter().cloned());
     if zh || lang.is_ja() || lang.is_ko() {
         all_names_vec.extend(
@@ -1592,11 +1651,7 @@ pub fn rebuild_book_report(
     }
     let names_set: HashSet<String> = all_names_vec.iter().cloned().collect();
 
-    let (actual_kind, _) = crate::sync_backend::desktop_local_analyzer(
-        lang,
-        report.segmenter,
-        analysis.prep.llm_note.is_some(),
-    );
+    let actual_kind = analysis.analyzer;
     if !analysis.knowledge.words.is_empty() {
         report.anki = Some(BookCoverage::compute_with_fallback(
             &analysis.knowledge,
@@ -1622,22 +1677,24 @@ pub fn rebuild_book_report(
         &profile::positions_path_in(&hist_path, &analysis.id),
         prof.digest(),
     );
-    let enc_str = format!(
-        "{:?}",
-        settings
-            .inputs_for(&analysis.path, Some(&analysis.id))
-            .encoding
-    )
-    .to_ascii_lowercase();
-    crate::sync_backend::save_from_prepared(
-        &analysis.id,
-        &analysis.book,
-        &analysis.prep,
-        &report,
-        &enc_str,
-    );
+    let encoding = settings
+        .inputs_for(&analysis.path, Some(&analysis.id))
+        .encoding;
+    if !analysis.synced {
+        crate::sync_backend::save_from_prepared(
+            &analysis.id,
+            &analysis.book,
+            &analysis.prep,
+            &report,
+            &all_names_vec,
+            &user_words,
+            encoding,
+        );
+    }
 
-    let inputs = lang_inputs_digest(lang, settings, known_settings, &analysis.knowledge).joined();
+    let inputs = lang_inputs_digest(lang, settings, known_settings, &analysis.knowledge)
+        .for_book(&analysis.id, lang, segmenter, settings)
+        .joined();
     let title = report
         .title
         .clone()

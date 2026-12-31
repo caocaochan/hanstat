@@ -256,7 +256,8 @@ impl YeduApp {
         picture: Option<CardPicture>,
     ) -> CardPlace {
         let lang = data.lang;
-        let comic = self.no_book_shown();
+        // A note has no recording either.
+        let comic = self.no_book_shown() || chapter_idx == Some(NOTE_CHAPTER);
         let traditional = |lang: Lang| {
             lang.is_zh()
                 && self.tts.config.active_slot == crate::tts_engine::VoiceLangSlot::Traditional

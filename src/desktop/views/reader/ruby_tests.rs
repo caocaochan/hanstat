@@ -93,6 +93,7 @@ fn japanese_vertical_columns_follow_the_book() {
                 uncounted: false,
                 start_em: 0.0,
                 align: ParaAlign::Start,
+                pictures: Vec::new(),
             },
             para(0),
             para(1),
@@ -111,7 +112,7 @@ fn japanese_vertical_columns_follow_the_book() {
         0,
         &ch,
         12,
-        4,
+        8,
         None,
         &names,
         WordHighlightMode::Off,
@@ -131,12 +132,77 @@ fn japanese_vertical_columns_follow_the_book() {
     assert_eq!(cols[3][0].pos, 2.0);
     assert_eq!(text(&cols[4]), "ていきます。");
     assert_eq!(cols[4][0].pos, 2.0);
-    // The page break: 地付き starts the next page (4 columns a page), flush to the foot.
+    // The page break: 地付き starts the next page (8 columns a page), flush to the foot.
     assert!(cols[5..8].iter().all(Vec::is_empty));
     assert_eq!(cols.len(), 9);
     // 地付き: flush to the foot of a 12-cell column.
     assert_eq!(text(&cols[8]), "山田");
     assert_eq!(cols[8][0].pos, 10.0);
+}
+
+/// A page of vertical text has no column of a paragraph alone, and a small picture
+/// stands among the characters.
+#[test]
+fn vertical_pages_leave_no_column_alone_and_hold_pictures() {
+    use super::{WordHighlightMode, cached_vertical_columns};
+    use crate::store::{ChapterBlock, ChapterView, LinePicture, ParaLayout};
+    use hanstat_reading_core::lang::Lang;
+    let chapter = |texts: &[&str], layout: Vec<ParaLayout>| ChapterView {
+        paragraphs: texts.iter().map(|t| (*t).to_owned()).collect(),
+        layout,
+        blocks: (0..texts.len())
+            .map(|para_idx| ChapterBlock::Paragraph {
+                para_idx,
+                uncounted: false,
+                spoiler: false,
+            })
+            .collect(),
+        loaded: true,
+        ..Default::default()
+    };
+    let names = std::collections::HashSet::new();
+    let set = |name: &str, ch: &ChapterView, per_page: usize| {
+        cached_vertical_columns(
+            name,
+            0,
+            ch,
+            10,
+            per_page,
+            None,
+            &names,
+            WordHighlightMode::Off,
+            Lang::Zh,
+            true,
+            super::VerticalTypo::default(),
+        )
+    };
+    let used = |cols: &[Vec<super::VCellBase>]| -> Vec<usize> {
+        cols.chunks(5)
+            .map(|page| page.iter().filter(|c| !c.is_empty()).count())
+            .collect()
+    };
+    let long = |n: usize| "春江潮水连海平海上明月共潮生".repeat(n);
+    // Four columns and then three, of which one would fit.
+    let ch = chapter(&[&long(3)[..38 * 3], &long(3)[..25 * 3]], Vec::new());
+    assert_eq!(used(&set("alone-first", &ch, 5)), [4, 3]);
+    // Six columns: not five and one.
+    let ch = chapter(&[&long(5)[..56 * 3]], Vec::new());
+    assert_eq!(used(&set("alone-last", &ch, 5)), [4, 2]);
+
+    let picture = LinePicture {
+        at: 6,
+        size: (1.0, 1.0),
+        image: Box::default(),
+    };
+    let layout = vec![ParaLayout {
+        pictures: vec![picture],
+        ..Default::default()
+    }];
+    let cols = set("picture", &chapter(&["春江潮水"], layout), 5);
+    let shown: Vec<bool> = cols[0].iter().map(|c| c.picture.is_some()).collect();
+    let at = shown.iter().position(|p| *p).unwrap();
+    assert_eq!((cols[0][at - 1].ch, cols[0][at + 1].ch), ('江', '潮'));
+    assert!(cols[0][at + 1].pos >= cols[0][at].pos + 0.9);
 }
 
 /// JLREQ vertical setting: 。」 and 」「 take a cell and a half, columns

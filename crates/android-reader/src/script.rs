@@ -128,6 +128,20 @@ impl ReaderBook {
         self.script.lock().ok().and_then(|s| s.direction)
     }
 
+    /// `text` in the script shown, while that is not the book's own.
+    pub(crate) fn in_shown_script(&self, text: &str) -> Option<String> {
+        let (direction, official) = {
+            let slot = self.script.lock().ok()?;
+            let shown = slot.conversion.as_ref().filter(|_| slot.shown)?;
+            (slot.direction??, shown.official)
+        };
+        let conv = hanconv::Converter::embedded_shared().ok()?;
+        let lines: Vec<&str> = text.lines().collect();
+        let shown =
+            hanconv::reader::convert_lines(conv, &lines, direction, style(official)).join("\n");
+        (shown.chars().count() == text.chars().count()).then_some(shown)
+    }
+
     /// The converted text of one chapter while the other script is shown.
     pub(crate) fn shown_text(&self, spine: u32, original_chars: usize) -> Option<String> {
         let slot = self.script.lock().ok()?;

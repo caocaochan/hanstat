@@ -94,8 +94,7 @@ impl VnSettings {
 pub fn build_vn_slides(chapter: &ChapterView, lang: Lang, settings: &VnSettings) -> Vec<VnSlide> {
     let blocks: Vec<VnBlock<'_, String>> = if !chapter.blocks.is_empty() {
         chapter
-            .blocks
-            .iter()
+            .leaves()
             .map(|block| match block {
                 ChapterBlock::Rule => VnBlock::Rule,
                 ChapterBlock::Image { path, .. } => VnBlock::Image(path.clone()),
@@ -218,10 +217,7 @@ mod tests {
         let ch = chapter_with(
             vec!["你好！".to_owned(), "Hello!".to_owned()],
             vec![
-                ChapterBlock::Image {
-                    path: "img/cg1.jpg".to_owned(),
-                    fit_page: true,
-                },
+                ChapterBlock::image("img/cg1.jpg", true),
                 ChapterBlock::Rule,
                 ChapterBlock::Paragraph {
                     para_idx: 0,

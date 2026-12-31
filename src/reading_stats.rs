@@ -1177,12 +1177,13 @@ pub fn deduplicate_sessions_once() -> bool {
 }
 
 /// Stable key identifying a stored session (real sync ID, or synthesized legacy key matching Progress).
-pub fn session_key(book_id: &str, sess: &Session, idx: usize) -> String {
+/// It doesn't depend on the sessions around it, which can be removed.
+pub fn session_key(book_id: &str, sess: &Session) -> String {
     sess.id
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .map(str::to_owned)
-        .unwrap_or_else(|| format!("legacy-{book_id}-{}-{idx}", sess.start))
+        .unwrap_or_else(|| format!("legacy-{book_id}-{}-{}", sess.start, sess.end))
 }
 
 fn session_day_in_book(sess: &Session, days: &BTreeMap<i32, Day>, day_start_hour: u32) -> i32 {
@@ -1235,16 +1236,17 @@ fn remove_sessions_from_book(
     let mut removed = Vec::new();
     let mut kept = Vec::with_capacity(book.sessions.len());
 
-    for (idx, sess) in book.sessions.drain(..).enumerate() {
+    for sess in book.sessions.drain(..) {
         let d_key = session_day_in_book(&sess, &book.days, day_start_hour);
         before_by_day.entry(d_key).or_default().add(&sess.totals);
-        let key = session_key(book_id, &sess, idx);
+        let key = session_key(book_id, &sess);
         let real_id = sess
             .id
             .as_deref()
             .filter(|s| !s.trim().is_empty())
             .map(str::to_owned);
-        let is_hit = targets.contains(&key) || real_id.as_deref().is_some_and(|id| targets.contains(id));
+        let is_hit =
+            targets.contains(&key) || real_id.as_deref().is_some_and(|id| targets.contains(id));
         if is_hit {
             removed_by_day.entry(d_key).or_default().add(&sess.totals);
             removed.push((real_id.clone().unwrap_or(key), real_id.is_some()));
@@ -3668,9 +3670,8 @@ pub fn merged_sessions_of_book(
     let raw: Vec<hanstat_stats::stats::RawBookSession> = book
         .sessions
         .iter()
-        .enumerate()
-        .map(|(idx, s)| hanstat_stats::stats::RawBookSession {
-            id: session_key(book_id, s, idx),
+        .map(|s| hanstat_stats::stats::RawBookSession {
+            id: session_key(book_id, s),
             start_secs: s.start,
             end_secs: s.end,
             totals: hanstat_stats::stats::SessionTotals {
@@ -5318,7 +5319,11 @@ mod tests {
         with(|st| {
             let b = st.books.get(&book_id).expect("book kept");
             assert_eq!(b.sessions.len(), 2);
-            assert!(b.sessions.iter().all(|s| s.id.as_deref() != Some("sess-tue-bad")));
+            assert!(
+                b.sessions
+                    .iter()
+                    .all(|s| s.id.as_deref() != Some("sess-tue-bad"))
+            );
             // Tuesday is completely removed; Monday, Wednesday, and pre-session Sunday stay intact.
             assert!(!b.days.contains_key(&tue_day));
             assert_eq!(b.days.get(&sun_day), Some(&sun_t));

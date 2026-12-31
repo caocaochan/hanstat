@@ -92,7 +92,6 @@ pub fn snapshot_from_knowledge(
     source_device: &str,
     source_name: &str,
     updated_at: u64,
-    cleared: bool,
 ) -> AnkiLangKnownSync {
     let mut mature = Vec::new();
     let mut young = Vec::new();
@@ -114,15 +113,13 @@ pub fn snapshot_from_knowledge(
     young.sort_unstable();
     learning.sort_unstable();
     new_words.sort_unstable();
-    let empty =
-        mature.is_empty() && young.is_empty() && learning.is_empty() && new_words.is_empty();
     AnkiLangKnownSync {
         updated_at,
         quality_tier: analyzer.quality_tier(),
         analyzer: analyzer.id().to_owned(),
         source_device: source_device.to_owned(),
         source_name: source_name.to_owned(),
-        cleared: cleared && empty,
+        cleared: false,
         mature,
         young,
         learning,
@@ -130,41 +127,27 @@ pub fn snapshot_from_knowledge(
     }
 }
 
-/// Record words freshly read from Desktop's local Anki collection for `lang`.
-/// Only overwrites an existing entry if it improves quality or updates words/timestamps
-/// cleanly (never lets a fallback extraction downgrade a synced Kiwi/LTP/Sudachi snapshot).
+/// This device's id and name in the words it writes.
+fn own_device() -> (String, String) {
+    DesktopIdentity::load_or_create().map_or_else(
+        |_| ("desktop".to_owned(), "Desktop".to_owned()),
+        |i| (i.device_id, i.device_name),
+    )
+}
+
+/// Record words freshly read from Desktop's local Anki collection for `lang`
+/// ([`AnkiKnownSync::record_own`]).
 pub fn record_local_anki_knowledge(lang: Lang, knowledge: &Knowledge, analyzer: AnalyzerKind) {
     if cfg!(test) {
         return;
     }
-    let identity = DesktopIdentity::load_or_create().ok();
-    let dev_id = identity
-        .as_ref()
-        .map(|i| i.device_id.clone())
-        .unwrap_or_else(|| "desktop".to_owned());
-    let dev_name = identity
-        .as_ref()
-        .map(|i| i.device_name.clone())
-        .unwrap_or_else(|| "Desktop".to_owned());
-    let now_ms = crate::sync_backend::now_unix_ms();
-    let incoming = snapshot_from_knowledge(knowledge, analyzer, &dev_id, &dev_name, now_ms, true);
+    let (id, name) = own_device();
+    let now = crate::sync_backend::now_unix_ms();
+    let read = snapshot_from_knowledge(knowledge, analyzer, &id, &name, now);
     let _g = STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = anki_known_store_path();
     let mut store = load_at(&path);
-    let tag = lang.tag().to_owned();
-    let same_words = store.by_lang.get(&tag).is_some_and(|cur| {
-        cur.mature == incoming.mature
-            && cur.young == incoming.young
-            && cur.learning == incoming.learning
-            && cur.new_words == incoming.new_words
-            && cur.cleared == incoming.cleared
-            && cur.effective_tier() == incoming.effective_tier()
-    });
-    if same_words {
-        return;
-    }
-    if lan::should_replace_anki_lang(store.by_lang.get(&tag), &incoming) {
-        store.by_lang.insert(tag, incoming);
+    if store.record_own(lang.tag(), read) {
         let _ = save_at(&path, &store);
     }
 }
@@ -185,17 +168,57 @@ pub fn merge_synced_into_knowledge(knowledge: &mut Knowledge, bucket: &AnkiLangK
     }
 }
 
-/// Look up the stored synced Anki snapshot for `lang`, if non-empty.
-pub fn synced_anki_for_lang(lang: Lang) -> Option<AnkiLangKnownSync> {
+/// Another device's Anki words for `lang`, if they count here
+/// ([`AnkiKnownSync::to_apply`]). `local_tier`: the analyzer that read this
+/// device's own Anki words for it, if it has any.
+pub fn synced_anki_for_lang(lang: Lang, local_tier: Option<u8>) -> Option<AnkiLangKnownSync> {
     if cfg!(test) {
         return None;
     }
-    let store = load_anki_known_store();
-    store
-        .by_lang
-        .get(lang.tag())
-        .filter(|b| !b.is_empty())
+    load_anki_known_store()
+        .to_apply(lang.tag(), &own_device().0, local_tier)
         .cloned()
+}
+
+/// What Settings says about the words of other devices.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SyncedAnkiSummary {
+    pub known: usize,
+    pub total: usize,
+    pub langs: usize,
+    pub source: Option<String>,
+}
+
+/// The summary, kept until the file changes: Settings asks on every frame, and
+/// the file holds every word.
+pub fn synced_anki_summary() -> SyncedAnkiSummary {
+    type Stamp = Option<(std::time::SystemTime, u64)>;
+    static KEPT: Mutex<Option<(Stamp, SyncedAnkiSummary)>> = Mutex::new(None);
+    let stamp: Stamp = std::fs::metadata(anki_known_store_path())
+        .ok()
+        .and_then(|m| Some((m.modified().ok()?, m.len())));
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, summary)) = kept.as_ref()
+        && *at == stamp
+    {
+        return summary.clone();
+    }
+    let store = load_anki_known_store();
+    let device = own_device().0;
+    let mut summary = SyncedAnkiSummary::default();
+    let mut latest = 0;
+    for (_, b) in store.from_others(&device) {
+        summary.known += b.known_words_count();
+        summary.total += b.total_words();
+        summary.langs += 1;
+        let name = b.source_name.trim();
+        if !name.is_empty() && b.updated_at >= latest {
+            latest = b.updated_at;
+            summary.source = Some(name.to_owned());
+        }
+    }
+    *kept = Some((stamp, summary.clone()));
+    summary
 }
 
 /// Merge an incoming `AnkiKnownSync` received via LAN, Dropbox, or backup.
@@ -216,10 +239,14 @@ pub fn merge_remote_anki_known(incoming: &AnkiKnownSync) -> bool {
     }
 }
 
-/// Clear all stored synced Anki known words (user action from Settings).
+/// Forget the Anki words of other devices (user action from Settings). They
+/// come back once such a device reads Anki anew.
 pub fn clear_synced_anki_known() {
     let _g = STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let _ = std::fs::remove_file(anki_known_store_path());
+    let path = anki_known_store_path();
+    let mut store = load_at(&path);
+    store.dismiss_others(&own_device().0, crate::sync_backend::now_unix_ms());
+    let _ = save_at(&path, &store);
 }
 
 /// Export Desktop's current `AnkiKnownSync` for LAN, Dropbox, or backup.
@@ -234,15 +261,7 @@ pub fn export_desktop_anki_known(known_settings: &known::Settings) -> Option<Ank
         && let Ok(col) = Collection::open(&col_path)
     {
         col.sort_sources(&mut anki_settings);
-        let identity = DesktopIdentity::load_or_create().ok();
-        let dev_id = identity
-            .as_ref()
-            .map(|i| i.device_id.clone())
-            .unwrap_or_else(|| "desktop".to_owned());
-        let dev_name = identity
-            .as_ref()
-            .map(|i| i.device_name.clone())
-            .unwrap_or_else(|| "Desktop".to_owned());
+        let (dev_id, dev_name) = own_device();
         let now_ms = crate::sync_backend::now_unix_ms();
 
         let _g = STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -251,7 +270,8 @@ pub fn export_desktop_anki_known(known_settings: &known::Settings) -> Option<Ank
         let mut dirty = false;
 
         for lang in Lang::ALL {
-            let has_source = anki_settings.sources.is_none() || anki_settings.source(lang).is_some();
+            let has_source =
+                anki_settings.sources.is_none() || anki_settings.source(lang).is_some();
             let analyzer = desktop_anki_analyzer(lang);
             let seg_kind = match analyzer {
                 AnalyzerKind::Kiwi | AnalyzerKind::KoreanFallback => SegmenterKind::Kiwi,
@@ -264,57 +284,28 @@ pub fn export_desktop_anki_known(known_settings: &known::Settings) -> Option<Ank
                 let seg_words = crate::stats_engine::user_words_for(lang, known_settings);
                 let seg = SegConfig::for_lang(seg_kind, lang, &seg_words);
                 match col.knowledge(&anki_settings, &seg) {
-                    Ok(ak) => {
-                        snapshot_from_knowledge(&ak, analyzer, &dev_id, &dev_name, now_ms, true)
-                    }
+                    Ok(ak) => snapshot_from_knowledge(&ak, analyzer, &dev_id, &dev_name, now_ms),
                     Err(_) => continue,
                 }
             } else {
-                // Language has no Anki source selected on this live Anki desktop.
-                // Only clear if this same device previously authored this language.
-                let tag = lang.tag();
-                if store
-                    .by_lang
-                    .get(tag)
-                    .is_some_and(|cur| cur.source_device == dev_id && !cur.is_empty())
-                {
-                    AnkiLangKnownSync {
-                        updated_at: now_ms,
-                        quality_tier: analyzer.quality_tier(),
-                        analyzer: analyzer.id().to_owned(),
-                        source_device: dev_id.clone(),
-                        source_name: dev_name.clone(),
-                        cleared: true,
-                        ..Default::default()
-                    }
-                } else {
-                    continue;
+                AnkiLangKnownSync {
+                    updated_at: now_ms,
+                    quality_tier: analyzer.quality_tier(),
+                    analyzer: analyzer.id().to_owned(),
+                    source_device: dev_id.clone(),
+                    source_name: dev_name.clone(),
+                    ..Default::default()
                 }
             };
-            let tag = lang.tag().to_owned();
-            let same_words = store.by_lang.get(&tag).is_some_and(|cur| {
-                cur.mature == snap.mature
-                    && cur.young == snap.young
-                    && cur.learning == snap.learning
-                    && cur.new_words == snap.new_words
-                    && cur.cleared == snap.cleared
-                    && cur.effective_tier() == snap.effective_tier()
-            });
-            if !same_words && lan::should_replace_anki_lang(store.by_lang.get(&tag), &snap) {
-                store.by_lang.insert(tag, snap);
-                dirty = true;
-            }
+            dirty |= store.record_own(lang.tag(), snap);
         }
         if dirty {
             let _ = save_at(&path, &store);
         }
-        lan::sanitize_anki_known(&mut store);
-        return store.any().then_some(store);
+        return store.for_sync();
     }
 
-    let mut store = load_anki_known_store();
-    lan::sanitize_anki_known(&mut store);
-    store.any().then_some(store)
+    load_anki_known_store().for_sync()
 }
 
 use hanstat::android_lan_core::peers::DesktopIdentity;

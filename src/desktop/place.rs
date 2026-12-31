@@ -93,6 +93,7 @@ impl ChapterView {
     /// How much is counted up to the end of the first `blocks` blocks.
     pub fn counted_through_blocks(&self, blocks: usize) -> u64 {
         let shown = self.blocks.iter().take(blocks).rev();
+        let shown = shown.flat_map(|b| self.leaves_of(b).rev());
         let last = shown.filter_map(paragraph_of).next();
         last.map_or(0, |para| {
             self.counted_before(self.source_for_para_byte(para, usize::MAX))
@@ -122,7 +123,7 @@ pub fn page_start(ch: &ChapterView, pages: &[PageSlice], page: usize) -> Option<
     }
     let page = pages.get(page)?;
     let mut heading = None;
-    for item in &page.items {
+    for item in page.leaves() {
         match item {
             PageItem::Paragraph {
                 para_idx,

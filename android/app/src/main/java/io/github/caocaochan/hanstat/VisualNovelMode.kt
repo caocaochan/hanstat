@@ -259,7 +259,7 @@ internal fun buildVnSlides(chapter: ReaderChapter, settings: VnSettings): List<V
     fun emitImagesBefore(offset: Int) {
         while (imgCursor < illustrations.size && illustrations[imgCursor].offset <= offset) {
             val art = illustrations[imgCursor++]
-            if (!art.bitmap.isRecycled && !art.inline) {
+            if (!art.bitmap.isRecycled && art.lineWidth <= 0f) {
                 val imageIndex = images.size.toUInt()
                 images.add(art.bitmap to art.offset)
                 blocks.add(VnChapterBlock.Image(imageIndex))

@@ -577,27 +577,15 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
         return parts
     }
 
-    fun deleteSession(sessionId: String) {
-        writableDatabase.delete("sessions", "id = ? OR id LIKE ?", arrayOf(sessionId, "${sessionId}_d%"))
-    }
-
-    fun deleteSessions(sessionIds: Collection<String>): Boolean {
-        if (sessionIds.isEmpty()) return false
-        var changed = false
-        val db = writableDatabase
-        db.beginTransaction()
-        try {
-            for (sid in sessionIds) {
-                if (sid.isBlank()) continue
-                if (db.delete("sessions", "id = ? OR id LIKE ?", arrayOf(sid, "${sid}_d%")) > 0) {
-                    changed = true
-                }
-            }
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
+    /** Removes a live session with its parts on later days. Returns the ids of all of them. */
+    fun deleteSession(sessionId: String): List<String> {
+        val which = "id = ? OR id LIKE ?"
+        val args = arrayOf(sessionId, "${sessionId}_d%")
+        val parts = readableDatabase.rawQuery("SELECT id FROM sessions WHERE $which", args).use { rows ->
+            buildList { while (rows.moveToNext()) add(rows.getString(0)) }
         }
-        return changed
+        writableDatabase.delete("sessions", which, args)
+        return (parts + sessionId).distinct()
     }
 
     /** Delete only the exact session rows named in [sessionIds] (without LIKE-expanding split days). */

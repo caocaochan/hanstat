@@ -42,6 +42,10 @@ impl From<uniffi::UnexpectedUniFFICallbackError> for ReaderError {
 
 static MORPHOLOGY: RwLock<Option<Arc<dyn KoreanMorphology>>> = RwLock::new(None);
 
+/// Held by tests that set it or need it unset: they run at the same time.
+#[cfg(test)]
+pub(crate) static MORPHOLOGY_IN_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Lend Kiwi to Korean analysis once its model is loaded, or take it back.
 #[uniffi::export]
 pub fn set_korean_morphology(morphology: Option<Arc<dyn KoreanMorphology>>) {

@@ -603,6 +603,7 @@ impl CardView {
                 valign: u8::from(s.sup) + 2 * u8::from(s.sub && !s.sup),
                 font_family: mono.then(|| MONO.into()),
                 object: wide,
+                picture: 0,
                 ..Default::default()
             });
         }

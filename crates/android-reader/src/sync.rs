@@ -777,8 +777,9 @@ pub fn sync_merge_anki_known_json(
 
 /// Extract Android's local AnkiDroid words using the same `anki_words` pipeline as
 /// `VocabMatcher`, tag each language with Android's true local analyzer quality tier,
-/// and merge with `existing_json` so a non-Kiwi device never downgrades a synced PC
-/// Kiwi snapshot.
+/// and store them in `existing_json` (`AnkiKnownSync::record_own`): a language whose
+/// decks are no longer chosen is cleared if this device wrote it, and a non-Kiwi device
+/// never downgrades a synced PC Kiwi snapshot.
 #[uniffi::export]
 pub fn sync_build_local_anki_known_json(
     input: crate::vocab::VocabSnapshotInput,
@@ -812,9 +813,6 @@ pub fn sync_build_local_anki_known_json(
 
     for lang in Lang::ALL {
         let entries = &extracted[lang];
-        if entries.is_empty() {
-            continue;
-        }
         let mut best: BTreeMap<String, Status> = BTreeMap::new();
         for (w, st) in entries {
             let trimmed = w.trim();
@@ -851,13 +849,63 @@ pub fn sync_build_local_anki_known_json(
             learning,
             new_words,
         };
-        let tag = lang.tag().to_owned();
-        if lan::should_replace_anki_lang(store.by_lang.get(&tag), &candidate) {
-            store.by_lang.insert(tag, candidate);
-        }
+        store.record_own(lang.tag(), candidate);
     }
     lan::sanitize_anki_known(&mut store);
     serde_json::to_string(&store).map_err(json_err)
+}
+
+/// The languages whose synced Anki words count here, by the shared rule
+/// (`AnkiKnownSync::to_apply`). `own_langs`: those this device has Anki words for.
+#[uniffi::export]
+pub fn sync_anki_known_langs_to_apply(
+    store_json: String,
+    device_id: String,
+    own_langs: Vec<String>,
+) -> Vec<String> {
+    use hanstat_reading_core::lang::Lang;
+    let store: lan::AnkiKnownSync = serde_json::from_str(&store_json).unwrap_or_default();
+    Lang::ALL
+        .into_iter()
+        .filter(|l| {
+            let own = own_langs.iter().any(|o| o == l.tag());
+            let tier = own.then(|| {
+                crate::analysis::local_analyzer_kind(*l, None)
+                    .0
+                    .quality_tier()
+            });
+            store.to_apply(l.tag(), &device_id, tier).is_some()
+        })
+        .map(|l| l.tag().to_owned())
+        .collect()
+}
+
+/// Forget the Anki words of other devices (`AnkiKnownSync::dismiss_others`).
+#[uniffi::export]
+pub fn sync_dismiss_anki_known_json(store_json: String, device_id: String, now_ms: u64) -> String {
+    let mut store: lan::AnkiKnownSync = serde_json::from_str(&store_json).unwrap_or_default();
+    store.dismiss_others(&device_id, now_ms);
+    serde_json::to_string(&store).unwrap_or_default()
+}
+
+/// The stored words as other devices get them, or nothing.
+#[uniffi::export]
+pub fn sync_anki_known_for_sync_json(store_json: String) -> Option<String> {
+    let store: lan::AnkiKnownSync = serde_json::from_str(&store_json).ok()?;
+    serde_json::to_string(&store.for_sync()?).ok()
+}
+
+/// The analyses on Dropbox that no device names any more
+/// (`analysis::obsolete_analysis_paths`). `listed_ms`: when each was uploaded.
+#[uniffi::export]
+pub fn dropbox_obsolete_analysis_paths(
+    listed: Vec<String>,
+    listed_ms: Vec<u64>,
+    kept: Vec<String>,
+    now_ms: u64,
+) -> Vec<String> {
+    let listed: Vec<(String, u64)> = listed.into_iter().zip(listed_ms).collect();
+    hanstat_sync::analysis::obsolete_analysis_paths(&listed, &kept, now_ms)
 }
 
 /// Compare two `AnalysisMeta` JSON strings using the shared quality-wins precedence rule.

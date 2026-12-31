@@ -10,7 +10,9 @@
 //! - Higher-quality analyzers (Kiwi > KoreanFallback, LTP > Jieba, Sudachi > JapaneseFallback)
 //!   always beat lesser local fallbacks symmetrically across Desktop and Android.
 
-use hanstat_reading_core::analysis_quality::{AnalyzerKind, compare_analysis_precedence};
+use hanstat_reading_core::analysis_quality::{
+    AnalyzerKind, TIER_FULL, compare_analysis_precedence,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::cmp::Ordering;
@@ -64,6 +66,9 @@ pub struct AnalysisMeta {
     /// Authoring platform (`"desktop"` or `"android"`).
     #[serde(default, skip_serializing_if = "is_empty_str")]
     pub source_platform: String,
+    /// The authoring device's id, to tell its own analyses from received ones.
+    #[serde(default, skip_serializing_if = "is_empty_str")]
+    pub source_device: String,
 }
 
 impl AnalysisMeta {
@@ -97,6 +102,32 @@ impl AnalysisMeta {
         )
     }
 
+    /// Whether to use this analysis instead of analysing the book here. Only a
+    /// better analyzer than `local_tier` counts: this device's own analysis has
+    /// the user's names and word lists in it, an equal one from elsewhere does
+    /// not. `chosen` is true when the user picked the lesser analyzer although
+    /// a better one is installed; then nothing overrules them.
+    pub fn beats_local(
+        &self,
+        lang: &str,
+        encoding: &str,
+        local_tier: u8,
+        chosen: bool,
+        device: &str,
+    ) -> bool {
+        // What this device made with a full analyzer and an extra (the LLM
+        // review) since turned off is out of date, not better.
+        let own_extra = self.is_from(device) && local_tier >= TIER_FULL;
+        !chosen
+            && !own_extra
+            && self.matches_book(lang, encoding)
+            && self.effective_tier() > local_tier
+    }
+
+    fn is_from(&self, device: &str) -> bool {
+        !device.is_empty() && self.source_device == device
+    }
+
     /// True if `self` is strictly preferred over `other`.
     pub fn beats(&self, other: &Self) -> bool {
         self.cmp_precedence(other) == Ordering::Greater
@@ -117,12 +148,10 @@ impl AnalysisMeta {
             return false;
         }
         let norm = |e: &str| {
-            let t = e.trim().to_ascii_lowercase();
-            if t.is_empty() || t == "auto" {
-                String::new()
-            } else {
-                t
-            }
+            // The platforms spell them differently: `windows1252`, `windows-1252`.
+            let mut t = e.to_ascii_lowercase();
+            t.retain(|c| c.is_ascii_alphanumeric());
+            if t == "auto" { String::new() } else { t }
         };
         norm(&self.encoding) == norm(encoding)
     }
@@ -151,6 +180,8 @@ pub fn is_valid_analysis_meta(meta: &AnalysisMeta) -> bool {
         && !meta.model_version.chars().any(char::is_control)
         && meta.source_platform.len() <= 32
         && !meta.source_platform.chars().any(char::is_control)
+        && meta.source_device.len() <= 128
+        && !meta.source_device.chars().any(char::is_control)
 }
 
 /// One non-navigation section of a book's portable analysis.
@@ -200,6 +231,9 @@ pub struct SyncedBookAnalysis {
     /// Names automatically discovered/forced during segmentation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub auto_names: Vec<String>,
+    /// Suggested names the authoring device left out of the book's difficulty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recommended_names: Vec<String>,
     /// Extraction / script folding / normalization notes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
@@ -229,8 +263,11 @@ impl StringInterner {
         i
     }
 
+    /// In the order of the words, so that the same counts make the same file.
     pub fn push_pairs<'a>(&mut self, pairs: impl IntoIterator<Item = (&'a str, u32)>) -> Vec<u32> {
-        let mut out = Vec::new();
+        let mut pairs: Vec<_> = pairs.into_iter().collect();
+        pairs.sort_unstable();
+        let mut out = Vec::with_capacity(pairs.len() * 2);
         for (k, n) in pairs {
             if n > 0 && !k.is_empty() {
                 out.push(self.id(k));
@@ -343,10 +380,36 @@ pub fn decode_synced_analysis(bytes: &[u8]) -> Result<SyncedBookAnalysis, String
     Ok(parsed)
 }
 
-/// Read only the validated metadata from a `.zst` analysis file on disk.
+/// Read only the metadata from a `.zst` analysis file on disk. It is the first
+/// thing in the file, so the counts after it (megabytes for a novel, and every
+/// sync asks for every book) stay packed. Files are checked when written.
 pub fn read_analysis_meta(path: &Path) -> Option<AnalysisMeta> {
     let bytes = std::fs::read(path).ok()?;
-    decode_synced_analysis(&bytes).ok().map(|a| a.meta)
+    let Some(mut meta) = peek_meta(bytes.as_slice()) else {
+        return decode_synced_analysis(&bytes).ok().map(|a| a.meta);
+    };
+    meta.hash = content_hash_16(&bytes);
+    meta.bytes = bytes.len() as u64;
+    is_valid_analysis_meta(&meta).then_some(meta)
+}
+
+/// As [`read_analysis_meta`], without `hash` and `bytes`: reads the start of
+/// the file only.
+pub fn read_analysis_head(path: &Path) -> Option<AnalysisMeta> {
+    peek_meta(std::fs::File::open(path).ok()?)
+}
+
+fn peek_meta(file: impl Read) -> Option<AnalysisMeta> {
+    const START: &[u8] = b"{\"meta\":";
+    let mut head = Vec::new();
+    let decoder = zstd::stream::read::Decoder::new(file).ok()?;
+    decoder.take(8 * 1024).read_to_end(&mut head).ok()?;
+    let mut meta = serde_json::Deserializer::from_slice(head.strip_prefix(START)?)
+        .into_iter::<AnalysisMeta>()
+        .next()?
+        .ok()?;
+    meta.quality_tier = meta.effective_tier();
+    (meta.format == ANALYSIS_FORMAT_VERSION).then_some(meta)
 }
 
 /// Read and decode a full `.zst` analysis file on disk.
@@ -367,6 +430,62 @@ pub fn save_synced_analysis_if_better(
     {
         return Ok((false, existing));
     }
+    write_analysis(path, compressed_bytes)?;
+    Ok((true, incoming.meta))
+}
+
+/// Store the analysis this device (`meta.source_device`) just made. It replaces
+/// the device's own earlier one even from a higher tier (the LLM review was
+/// turned off), unless only the fallback analyzer made it. With the same counts
+/// the stored file stays, whoever made it, so nothing is sent again.
+pub fn save_own_analysis(path: &Path, analysis: &SyncedBookAnalysis) -> Result<bool, String> {
+    let (bytes, meta) = encode_synced_analysis(analysis)?;
+    if let Some(existing) = read_analysis_meta(path) {
+        let own = existing.is_from(&meta.source_device) && meta.effective_tier() >= TIER_FULL;
+        if !own && !meta.beats(&existing) {
+            return Ok(false);
+        }
+        if existing.effective_tier() == meta.effective_tier()
+            && existing.model_version == meta.model_version
+            && existing.matches_book(&meta.lang, &meta.encoding)
+            && let Some(stored) = read_synced_analysis(path)
+            && stored.strings == analysis.strings
+            && stored.sections == analysis.sections
+            && stored.auto_names == analysis.auto_names
+            && stored.recommended_names == analysis.recommended_names
+        {
+            return Ok(false);
+        }
+    }
+    write_analysis(path, &bytes)?;
+    Ok(true)
+}
+
+/// The Dropbox analyses nobody refers to any more. `listed`: every file in the
+/// analysis folder with its upload time; `kept`: the paths all devices name.
+/// One uploaded in the last day may belong to a device that has yet to say so.
+pub fn obsolete_analysis_paths(
+    listed: &[(String, u64)],
+    kept: &[String],
+    now_ms: u64,
+) -> Vec<String> {
+    const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+    let kept: std::collections::BTreeSet<String> =
+        kept.iter().map(|p| p.to_ascii_lowercase()).collect();
+    listed
+        .iter()
+        .filter(|(path, at)| {
+            let lower = path.to_ascii_lowercase();
+            lower.starts_with("/analysis/")
+                && lower.ends_with(".zst")
+                && !kept.contains(&lower)
+                && at.saturating_add(DAY_MS) < now_ms
+        })
+        .map(|(path, _)| path.clone())
+        .collect()
+}
+
+fn write_analysis(path: &Path, compressed_bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("Create synced-analysis dir: {e}"))?;
     }
@@ -378,7 +497,7 @@ pub fn save_synced_analysis_if_better(
             .map_err(|e| format!("Write synced analysis: {e}"))?;
         let _ = std::fs::remove_file(&tmp);
     }
-    Ok((true, incoming.meta))
+    Ok(())
 }
 
 #[cfg(test)]
@@ -402,10 +521,12 @@ mod tests {
                 model_version: version.into(),
                 analyzed_at: at,
                 source_platform: "desktop".into(),
+                source_device: "pc".into(),
             },
             book_id: "a".repeat(64),
             variant: String::new(),
             auto_names: vec!["주연".into()],
+            recommended_names: Vec::new(),
             notes: vec!["Kiwi note".into()],
             strings: it.into_strings(),
             sections: vec![SyncedSection {
@@ -456,5 +577,65 @@ mod tests {
         assert_eq!(kept2.analyzed_at, 2_000);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn metadata_is_read_without_the_counts() {
+        let (bytes, meta) =
+            encode_synced_analysis(&sample(AnalyzerKind::Kiwi, "0.26.0", 1)).unwrap();
+        let head = AnalysisMeta {
+            hash: String::new(),
+            bytes: 0,
+            ..meta
+        };
+        assert_eq!(peek_meta(bytes.as_slice()), Some(head));
+        assert_eq!(peek_meta(b"junk".as_slice()), None);
+    }
+
+    #[test]
+    fn equal_analyses_never_replace_local_ones() {
+        let mut meta = sample(AnalyzerKind::Ltp, "ltp", 1).meta;
+        meta.lang = "zh".into();
+        meta.encoding = "windows-1252".into();
+        assert!(meta.beats_local("zh", "windows1252", 10, false, "phone"));
+        assert!(!meta.beats_local("zh", "windows1252", 30, false, "phone"));
+        assert!(!meta.beats_local("zh", "windows1252", 10, true, "phone"));
+        assert!(!meta.beats_local("zh", "utf-8", 10, false, "phone"));
+        // The LLM review: another computer's counts, this one's is out of date.
+        meta.quality_tier = 40;
+        assert!(meta.beats_local("zh", "windows1252", 30, false, "phone"));
+        assert!(!meta.beats_local("zh", "windows1252", 30, false, "pc"));
+        assert!(meta.beats_local("zh", "windows1252", 10, false, "pc"));
+    }
+
+    #[test]
+    fn own_replaces_own() {
+        let dir = std::env::temp_dir().join(format!("yedu-own-an-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("book.zst");
+        let mut reviewed = sample(AnalyzerKind::LtpLlm, "ltp-llm", 1);
+        assert!(save_own_analysis(&path, &reviewed).unwrap());
+        // Only the time differs: the file and its hash stay.
+        reviewed.meta.analyzed_at = 5;
+        assert!(!save_own_analysis(&path, &reviewed).unwrap());
+        assert_eq!(read_analysis_meta(&path).unwrap().analyzed_at, 1);
+        let plain = sample(AnalyzerKind::Ltp, "ltp", 6);
+        assert!(save_own_analysis(&path, &plain).unwrap());
+        assert!(!save_own_analysis(&path, &sample(AnalyzerKind::Jieba, "", 7)).unwrap());
+        assert_eq!(read_analysis_meta(&path).unwrap().analyzer, "ltp");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_old_unnamed_uploads_are_obsolete() {
+        let day = 24 * 60 * 60 * 1000;
+        let listed = [
+            ("/analysis/a/1.zst".to_owned(), 0),
+            ("/analysis/a/2.zst".to_owned(), 0),
+            ("/analysis/a/3.zst".to_owned(), 2 * day),
+        ];
+        let kept = ["/Analysis/A/2.zst".to_owned()];
+        let gone = obsolete_analysis_paths(&listed, &kept, 2 * day);
+        assert_eq!(gone, ["/analysis/a/1.zst"]);
     }
 }

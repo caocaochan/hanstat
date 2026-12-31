@@ -596,6 +596,7 @@ internal class DropboxSyncModel(
         } else {
             emptyList()
         }
+        val analysesListed = analysisFiles != null
         val cloudAnalyses = analysisFiles.orEmpty().associateBy { it.path.lowercase() }
         val cloudAnalysisPaths = cloudAnalyses.keys.toHashSet()
         var booksDownloaded = 0
@@ -1084,7 +1085,7 @@ internal class DropboxSyncModel(
                 !audioListed -> before?.audioPacks.orEmpty()
                 else -> mergedAudioPacks[book.id]?.values?.toList().orEmpty().take(DropboxMaxAudioPacksPerBook)
             }
-            val analysisMeta = if (prefs.bookAnalysis) {
+            val analysisMeta = if (prefs.bookAnalysis && !analysesListed) before?.analysisMetaJson else if (prefs.bookAnalysis) {
                 val localMeta = library.readSyncedAnalysisMeta(book.id)
                 if (localMeta != null) {
                     val hash = localMeta.optString("hash", "")
@@ -1185,6 +1186,19 @@ internal class DropboxSyncModel(
             quietly { dropbox.delete(ownExtraPath) }
         }
         dropbox.put(ownPath, uploadBytes)
+        // Analyses replaced by newer ones, or of books deleted everywhere. Only when every device's
+        // list was read: what one of them names is in use.
+        if (prefs.bookAnalysis && analysesListed && allRead) {
+            val kept = (remotes + stateToUpload).flatMap { device ->
+                device.books.values.mapNotNull { b ->
+                    b.analysisMetaJson?.optString("hash")?.takeIf { it.isNotEmpty() }?.let { DropboxSyncClient.cloudAnalysisPath(b.id, it) }
+                }
+            }
+            val files = analysisFiles.orEmpty()
+            io.github.caocaochan.hanstat.readerbridge.dropboxObsoleteAnalysisPaths(
+                files.map { it.path }, files.map { it.serverMs }, kept, System.currentTimeMillis().toULong(),
+            ).forEach { path -> quietly { dropbox.delete(path) } }
+        }
         if (exportedPlaceRevisions.isNotEmpty()) {
             withContext(Dispatchers.Main) {
                 for ((bookId, rev) in exportedPlaceRevisions) {

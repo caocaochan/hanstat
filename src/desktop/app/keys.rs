@@ -129,8 +129,9 @@ impl YeduApp {
                 && self.vocab_page == VocabPage::Notes
                 && (self.notes.confirm_delete.is_some() || self.notes.editing.is_some())
             {
-                self.notes.confirm_delete = None;
-                self.notes.editing = None;
+                if self.notes.confirm_delete.take().is_none() {
+                    self.notes.editing = None;
+                }
                 self.focus_handle.focus(window);
                 cx.notify();
             } else if self.active_modal.is_some() {
@@ -651,7 +652,7 @@ impl YeduApp {
                 .reader_pages_cache
                 .get(open.current_page)
                 .and_then(|p| {
-                    p.items.iter().find_map(|it| match it {
+                    p.leaves().find_map(|it| match it {
                         crate::reader_state::PageItem::Paragraph {
                             para_idx, spoiler, ..
                         } if !*spoiler => ch.paragraphs.get(*para_idx).cloned(),
@@ -661,7 +662,8 @@ impl YeduApp {
             ReaderLayoutMode::ContinuousScroll => {
                 self.reader_scroll_list.as_ref().and_then(|(_, ls)| {
                     let top_ix = ls.logical_scroll_top().item_ix.saturating_sub(1);
-                    ch.blocks.iter().skip(top_ix).find_map(|b| match b {
+                    let shown = ch.blocks.iter().skip(top_ix);
+                    shown.flat_map(|b| ch.leaves_of(b)).find_map(|b| match b {
                         crate::store::ChapterBlock::Paragraph { para_idx, .. } => {
                             ch.paragraphs.get(*para_idx).cloned()
                         }

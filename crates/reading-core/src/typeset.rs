@@ -437,6 +437,66 @@ pub struct Composed {
     pub fits: Vec<Fit>,
 }
 
+/// The font size of an initial over `lines` lines, and its baseline below the top of
+/// the first. An ideograph fills them from the top of the first line's characters to
+/// the bottom of the last one's; a letter goes from the first line's capital height
+/// to the last one's baseline (CSS Inline 3 §6, `initial-letter-align`).
+/// `baseline`: that of the first line.
+pub fn drop_cap(
+    ideographic: bool,
+    lines: usize,
+    line_h: f32,
+    em: f32,
+    baseline: f32,
+) -> (f32, f32) {
+    let below = lines.saturating_sub(1) as f32 * line_h;
+    if ideographic {
+        let size = below + em;
+        (size, (line_h - em) / 2.0 + size * 0.88)
+    } else {
+        (below / 0.7 + em, baseline + below)
+    }
+}
+
+/// A cell that is no character but a small picture in the line. It stays with what is
+/// before it, so that a note's mark or a rare character drawn as a picture never begins
+/// a line, unless a space parts them.
+pub const OBJECT: char = '\u{FFFC}';
+
+/// How many of the remaining lines of a paragraph go on a page (or columns of vertical
+/// text) with room for `fit`. `hyphens`: for each line, whether it ends in a hyphen.
+/// Not one line alone on either page (CSS `orphans: 2; widows: 2`, CLREQ §7.1.2), and no
+/// hyphen before the page is turned (`latinreq` §5.5) where one line less avoids it.
+/// `first`: the paragraph begins with them. `together`: lines at its start that stay on
+/// one page. `0`: none, the next page takes them.
+pub fn lines_for_page(
+    hyphens: &[bool],
+    fit: usize,
+    first: bool,
+    together: usize,
+    page_empty: bool,
+) -> usize {
+    if hyphens.len() <= fit {
+        return hyphens.len();
+    }
+    let mut k = fit;
+    if hyphens.len() - k == 1 {
+        k = k.saturating_sub(1);
+    }
+    let least = if first { together.max(2) } else { 1 };
+    if k > least && hyphens[k - 1] && !hyphens[k - 2] {
+        k -= 1;
+    }
+    if k < least {
+        k = 0;
+    }
+    if page_empty {
+        k.max(fit.min(1)).max(1)
+    } else {
+        k
+    }
+}
+
 /// Compose `cells` into lines `width` wide, the first indented by `indent`
 /// (not when it starts with an ideographic space and `indent >= 0`). `em` is
 /// the paragraph's font size. `keep`: cell ranges never broken or stretched
@@ -798,11 +858,13 @@ pub fn vertical_runs_bytes(text: &str) -> Vec<(Range<usize>, VerticalRun)> {
         // trailing sentence punctuation like `12!` swallow a 2-digit TCY, but DO keep
         // decimal/thousands/percent numbers (`49.50`, `12.5%`, `75%`, `12,345`) as one
         // cohesive sideways run instead of splitting the leading 2 digits into TCY.
-        let part_of_compound_number = (i > 0 && matches!(clusters[i - 1].2, "." | ","))
-            || (i + 2 < n && matches!(clusters[i + 2].2, "%" | "‰"))
-            || (i + 3 < n
-                && matches!(clusters[i + 2].2, "." | ",")
-                && is_ascii_digit(clusters[i + 3].2));
+        let after_digit = |k: usize| k > 0 && is_ascii_digit(clusters[k - 1].2);
+        let part_of_compound_number =
+            (i > 0 && matches!(clusters[i - 1].2, "." | ",") && after_digit(i - 1))
+                || (i + 2 < n && matches!(clusters[i + 2].2, "%" | "‰"))
+                || (i + 3 < n
+                    && matches!(clusters[i + 2].2, "." | ",")
+                    && is_ascii_digit(clusters[i + 3].2));
         if is_ascii_digit(g)
             && i + 1 < n
             && is_ascii_digit(clusters[i + 1].2)
@@ -822,6 +884,19 @@ pub fn vertical_runs_bytes(text: &str) -> Vec<(Range<usize>, VerticalRun)> {
         {
             out.push((clusters[i].0..clusters[i + 1].1, VerticalRun::Across));
             i += 2;
+            continue;
+        }
+
+        // Punctuation right before a number, with no digit on its other side (`好,12月`), is
+        // no part of it.
+        if matches!(g, "." | ",")
+            && !after_digit(i)
+            && i + 1 < n
+            && is_ascii_digit(clusters[i + 1].2)
+            && (i == 0 || !is_western_letter_or_digit(clusters[i - 1].2))
+        {
+            out.push((clusters[i].0..clusters[i].1, VerticalRun::Sideways));
+            i += 1;
             continue;
         }
 
@@ -1008,8 +1083,12 @@ fn can_break_at(cells: &[Cell], at: usize, opts: Opts, keep: &[Range<usize>]) ->
     if a == ' ' || a == '\u{3000}' {
         return true;
     }
-    if no_start_for(b, opts) || NO_END.contains(a) {
+    if no_start_for(b, opts) || NO_END.contains(a) || b == OBJECT {
         return false;
+    }
+    if a == OBJECT {
+        let words_only = opts.korean.is_some_and(|ko| !ko.syllables());
+        return !words_only && (cjk(b) || at >= 2 && cjk(cells[at - 2].ch));
     }
     // Currency prefix before digit/Hanja (JLREQ cl-12, CLREQ §6.1.2.2, KLREQ cl13).
     if CURRENCY_PREFIX.contains(a) && (is_digit(b) || chars::is_han(b)) {
@@ -2208,6 +2287,46 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_stays_with_the_character_before_it() {
+        let text = "他说\u{FFFC}这句话之后就走了\u{FFFC}。";
+        let cells: Vec<Cell> = (text.chars())
+            .map(|ch| Cell {
+                ch,
+                w: 10.0,
+                em: 10.0,
+                punct: None,
+            })
+            .collect();
+        for width in 3..9 {
+            let c = compose(&cells, width as f32 * 10.0, 0.0, 10.0, Opts::default(), &[]);
+            for l in &c.lines {
+                assert_ne!(cells[l.start].ch, OBJECT, "{width}: {:?}", c.lines);
+            }
+        }
+        // It breaks after a picture as after a character.
+        let c = compose(&cells, 30.0, 0.0, 10.0, Opts::default(), &[]);
+        assert_eq!(c.lines[1].start, 3);
+    }
+
+    #[test]
+    fn a_page_leaves_no_line_alone() {
+        let lines = |marks: &str| marks.chars().map(|c| c == '-').collect::<Vec<bool>>();
+        // All of it fits.
+        assert_eq!(lines_for_page(&lines("..-."), 4, true, 0, false), 4);
+        // Not one line alone on the next page, nor on this one.
+        assert_eq!(lines_for_page(&lines("....."), 4, true, 0, false), 3);
+        assert_eq!(lines_for_page(&lines("....."), 1, true, 0, false), 0);
+        assert_eq!(lines_for_page(&lines("..."), 2, true, 0, false), 0);
+        // The rest of a paragraph from the page before may be one line.
+        assert_eq!(lines_for_page(&lines("....."), 1, false, 0, true), 1);
+        // The page does not end on a hyphen where a line less avoids it.
+        assert_eq!(lines_for_page(&lines("..-.."), 3, true, 0, false), 2);
+        assert_eq!(lines_for_page(&lines(".-..."), 2, true, 0, false), 2);
+        // An empty page always takes something.
+        assert_eq!(lines_for_page(&lines("..."), 0, true, 0, true), 1);
+    }
+
+    #[test]
     fn never_hangs_period_at_line_start() {
         let text = "池唐抬眼看了她一眼，没有动弹，连到了她该下车的那一站她也没动，等到那大妈下车了，她才跟着下车，然后甩着包慢吞吞往回走，走了两个站回去。";
         let em = 20.0;
@@ -2541,6 +2660,11 @@ mod tests {
             .map(|(r, k)| ("12!".chars().skip(r.start).take(r.len()).collect(), k))
             .collect();
         assert_eq!(runs2, [("12".into(), VerticalRun::Across)]);
+        let text: Vec<char> = "好,12月".chars().collect();
+        assert_eq!(
+            vertical_runs(&text),
+            [(1..2, VerticalRun::Sideways), (2..4, VerticalRun::Across)]
+        );
         // Fullwidth `！？` and `！！` pair into 1-em TCY; 3+ marks `！！！` stay individual cells.
         let fw: Vec<char> = "「真的吗！？」！！！！！".chars().collect();
         let fw_runs: Vec<(String, VerticalRun)> = vertical_runs(&fw)

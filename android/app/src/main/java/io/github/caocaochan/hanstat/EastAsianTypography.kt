@@ -259,7 +259,7 @@ internal object EastAsianTypography {
     }
 
     /** UTF-16 ranges (ruby bases & sup/sub) to cell ranges; one-cell ranges dropped. */
-    private fun keepCells(keep: List<IntRange>?, n: Int, uStart: IntArray): List<IntRange> {
+    private fun keepCells(keep: List<IntRange>?, n: Int, uStart: IntArray, uEnd: IntArray): List<IntRange> {
         if (keep.isNullOrEmpty()) return emptyList()
         fun cellAt(u: Int): Int {
             var lo = 0
@@ -271,8 +271,10 @@ internal object EastAsianTypography {
             return lo
         }
         return keep.mapNotNull { r ->
-            val s = cellAt(r.first)
+            var s = cellAt(r.first)
             val e = cellAt(r.last + 1)
+            // A picture before the first of them.
+            while (s < e && uStart[s] == uEnd[s]) s++
             if (e - s > 1) s until e else null
         }
     }
@@ -284,6 +286,15 @@ internal object EastAsianTypography {
             KoreanLineBreaks.Words -> 2
         }
 
+    /** A small picture that stands in the line before the character [at], [along] px of the line long. */
+    internal class LinePicture(val at: Int, val width: Float, val height: Float, val along: Float, val art: ChapterIllustration)
+
+    /** A [picture] and how far it is from where the line's first character begins. */
+    internal class PlacedPicture(val picture: LinePicture, val from: Float)
+
+    /** The code point pictures have for the composer (Rust `typeset::OBJECT`). */
+    private const val OBJECT = 0xFFFC
+
     internal class ComposedLine(
         val utf16Start: Int,
         val utf16End: Int,
@@ -294,6 +305,9 @@ internal object EastAsianTypography {
         val pieceGaps: FloatArray? = null,
         val x0: Float = 0f,
         val hyphenated: Boolean = false,
+        /** How much of the line is before its first character: pictures. */
+        val lead: Float = 0f,
+        val pictures: List<PlacedPicture> = emptyList(),
     )
 
     private fun isBatchableJustifyChar(cp: Int): Boolean =
@@ -319,21 +333,37 @@ internal object EastAsianTypography {
         latinHyphenMode: Int = 0,
         latinOpticalMargins: Boolean = true,
         frCanadian: Boolean = false,
+        /** In the order of the text. */
+        pictures: List<LinePicture> = emptyList(),
     ): List<ComposedLine> {
         val len = paragraph.length
         if (len == 0) return emptyList()
 
-        // 1. Measure one cell per code point.
-        val uStart = IntArray(len)
-        val uEnd = IntArray(len)
-        val cps = IntArray(len)
-        val ws = FloatArray(len)
-        val ems = FloatArray(len)
-        val punctL = FloatArray(len)
-        val punctR = FloatArray(len)
+        // 1. Measure one cell per code point; pictures have one too, of no characters.
+        val most = len + pictures.size
+        val uStart = IntArray(most)
+        val uEnd = IntArray(most)
+        val cps = IntArray(most)
+        val ws = FloatArray(most)
+        val ems = FloatArray(most)
+        val punctL = FloatArray(most)
+        val punctR = FloatArray(most)
         var n = 0
         var ui = 0
+        var nextPicture = 0
+        val pictureAt = HashMap<Int, LinePicture>()
+        fun picturesAt(at: Int) {
+            while (nextPicture < pictures.size && (pictures[nextPicture].at <= at || at >= len)) {
+                uStart[n] = at
+                uEnd[n] = at
+                cps[n] = OBJECT
+                ws[n] = pictures[nextPicture].along
+                ems[n] = em
+                pictureAt[n++] = pictures[nextPicture++]
+            }
+        }
         while (ui < len) {
+            picturesAt(ui)
             val cp = paragraph.codePointAt(ui)
             val clen = Character.charCount(cp)
             val end = (ui + clen).coerceAtMost(len)
@@ -361,6 +391,7 @@ internal object EastAsianTypography {
             n++
             ui = end
         }
+        picturesAt(len)
 
         // 2. Break, squeeze, space and justify (shared with the desktop).
         val c = if (latinLang >= 0) {
@@ -402,7 +433,7 @@ internal object EastAsianTypography {
             )
         } else {
             compose(
-                n, cps, ws, ems, punctL, punctR, keepCells(keep, n, uStart),
+                n, cps, ws, ems, punctL, punctR, keepCells(keep, n, uStart, uEnd),
                 width = availWidth.coerceAtLeast(em * 2f),
                 indent = firstLineIndent,
                 em = em,
@@ -427,7 +458,9 @@ internal object EastAsianTypography {
             val lineULen = lineUEnd - lineUStart
             val offsets = FloatArray(lineULen + 1)
 
-            var needsPieces = false
+            val placed = ArrayList<PlacedPicture>()
+            var lead = 0f
+            var needsPieces = pictureAt.isNotEmpty() && (start until end).any { it in pictureAt }
             for (i in 0 until count) {
                 val fb = (start + i) * 5
                 if (f[fb + 1] != 0f || f[fb + 2] != 0f || f[fb + 3] != 0f || f[fb + 4] != 0f) {
@@ -444,12 +477,9 @@ internal object EastAsianTypography {
                 val pShifts = FloatArray(count + 1)
                 val pGaps = FloatArray(count + 1)
                 var pCount = 0
-                pStarts[0] = 0
-                pShifts[0] = f[start * 5 + 1]
-                pGaps[0] = 0f
-                pCount = 1
                 var pieceAtomCount = 1
                 var anyPieceGap = false
+                var afterPicture = false
 
                 var acc = 0f
                 for (i in 0 until count) {
@@ -460,10 +490,20 @@ internal object EastAsianTypography {
                     val gap = f[fb + 4]
                     val localU = uStart[start + i] - lineUStart
                     val localUEnd = uEnd[start + i] - lineUStart
-                    if (i > 0) {
+                    val picture = pictureAt[start + i]
+                    if (picture != null) {
+                        placed.add(PlacedPicture(picture, acc))
+                        afterPicture = true
+                    } else if (pCount == 0) {
+                        pStarts[0] = 0
+                        pShifts[0] = sqL
+                        pGaps[0] = 0f
+                        pCount = 1
+                        afterPicture = false
+                    } else {
                         val pfb = fb - 5
                         val prevGap = f[pfb + 4]
-                        val hardBreak = f[pfb + 2] != 0f || space != 0f || sqL != 0f ||
+                        val hardBreak = afterPicture || f[pfb + 2] != 0f || space != 0f || sqL != 0f ||
                             (styleBoundaries != null && styleBoundaries[uStart[start + i]])
                         val canBatchGap = !hardBreak && prevGap != 0f &&
                             isBatchableJustifyChar(cps[start + i - 1]) &&
@@ -485,11 +525,19 @@ internal object EastAsianTypography {
                         } else {
                             pieceAtomCount++
                         }
+                        afterPicture = false
                     }
                     val nextLeading = if (i + 1 < count) f[fb + 8] else 0f
                     val adv = (ws[start + i] - sqL - sqR + gap + nextLeading).coerceAtLeast(0f)
                     acc += adv
-                    for (u in localU + 1..localUEnd) offsets[u] = acc
+                    if (picture == null) {
+                        for (u in localU + 1..localUEnd) offsets[u] = acc - lead
+                    } else if (localU == 0) {
+                        lead = acc
+                    } else {
+                        // The character before it takes its place.
+                        offsets[localU] = acc - lead
+                    }
                 }
                 startsArr = pStarts.copyOf(pCount)
                 shiftsArr = pShifts.copyOf(pCount)
@@ -515,6 +563,8 @@ internal object EastAsianTypography {
                     pieceGaps = gapsArr,
                     x0 = c.lineX0?.getOrNull(lineNo) ?: 0f,
                     hyphenated = c.lineHyphenated?.getOrNull(lineNo) ?: false,
+                    lead = lead,
+                    pictures = placed.map { PlacedPicture(it.picture, it.from - lead) },
                 ),
             )
         }
@@ -529,6 +579,9 @@ internal object EastAsianTypography {
         val centerOffsets: FloatArray?,
         val sideways: BooleanArray? = null,
         val across: IntArray? = null,
+        /** How much of the column is above its first character: pictures. */
+        val lead: Float = 0f,
+        val pictures: List<PlacedPicture> = emptyList(),
     )
 
     /**
@@ -551,6 +604,8 @@ internal object EastAsianTypography {
         koBreaks: KoreanLineBreaks = KoreanLineBreaks.Auto,
         keep: List<IntRange>? = null,
         piecePaints: Array<Paint>? = null,
+        /** In the order of the text. */
+        pictures: List<LinePicture> = emptyList(),
     ): List<ComposedVerticalColumn> {
         val len = paragraph.length
         if (len == 0) return emptyList()
@@ -575,16 +630,29 @@ internal object EastAsianTypography {
         }
         val allAcross = if (autoAcross.isEmpty()) combineRanges else combineRanges.orEmpty() + autoAcross
 
-        val uStart = IntArray(len)
-        val uEnd = IntArray(len)
-        val cps = IntArray(len)
-        val ws = FloatArray(len)
-        val ems = FloatArray(len) { em }
-        val punctL = FloatArray(len)
-        val punctR = FloatArray(len)
+        val most = len + pictures.size
+        val uStart = IntArray(most)
+        val uEnd = IntArray(most)
+        val cps = IntArray(most)
+        val ws = FloatArray(most)
+        val ems = FloatArray(most) { em }
+        val punctL = FloatArray(most)
+        val punctR = FloatArray(most)
         var n = 0
         var ui = 0
+        var nextPicture = 0
+        val pictureAt = HashMap<Int, LinePicture>()
+        fun picturesAt(at: Int) {
+            while (nextPicture < pictures.size && (pictures[nextPicture].at <= at || at >= len)) {
+                uStart[n] = at
+                uEnd[n] = at
+                cps[n] = OBJECT
+                ws[n] = pictures[nextPicture].along
+                pictureAt[n++] = pictures[nextPicture++]
+            }
+        }
         while (ui < len) {
+            picturesAt(ui)
             val cellPaint = piecePaints?.get(ui) ?: basePaint
             val cellEm = cellPaint.textSize
             val combine = allAcross?.firstOrNull { it.first == ui }
@@ -637,9 +705,10 @@ internal object EastAsianTypography {
             n++
             ui = end
         }
+        picturesAt(len)
 
         val c = compose(
-            n, cps, ws, ems, punctL, punctR, keepCells(keep, n, uStart),
+            n, cps, ws, ems, punctL, punctR, keepCells(keep, n, uStart, uEnd),
             width = availHeight.coerceAtLeast(em * 2f),
             indent = firstColIndent,
             em = em,
@@ -676,17 +745,28 @@ internal object EastAsianTypography {
             val centers = if (hasAdjust) FloatArray(colULen) else null
 
             var acc = 0f
+            var lead = 0f
+            val placed = ArrayList<PlacedPicture>()
             for (i in 0 until count) {
                 val localU = uStart[start + i] - colUStart
                 val localUEnd = uEnd[start + i] - colUStart
                 val cellH = ws[start + i]
-                if (centers != null) {
+                val picture = pictureAt[start + i]
+                if (picture != null) {
+                    placed.add(PlacedPicture(picture, acc))
+                } else if (centers != null) {
                     centers[localU] = cellH * 0.5f - cSqT[i]
                 }
                 val nextLeading = if (i + 1 < count) cSpace[i + 1] else 0f
                 val adv = (cellH - cSqT[i] - cSqB[i] + gaps[i] + nextLeading).coerceAtLeast(0f)
                 acc += adv
-                for (u in localU + 1..localUEnd) offsets[u] = acc
+                if (picture == null) {
+                    for (u in localU + 1..localUEnd) offsets[u] = acc - lead
+                } else if (localU == 0) {
+                    lead = acc
+                } else {
+                    offsets[localU] = acc - lead
+                }
             }
 
             val colSideways = if (anySideways) {
@@ -706,6 +786,8 @@ internal object EastAsianTypography {
                     centerOffsets = centers,
                     sideways = colSideways,
                     across = colAcross,
+                    lead = lead,
+                    pictures = placed.map { PlacedPicture(it.picture, it.from - lead) },
                 ),
             )
         }

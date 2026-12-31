@@ -386,18 +386,7 @@ pub(super) fn build_lan_snapshot(
             (Vec::new(), BTreeMap::new())
         };
         let (analysis_meta, analysis_path) = if prefs.book_analysis {
-            let hist_path = hanstat::history::History::path();
-            let enc = format!(
-                "{:?}",
-                store.settings.inputs_for(&book.path, Some(&book.id)).encoding
-            )
-            .to_ascii_lowercase();
-            let meta = hanstat_sync::analysis::read_analysis_meta(&synced_analysis_path(&book.id))
-                .or_else(|| {
-                    let (hist, _) = hanstat::history::History::load_from(hist_path.clone());
-                    hist.find(&book.id)
-                        .and_then(|entry| ensure_backfilled_from_profile(entry, &hist_path, &enc))
-                });
+            let meta = hanstat_sync::analysis::read_analysis_meta(&synced_analysis_path(&book.id));
             let ap = meta.as_ref().map(|_| synced_analysis_path(&book.id));
             (meta, ap)
         } else {
@@ -993,9 +982,8 @@ pub(super) fn apply_lan_transfer(
         ..Receipt::default()
     };
     if !analyses.is_empty() {
-        let hist_path = hanstat::history::History::path();
         for (book_id, bytes) in analyses {
-            match import_synced_analysis_to_desktop(&book_id, &bytes, &hist_path) {
+            match import_synced_analysis_to_desktop(&book_id, &bytes) {
                 Ok(true) => {
                     desktop.analyses = desktop.analyses.saturating_add(1);
                     out.need_recompute = true;

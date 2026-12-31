@@ -303,7 +303,9 @@ impl YeduApp {
         let books_dir = hanstat::books::dir_in(&hist_path);
         let mut jobs: Vec<BatchJob> = Vec::new();
         for e in self.store.history.all() {
-            let d = &digests[e.stats.language.lang()];
+            let lang = e.stats.language.lang();
+            let d =
+                digests[lang].for_book(&e.id, lang, self.default_segmenter, &self.store.settings);
             let joined = d.joined();
             let has_profile = self.store.history.profile(&e.id).is_file();
             let has_positions = self.store.history.positions(&e.id).is_file();
@@ -351,7 +353,15 @@ impl YeduApp {
         let jobs: Vec<BatchJob> = entries
             .into_iter()
             .map(|entry| {
-                let joined = digests[entry.stats.language.lang()].joined();
+                let lang = entry.stats.language.lang();
+                let joined = digests[lang]
+                    .for_book(
+                        &entry.id,
+                        lang,
+                        self.default_segmenter,
+                        &self.store.settings,
+                    )
+                    .joined();
                 BatchJob::Full {
                     entry,
                     inputs_joined: joined,
@@ -1069,6 +1079,7 @@ impl YeduApp {
             let mut analysis_clone = a.clone();
             let settings = self.store.settings.clone();
             let known = self.store.known.clone();
+            let segmenter = self.default_segmenter;
             self.book_analysis_gen = self.book_analysis_gen.wrapping_add(1);
             let run_gen = self.book_analysis_gen;
             let known_rev = self.known_rev;
@@ -1078,7 +1089,8 @@ impl YeduApp {
                 let (updated, entry) = cx
                     .background_executor()
                     .spawn(async move {
-                        let entry = rebuild_book_report(&mut analysis_clone, &settings, &known);
+                        let entry =
+                            rebuild_book_report(&mut analysis_clone, segmenter, &settings, &known);
                         (analysis_clone, entry)
                     })
                     .await;

@@ -111,7 +111,24 @@ internal fun AnkiSettingsScreen(
                     Metric(formatCount(syncedSum.newCount), "New", Modifier.weight(1f), p.accentText)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = offlineLibrary::clearSyncedAnkiKnown) { Text("Clear synced") }
+                    var clearing by remember { mutableStateOf(false) }
+                    TextButton(onClick = { clearing = true }) { Text("Clear synced") }
+                    if (clearing) {
+                        AlertDialog(
+                            onDismissRequest = { clearing = false },
+                            title = { Text("Clear synced Anki words?") },
+                            text = {
+                                Text("Words from the Anki collections of your other devices no longer count here, until Anki is read there again.")
+                            },
+                            confirmButton = {
+                                TextButton(onClick = {
+                                    clearing = false
+                                    offlineLibrary.clearSyncedAnkiKnown()
+                                }) { Text("Clear", color = p.red) }
+                            },
+                            dismissButton = { TextButton(onClick = { clearing = false }) { Text("Cancel") } },
+                        )
+                    }
                 }
             }
         }

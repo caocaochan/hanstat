@@ -8,9 +8,10 @@
 
 use crate::extract::{self, EncodingChoice, LanguageChoice, SectionKind};
 use crate::lang::Lang;
+use resvg::usvg::fontdb;
 use std::collections::HashMap;
 use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 pub const SLOW_CHINESE_ID_PREFIX: &str = "urn:hanstat:slow-chinese:";
 pub const DUCHINESE_ID_PREFIX: &str = "urn:hanstat:duchinese:";
@@ -280,10 +281,51 @@ impl Epub {
         let raw = self.read(name)?;
         if name.to_ascii_lowercase().ends_with(".svg") {
             let text = extract::epub::decode_markup(&raw).0;
-            rasterize_svg_to_png(&text, 1280)
+            self.draw_svg(&text, dir_of(name), 1280)
         } else {
             Some(raw)
         }
+    }
+
+    /// The width and height of an image file, in CSS pixels, from its first bytes.
+    pub fn image_size(&self, name: &str) -> Option<(f32, f32)> {
+        if name.to_ascii_lowercase().ends_with(".svg") {
+            return svg_size(&extract::epub::decode_markup(&self.read(name)?).0);
+        }
+        let size = imagesize::blob_size(&self.read_start(name, 64 * 1024)?)
+            .or_else(|_| imagesize::blob_size(&self.read(name).unwrap_or_default()))
+            .ok()?;
+        (size.width > 0 && size.height > 0).then_some((size.width as f32, size.height as f32))
+    }
+
+    /// The first `len` bytes of a file, or all of a shorter one.
+    fn read_start(&self, name: &str, len: u64) -> Option<Vec<u8>> {
+        let Files::Zip(zip) = &self.files else {
+            return self.read(name);
+        };
+        let mut zip = zip.lock().unwrap_or_else(|e| e.into_inner());
+        let file = zip.by_name(self.names.get(&name.to_lowercase())?).ok()?;
+        let mut start = Vec::new();
+        file.take(len).read_to_end(&mut start).ok()?;
+        Some(start)
+    }
+
+    /// An inline `<svg>` (`tree::Chapter::inline_svgs`) as a PNG.
+    pub fn inline_svg_image(&self, key: &str, svg: &str, max_dim: u32) -> Option<Vec<u8>> {
+        let document = key
+            .strip_prefix(super::tree::INLINE_SVG)
+            .and_then(|k| Some(k.rsplit_once('/')?.0))
+            .unwrap_or("");
+        self.draw_svg(svg, dir_of(document), max_dim)
+    }
+
+    /// `base`: the directory that the image files in it are relative to.
+    fn draw_svg(&self, svg: &str, base: &str, max_dim: u32) -> Option<Vec<u8>> {
+        draw_svg(svg, max_dim, &|href| {
+            let name = resolve(base, href);
+            // No image of an SVG file draws another SVG file.
+            (!name.to_ascii_lowercase().ends_with(".svg")).then(|| self.read(&name))?
+        })
     }
 
     /// Read an embedded font file (`@font-face`), applying OCF 3.3 IDPF or Adobe
@@ -329,7 +371,7 @@ impl Epub {
         Some(bytes)
     }
 
-    /// Extract plain-text footnote content for a target `(zip_path, fragment_id)` —
+    /// Extract plain-text footnote content (a line for each paragraph, without readings) for a target `(zip_path, fragment_id)` —
     /// works for both linear chapters and `linear="no"` endnotes/footnotes files.
     pub fn extract_footnote_text(&self, path: &str, fragment: &str) -> Option<String> {
         let html = self.read_text(path)?;
@@ -339,7 +381,11 @@ impl Epub {
             .root()
             .descendants()
             .filter_map(scraper::ElementRef::wrap)
-            .find(|e| e.value().id() == Some(fragment))?;
+            // A link to a whole document: all of its text.
+            .find(|e| match fragment {
+                "" => e.value().name() == "body",
+                id => e.value().id() == Some(id),
+            })?;
         // If the anchor is an empty `<a id="fn1"/>` or small inline marker inside a
         // `<p>`, `<li>`, `<aside>`, or `<div>`, use that enclosing block's text.
         let container = if matches!(target.value().name(), "a" | "span" | "sup") {
@@ -356,18 +402,8 @@ impl Epub {
         } else {
             target
         };
-        let mut out = String::new();
-        for t in container.text() {
-            let trimmed = t.trim();
-            if !trimmed.is_empty() {
-                if !out.is_empty() {
-                    out.push(' ');
-                }
-                out.push_str(trimmed);
-            }
-        }
-        let cleaned = extract::html::collapse(&out);
-        (!cleaned.is_empty()).then_some(cleaned)
+        let text = note_text(container);
+        (!text.is_empty()).then_some(text)
     }
 
     /// Look up the spine index for a document path, including `linear="no"` documents
@@ -634,13 +670,10 @@ impl Epub {
             .root_element()
             .attribute("unique-identifier")
             .map(str::to_owned);
-        for identifier in doc
-            .descendants()
-            .filter(|n| {
-                n.tag_name().name() == "identifier"
-                    && n.ancestors().any(|a| a.tag_name().name() == "metadata")
-            })
-        {
+        for identifier in doc.descendants().filter(|n| {
+            n.tag_name().name() == "identifier"
+                && n.ancestors().any(|a| a.tag_name().name() == "metadata")
+        }) {
             let Some(text) = identifier.text().map(str::trim) else {
                 continue;
             };
@@ -784,10 +817,10 @@ impl Epub {
             self.landmarks = nav_landmarks(&text, nav_base, &index);
         }
         if self.landmarks.is_empty() {
-            for r in doc
-                .descendants()
-                .filter(|n| n.tag_name().name() == "reference" && n.ancestors().any(|a| a.tag_name().name() == "guide"))
-            {
+            for r in doc.descendants().filter(|n| {
+                n.tag_name().name() == "reference"
+                    && n.ancestors().any(|a| a.tag_name().name() == "guide")
+            }) {
                 if let (Some(kind), Some(href)) = (r.attribute("type"), r.attribute("href")) {
                     let resolved = resolve(base, href);
                     if let Some(&sp) = index.get(resolved.as_str()) {
@@ -958,6 +991,48 @@ pub fn dir_of(path: &str) -> &str {
     path.rfind('/').map(|i| &path[..=i]).unwrap_or("")
 }
 
+/// The text of a note, each paragraph on a line of its own.
+fn note_text(note: scraper::ElementRef) -> String {
+    fn walk(node: ego_tree::NodeRef<scraper::Node>, lines: &mut Vec<String>) {
+        for child in node.children() {
+            match child.value() {
+                scraper::Node::Text(t) => {
+                    if let Some(line) = lines.last_mut() {
+                        line.push_str(t);
+                    }
+                }
+                scraper::Node::Element(e) => match e.name() {
+                    "rt" | "rp" | "rtc" | "script" | "style" => {}
+                    "br" => lines.push(String::new()),
+                    "p" | "div" | "li" | "ul" | "ol" | "dl" | "dt" | "dd" | "blockquote"
+                    | "aside" | "section" | "table" | "tr" | "h1" | "h2" | "h3" | "h4" | "h5"
+                    | "h6" => {
+                        lines.push(String::new());
+                        walk(child, lines);
+                        lines.push(String::new());
+                    }
+                    "td" | "th" => {
+                        walk(child, lines);
+                        if let Some(line) = lines.last_mut() {
+                            line.push(' ');
+                        }
+                    }
+                    _ => walk(child, lines),
+                },
+                _ => {}
+            }
+        }
+    }
+    let mut lines = vec![String::new()];
+    walk(*note, &mut lines);
+    lines
+        .iter()
+        .map(|l| extract::html::collapse(l.trim()))
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// `href` (relative to the directory `base_dir`, fragment dropped) as a ZIP path.
 pub fn resolve(base_dir: &str, href: &str) -> String {
     let href = href.split('#').next().unwrap_or("");
@@ -990,11 +1065,90 @@ pub fn fragment(href: &str) -> Option<String> {
     })
 }
 
+/// The system's fonts, for text in SVG images.
+fn svg_fonts() -> Arc<fontdb::Database> {
+    static FONTS: std::sync::OnceLock<Arc<fontdb::Database>> = std::sync::OnceLock::new();
+    FONTS
+        .get_or_init(|| {
+            let mut db = fontdb::Database::new();
+            if cfg!(target_os = "android") {
+                db.load_fonts_dir("/system/fonts");
+                db.set_serif_family("Noto Serif");
+                db.set_sans_serif_family("Roboto");
+                db.set_monospace_family("Droid Sans Mono");
+            } else {
+                db.load_system_fonts();
+            }
+            Arc::new(db)
+        })
+        .clone()
+}
+
 /// Rasterize an SVG XML document (inline `<svg>` or standalone `.svg` file)
 /// to PNG bytes bounded to `max_dim` on its longest side.
 pub fn rasterize_svg_to_png(svg_xml: &str, max_dim: u32) -> Option<Vec<u8>> {
-    let opt = resvg::usvg::Options::default();
-    let tree = resvg::usvg::Tree::from_str(svg_xml, &opt).ok()?;
+    draw_svg(svg_xml, max_dim, &|_| None)
+}
+
+/// An inline `<svg>` written out by the HTML parser may lack the namespaces that
+/// the whole document declared, and has HTML's `&nbsp;`.
+fn standalone_svg(svg: &str) -> std::borrow::Cow<'_, str> {
+    let Some(start) = svg.find("<svg") else {
+        return svg.into();
+    };
+    let tag = &svg[start..svg[start..].find('>').map_or(svg.len(), |e| start + e)];
+    let mut missing = String::new();
+    if !tag.contains("xmlns=") {
+        missing.push_str(r#" xmlns="http://www.w3.org/2000/svg""#);
+    }
+    if svg.contains("xlink:") && !svg.contains("xmlns:xlink=") {
+        missing.push_str(r#" xmlns:xlink="http://www.w3.org/1999/xlink""#);
+    }
+    if missing.is_empty() && !svg.contains("&nbsp;") {
+        return svg.into();
+    }
+    let at = start + "<svg".len();
+    format!("{}{missing}{}", &svg[..at], &svg[at..])
+        .replace("&nbsp;", "\u{a0}")
+        .into()
+}
+
+/// The width and height an SVG image asks for.
+pub fn svg_size(svg: &str) -> Option<(f32, f32)> {
+    let size = resvg::usvg::Tree::from_str(&standalone_svg(svg), &Default::default())
+        .ok()?
+        .size();
+    Some((size.width(), size.height()))
+}
+
+/// `read`: the image file an `href` in it names. Files outside the book are
+/// never read.
+fn draw_svg(
+    svg_xml: &str,
+    max_dim: u32,
+    read: &(dyn Fn(&str) -> Option<Vec<u8>> + Sync),
+) -> Option<Vec<u8>> {
+    use resvg::usvg::{ImageHrefResolver, ImageKind, Options, Tree};
+    let mut opt = Options {
+        image_href_resolver: ImageHrefResolver {
+            resolve_data: ImageHrefResolver::default_data_resolver(),
+            resolve_string: Box::new(move |href, _| {
+                let bytes = Arc::new(read(href)?);
+                match bytes.as_slice() {
+                    [0x89, b'P', b'N', b'G', ..] => Some(ImageKind::PNG(bytes)),
+                    [0xFF, 0xD8, 0xFF, ..] => Some(ImageKind::JPEG(bytes)),
+                    [b'G', b'I', b'F', ..] => Some(ImageKind::GIF(bytes)),
+                    [b'R', b'I', b'F', b'F', ..] => Some(ImageKind::WEBP(bytes)),
+                    _ => None,
+                }
+            }),
+        },
+        ..Options::default()
+    };
+    if svg_xml.contains("<text") {
+        opt.fontdb = svg_fonts();
+    }
+    let tree = Tree::from_str(&standalone_svg(svg_xml), &opt).ok()?;
     let sz = tree.size();
     let w = sz.width();
     let h = sz.height();
@@ -1025,9 +1179,9 @@ fn nav_landmarks(
         .filter_map(scraper::ElementRef::wrap)
         .find(|e| {
             e.value().name() == "nav"
-                && e.value()
-                    .attrs()
-                    .any(|(k, v)| k.contains("type") && v.split_whitespace().any(|t| t == "landmarks"))
+                && e.value().attrs().any(|(k, v)| {
+                    k.contains("type") && v.split_whitespace().any(|t| t == "landmarks")
+                })
         })
     else {
         return out;

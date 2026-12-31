@@ -411,6 +411,8 @@ pub fn capture(app: &YeduApp, group: &PopupGroup) -> Option<Fields> {
     // The book's own text (the 简/繁 switch may show it converted).
     let paragraph = app.popup_source_text(root.chapter_idx, root.para_idx)?;
     let comic = app.no_book_shown();
+    // A note counts to the chapter it is shown over.
+    let mut chapter_idx = root.chapter_idx;
     let label = if let Some(page) = app.web_shown() {
         page.chapter().map_or_else(
             || hanstat_comics::web::site(&page.url).unwrap_or_default(),
@@ -424,7 +426,10 @@ pub fn capture(app: &YeduApp, group: &PopupGroup) -> Option<Fields> {
         format!("Page {}", root.chapter_idx + 1)
     } else {
         let open = app.store.open_book.as_ref()?;
-        let chapter = open.chapters.get(root.chapter_idx)?;
+        if root.chapter_idx == crate::app::NOTE_CHAPTER {
+            chapter_idx = open.current_chapter;
+        }
+        let chapter = open.chapters.get(chapter_idx)?;
         let original = chapter.original.as_ref();
         original.map_or(&chapter.label, |o| &o.label).clone()
     };
@@ -437,7 +442,7 @@ pub fn capture(app: &YeduApp, group: &PopupGroup) -> Option<Fields> {
     );
     fields.insert("book".into(), book.title.clone());
     fields.insert("chapter".into(), label);
-    fields.insert("chapter_number".into(), (root.chapter_idx + 1).to_string());
+    fields.insert("chapter_number".into(), (chapter_idx + 1).to_string());
     fields.insert("paragraph".into(), (root.para_idx + 1).to_string());
     fields.insert("language".into(), book.lang.tag().into());
     fields.insert("saved_at".into(), jiff::Timestamp::now().to_string());

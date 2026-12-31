@@ -416,6 +416,25 @@ fn write_cache(path: &std::path::Path, c: &Conversion) {
     }
 }
 
+/// Shows the text of a note card converted.
+pub fn convert_note(note: &mut ChapterView, direction: &str, official: bool) {
+    let (Ok(direction), Ok(conv)) = (Direction::parse(direction), hanconv::Converter::embedded())
+    else {
+        return;
+    };
+    let original = ChapterText::of(note);
+    let paragraphs =
+        hanconv::reader::convert_lines(&conv, &original.paragraphs, direction, style(official));
+    let converted = ChapterText {
+        paragraphs,
+        ..original.clone()
+    };
+    if original.fits(&converted) {
+        converted.apply(note);
+        note.original = Some(Arc::new(original));
+    }
+}
+
 /// Swaps the open book to the converted text (true) or back to its own (false).
 pub fn set_shown(open: &mut OpenBook, shown: bool) {
     let Some(conv) = open.script.conversion.clone() else {
@@ -592,6 +611,7 @@ mod tests {
                 uncounted: false,
                 start_em: 0.0,
                 align: crate::store::ParaAlign::Start,
+                pictures: Vec::new(),
             })
             .chain((0..paragraphs.len()).map(|i| ChapterBlock::Paragraph {
                 para_idx: i,

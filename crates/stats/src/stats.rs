@@ -1266,8 +1266,24 @@ mod tests {
                 Some(0.32),
             ),
             // Earlier sitting, 1st segment + day-boundary 0s split
-            mk("s-1a", 10_000, 10_000 + 300, 300.0, 1_000, Some(0.10), Some(0.16)),
-            mk("s-1b", 10_000 + 300, 10_000 + 600, 250.0, 900, None, Some(0.21)),
+            mk(
+                "s-1a",
+                10_000,
+                10_000 + 300,
+                300.0,
+                1_000,
+                Some(0.10),
+                Some(0.16),
+            ),
+            mk(
+                "s-1b",
+                10_000 + 300,
+                10_000 + 600,
+                250.0,
+                900,
+                None,
+                Some(0.21),
+            ),
             // Empty session ignored
             mk("s-empty", 5_000, 5_000, 0.0, 0, None, None),
         ];

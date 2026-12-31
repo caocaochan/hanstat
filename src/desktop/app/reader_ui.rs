@@ -237,6 +237,7 @@ impl YeduApp {
             self.wizard.step = crate::views::wizard::WizardStep::Models;
         }
         self.reset_stats_armed = false;
+        self.clear_synced_armed = false;
         self.reset_book_confirm = None;
         self.remove_session_confirm = None;
         self.duplicate_book = None;
@@ -641,6 +642,23 @@ impl YeduApp {
         }
     }
 
+    /// Go where a link in the text, or on an image, leads.
+    pub fn follow_epub_link(
+        &mut self,
+        spine: usize,
+        fragment: Option<&str>,
+        footnote: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.reader_context_menu = None;
+        self.close_all_popups();
+        if footnote {
+            self.open_epub_footnote(spine, fragment, cx);
+        } else {
+            self.jump_to_epub_link(Some(spine), fragment, None, cx);
+        }
+    }
+
     /// Open an EPUB footnote/endnote popup, falling back to navigation if no
     /// text could be extracted and the target is a linear chapter.
     pub fn open_epub_footnote(
@@ -655,18 +673,73 @@ impl YeduApp {
             (text, can_jump)
         });
         if let Some((Some(text), can_jump)) = info {
-            self.reader_footnote = Some(crate::app::ReaderFootnote {
-                text,
-                spine: target_spine,
-                fragment: fragment.map(str::to_owned),
-                can_jump,
-            });
-            cx.notify();
+            self.show_footnote(text, target_spine, fragment, can_jump, cx);
             return;
         }
         if let Some((_, true)) = info {
             self.jump_to_epub_link(Some(target_spine), fragment, None, cx);
         }
+    }
+
+    /// Show a note in the card, in the script the 简/繁 switch shows the book in.
+    fn show_footnote(
+        &mut self,
+        text: String,
+        spine: usize,
+        fragment: Option<&str>,
+        can_jump: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open) = &self.store.open_book else {
+            return;
+        };
+        let mut card = ReaderFootnote {
+            view: Arc::new(crate::store::ChapterView::of_note(&text)),
+            spine,
+            fragment: fragment.map(str::to_owned),
+            can_jump,
+        };
+        let official = self.reader_prefs.official_forms;
+        let direction = open
+            .script
+            .conversion
+            .as_ref()
+            .filter(|_| open.script.shown);
+        let Some(direction) = direction.map(|c| c.direction.clone()) else {
+            self.reader_footnote = Some(card);
+            cx.notify();
+            return;
+        };
+        let at = (open.id.clone(), open.current_chapter, open.current_page);
+        cx.spawn(async move |this, cx| {
+            let mut view = (*card.view).clone();
+            card.view = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::script_view::convert_note(&mut view, &direction, official);
+                    Arc::new(view)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                let still = app.store.open_book.as_ref().is_some_and(|b| {
+                    (b.id.as_str(), b.current_chapter, b.current_page)
+                        == (at.0.as_str(), at.1, at.2)
+                });
+                if still {
+                    app.reader_footnote = Some(card);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The chapter a lookup or selection is in: one of the book, or the note card.
+    pub fn text_chapter(&self, chapter_idx: usize) -> Option<&crate::store::ChapterView> {
+        if chapter_idx == NOTE_CHAPTER {
+            return self.reader_footnote.as_ref().map(|n| &*n.view);
+        }
+        self.store.open_book.as_ref()?.chapters.get(chapter_idx)
     }
 
     /// Follow an EPUB `<a href>` internal link (optional `#fragment` anchor), pushing onto the 16-entry back stack.
@@ -690,14 +763,9 @@ impl YeduApp {
         if let Some(b) = &self.store.open_book
             && !b.chapters.iter().any(|c| c.spine_idx == target_spine)
         {
-            if let Some(text) = b.footnote_text(target_spine, fragment) {
-                self.reader_footnote = Some(crate::app::ReaderFootnote {
-                    text,
-                    spine: target_spine,
-                    fragment: fragment.map(str::to_owned),
-                    can_jump: false,
-                });
-                cx.notify();
+            match b.footnote_text(target_spine, fragment) {
+                Some(text) => self.show_footnote(text, target_spine, fragment, false, cx),
+                None => self.push_toast("This part of the book has no text to show", cx),
             }
             return;
         }
@@ -856,12 +924,14 @@ impl YeduApp {
         };
         let note = self.reader_note_input.read(cx).value.trim().to_owned();
         if self.bookmarks.update_note(&ed.book_id, &ed.item_id, note) {
+            self.trigger_dropbox_sync_soon(cx);
             self.push_toast("Saved private note", cx);
         }
         cx.notify();
     }
 
     /// Request deletion of a bookmark or passage; always prompts for confirmation.
+    /// A note being written stays, for “Cancel”.
     pub fn request_delete_saved_item(
         &mut self,
         book_id: String,
@@ -890,8 +960,10 @@ impl YeduApp {
             .bookmarks
             .update_note(&del.book_id, &del.item_id, String::new())
         {
+            self.trigger_dropbox_sync_soon(cx);
             self.push_toast("Cleared bookmark note", cx);
         }
+        self.reader_note_editor = None;
         let key = (del.book_id, del.item_id);
         if self.notes.editing.as_ref() == Some(&key) {
             self.notes.editing = None;
@@ -928,11 +1000,12 @@ impl YeduApp {
             self.notes.confirm_delete = None;
         }
         if removed {
+            self.trigger_dropbox_sync_soon(cx);
             self.push_toast(
                 if del.is_bookmark {
-                    "Removed bookmark"
+                    "Deleted bookmark"
                 } else {
-                    "Removed saved passage"
+                    "Deleted saved passage"
                 },
                 cx,
             );
@@ -1196,8 +1269,8 @@ impl YeduApp {
                     if let Some((epub, paths)) = missing_imgs {
                         out.extend(crate::store::decode_chapter_images_blocking(&epub, &paths));
                     }
-                    if let Some(svgs) = missing_svgs {
-                        out.extend(crate::store::decode_inline_svgs_blocking(&svgs));
+                    if let Some((epub, svgs)) = missing_svgs {
+                        out.extend(crate::store::decode_inline_svgs_blocking(&epub, &svgs));
                     }
                     out
                 })
@@ -1218,6 +1291,7 @@ impl YeduApp {
     }
 
     pub fn jump_reader_chapter(&mut self, chapter: usize, is_peek: bool, cx: &mut Context<Self>) {
+        self.reader_footnote = None;
         let peek_snap = if is_peek {
             self.current_reader_peek_snapshot()
         } else {
@@ -1301,10 +1375,12 @@ impl YeduApp {
         let id = open.id.clone();
         if open.script.shown {
             crate::script_view::set_shown(open, false);
+            self.reader_footnote = None;
             self.script_saved.set(&id, false);
             self.after_script_swap(cx);
         } else if open.script.conversion.is_some() {
             crate::script_view::set_shown(open, true);
+            self.reader_footnote = None;
             self.script_saved.set(&id, true);
             self.after_script_swap(cx);
         } else {
@@ -1343,6 +1419,7 @@ impl YeduApp {
                         open.apply_hydrated_chapters(done.hydrated);
                         open.script.conversion = Some(Arc::new(done.conversion));
                         crate::script_view::set_shown(open, true);
+                        app.reader_footnote = None;
                         if by_click {
                             app.script_saved.set(&id, true);
                         }
@@ -1368,9 +1445,11 @@ impl YeduApp {
         }
         if !wanted {
             crate::script_view::set_shown(open, false);
+            self.reader_footnote = None;
             self.after_script_swap(cx);
         } else if open.script.conversion.is_some() {
             crate::script_view::set_shown(open, true);
+            self.reader_footnote = None;
             self.after_script_swap(cx);
         } else {
             self.start_script_conversion(false, cx);
@@ -1389,6 +1468,7 @@ impl YeduApp {
         };
         let was_shown = open.script.shown;
         crate::script_view::set_shown(open, false);
+        self.reader_footnote = None;
         open.script.conversion = None;
         if was_shown {
             self.start_script_conversion(false, cx);

@@ -794,16 +794,17 @@ pub fn render_book_sessions_card(
             _ => None,
         };
         let date_str = format_session_date_label(sess.start_secs, sess.end_secs);
-        let remove_info = (!sess.session_ids.is_empty()).then(|| crate::app::RemoveSessionConfirm {
-            session_ids: sess.session_ids.clone(),
-            book_title: book_title.to_owned(),
-            lang: book_lang,
-            date_label: date_str.clone(),
-            duration_secs: eff_secs,
-            chars: eff_chars,
-            segment_count: sess.segment_count.max(1),
-            from_summary: false,
-        });
+        let remove_info =
+            (!sess.session_ids.is_empty()).then(|| crate::app::RemoveSessionConfirm {
+                session_ids: sess.session_ids.clone(),
+                book_title: book_title.to_owned(),
+                lang: book_lang,
+                date_label: date_str.clone(),
+                duration_secs: eff_secs,
+                chars: eff_chars,
+                segment_count: sess.segment_count.max(1),
+                from_summary: false,
+            });
 
         let mut meta_parts = Vec::new();
         if eff_chars > 0 {
@@ -1117,12 +1118,7 @@ pub fn render_remove_session_confirm_modal(
     );
 
     if let Some(sn) = sync_note {
-        content = content.child(
-            div()
-                .text_size(th.sz(12.0))
-                .text_color(th.muted)
-                .child(sn),
-        );
+        content = content.child(div().text_size(th.sz(12.0)).text_color(th.muted).child(sn));
     }
 
     let footer = div()

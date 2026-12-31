@@ -95,6 +95,8 @@ pub struct PlacedAtom {
     /// Visible cell width (`w - sq_l - sq_r`), used for hit-testing and highlights.
     pub hit_w: f32,
     pub glyphs: Vec<PositionedGlyph>,
+    /// Its font size, a multiple of the paragraph's.
+    pub scale: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -103,6 +105,8 @@ pub struct TypesetLine {
     /// Visual line-end hyphen painted when automatic or soft-hyphen splitting occurred
     /// (zero UTF-8 mutation, preserving exact offsets for search/selection/TTS/lookup).
     pub trailing_hyphen: Option<(f32, PositionedGlyph)>,
+    /// Pictures among the characters: their number and where they begin.
+    pub pictures: Vec<(usize, f32)>,
 }
 
 #[derive(Clone, Debug)]
@@ -134,12 +138,52 @@ pub struct StyledTextSpan {
     /// Optional inline font family override (e.g. CSS `font-family: kai` / `serif` / `sans`).
     pub font_family: Option<SharedString>,
     /// The text only keeps a place, this wide, for something that isn't text (a formula).
+    /// With no text at all: a picture this wide stands here, before `bytes.start`.
     pub object: Option<f32>,
+    /// The number of that picture.
+    pub picture: usize,
+    /// The font size, a multiple of the paragraph's (0: the same).
+    pub scale: f32,
 }
 
-/// The font size of superscripts and subscripts beside text of size `fs`.
+/// The font size of superscripts and subscripts beside text of size `fs`, where
+/// the book gives none.
 fn raised_size(fs: f32) -> f32 {
     (fs * 0.68).max(8.0)
+}
+
+/// The font size of each cell, a multiple of the paragraph's. Of spans in each
+/// other the first is the innermost.
+fn cell_scales(spans: &[StyledTextSpan], bytes: &[Range<usize>], fs: f32) -> Vec<f32> {
+    let mut scales = vec![0.0; bytes.len()];
+    for sp in spans {
+        let raised = sp.valign != 0;
+        let scale = match sp.scale {
+            given if given > 0.0 && (!raised || given < 0.95) => given,
+            _ if raised => raised_size(fs) / fs,
+            _ => continue,
+        };
+        let first = bytes.partition_point(|b| b.start < sp.bytes.start);
+        let end = bytes.partition_point(|b| b.start < sp.bytes.end);
+        for s in &mut scales[first..end.max(first)] {
+            if *s == 0.0 {
+                *s = scale;
+            }
+        }
+    }
+    for s in &mut scales {
+        if *s == 0.0 {
+            *s = 1.0;
+        }
+    }
+    scales
+}
+
+/// An initial over the first lines of a paragraph (`::first-letter { float: left }`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DropCap {
+    pub bytes: usize,
+    pub lines: usize,
 }
 
 impl TypesetParagraph {
@@ -148,7 +192,7 @@ impl TypesetParagraph {
     }
 
     /// Some lines of this paragraph, as a paragraph that starts with them.
-    fn only_lines(&self, lines: Range<usize>) -> Self {
+    pub fn only_lines(&self, lines: Range<usize>) -> Self {
         let end = lines.end.min(self.lines.len());
         let mut lines = self.lines[lines.start.min(end)..end].to_vec();
         let first = lines
@@ -195,21 +239,12 @@ impl TypesetParagraph {
                 for g in &atom.glyphs {
                     let gx = origin.x + px(atom.draw_x + g.rel_x);
                     let gy = line_top + baseline_y + px(g.rel_y);
+                    let size = self.font_size * atom.scale;
                     if g.is_emoji {
-                        let _ = window.paint_emoji(
-                            point(gx, gy),
-                            g.font_id,
-                            g.glyph_id,
-                            self.font_size,
-                        );
+                        let _ = window.paint_emoji(point(gx, gy), g.font_id, g.glyph_id, size);
                     } else {
-                        let _ = window.paint_glyph(
-                            point(gx, gy),
-                            g.font_id,
-                            g.glyph_id,
-                            self.font_size,
-                            color,
-                        );
+                        let _ =
+                            window.paint_glyph(point(gx, gy), g.font_id, g.glyph_id, size, color);
                     }
                 }
             }
@@ -298,10 +333,11 @@ impl TypesetParagraph {
                 }
                 glyph_color.a *= opacity;
                 let fs = f32::from(self.font_size);
-                let (draw_fs, y_shift) = match valign {
-                    1 => (px(raised_size(fs)), px(-fs * 0.32)),
-                    2 => (px(raised_size(fs)), px(fs * 0.22)),
-                    _ => (self.font_size, px(0.0)),
+                let draw_fs = self.font_size * atom.scale;
+                let y_shift = match valign {
+                    1 => px(-fs * 0.32),
+                    2 => px(fs * 0.22),
+                    _ => px(0.0),
                 };
                 for g in &atom.glyphs {
                     let gx = origin.x + px(atom.draw_x + g.rel_x);
@@ -552,6 +588,85 @@ fn hash_str(s: &str) -> u64 {
     h.finish()
 }
 
+/// The paragraph `body` (all but its initial) beside the initial `cap`, whose
+/// one line was set `cap_scale` times as large; `rest` sets the text from a byte
+/// of the body on, for the lines below the initial, without the pictures it is given.
+pub fn beside_drop_cap(
+    cap: &TypesetParagraph,
+    cap_scale: f32,
+    drop: DropCap,
+    advance: f32,
+    ideographic: bool,
+    body: &TypesetParagraph,
+    rest: impl FnOnce(usize, Vec<usize>) -> Arc<TypesetParagraph>,
+) -> TypesetParagraph {
+    let shifted = |line: &TypesetLine, x: f32, from: usize| {
+        let mut line = line.clone();
+        for a in &mut line.atoms {
+            a.byte_range = a.byte_range.start + from..a.byte_range.end + from;
+            a.draw_x += x;
+            a.hit_x += x;
+        }
+        if let Some((hyphen, _)) = &mut line.trailing_hyphen {
+            *hyphen += x;
+        }
+        for (_, at) in &mut line.pictures {
+            *at += x;
+        }
+        line
+    };
+    let mut lines: Vec<TypesetLine> = body
+        .lines
+        .iter()
+        .take(drop.lines)
+        .map(|l| shifted(l, advance, drop.bytes))
+        .collect();
+    if let Some(next) = body.lines.get(drop.lines) {
+        // An empty line has only its line break.
+        let last_end = || {
+            body.lines[drop.lines - 1]
+                .atoms
+                .last()
+                .map(|a| a.byte_range.end + 1)
+        };
+        let from = match next.atoms.first() {
+            Some(a) => a.byte_range.start,
+            None => last_end().unwrap_or(0),
+        };
+        let placed = lines.iter().flat_map(|l| &l.pictures).map(|p| p.0);
+        let below = rest(from, placed.collect());
+        lines.extend(
+            below
+                .lines
+                .iter()
+                .map(|l| shifted(l, 0.0, drop.bytes + from)),
+        );
+    }
+    let empty = || TypesetLine {
+        atoms: Vec::new(),
+        trailing_hyphen: None,
+        pictures: Vec::new(),
+    };
+    lines.resize_with(lines.len().max(drop.lines), empty);
+    let (fs, lh) = (f32::from(body.font_size), f32::from(body.line_height));
+    let (ascent, descent) = (f32::from(body.ascent), f32::from(body.descent));
+    let first_baseline = (lh - ascent - descent) / 2.0 + ascent;
+    let down = ts::drop_cap(ideographic, drop.lines, lh, fs, first_baseline).1 - first_baseline;
+    if let (Some(line), Some(initial)) = (lines.first_mut(), cap.lines.first()) {
+        let mut atoms = initial.atoms.clone();
+        for a in &mut atoms {
+            a.scale *= cap_scale;
+            a.glyphs.iter_mut().for_each(|g| g.rel_y += down);
+        }
+        atoms.append(&mut line.atoms);
+        line.atoms = atoms;
+    }
+    TypesetParagraph {
+        lines,
+        ..body.clone()
+    }
+}
+
 /// Measure or retrieve cached typeset layout for a paragraph (no inline face runs).
 #[allow(clippy::too_many_arguments)]
 pub fn typeset_paragraph_cached(
@@ -639,13 +754,20 @@ pub fn typeset_lines_cached(
         let mut h = std::collections::hash_map::DefaultHasher::new();
         for sp in spans {
             if let Some(w) = sp.object {
-                sp.bytes.start.hash(&mut h);
+                sp.bytes.hash(&mut h);
+                sp.picture.hash(&mut h);
                 w.to_bits().hash(&mut h);
             }
-            if sp.valign != 0 {
+            if sp.valign != 0 || sp.scale > 0.0 {
                 sp.bytes.hash(&mut h);
+                sp.scale.to_bits().hash(&mut h);
             }
-            if sp.italic || sp.bold || sp.small_caps || sp.text_transform != 0 || sp.font_family.is_some() {
+            if sp.italic
+                || sp.bold
+                || sp.small_caps
+                || sp.text_transform != 0
+                || sp.font_family.is_some()
+            {
                 sp.bytes.start.hash(&mut h);
                 sp.bytes.end.hash(&mut h);
                 sp.italic.hash(&mut h);
@@ -738,6 +860,53 @@ pub fn measurement_text(text: &SharedString) -> SharedString {
     } else {
         text.clone()
     }
+}
+
+/// Apply CSS `text-transform` spans to the measurement string while preserving
+/// exact UTF-8 byte lengths so source offsets, lookup, and selection stay aligned.
+fn measurement_text_with_transforms(text: &SharedString, spans: &[StyledTextSpan]) -> SharedString {
+    let base = measurement_text(text);
+    if !spans.iter().any(|s| matches!(s.text_transform, 1..=3)) {
+        return base;
+    }
+    let mut out = base.to_string();
+    for sp in spans.iter().filter(|s| matches!(s.text_transform, 1..=3)) {
+        let bytes = sp.bytes.start.min(base.len())..sp.bytes.end.min(base.len());
+        let Some(own) = base.get(bytes.clone()) else {
+            continue;
+        };
+        let shown: String = match sp.text_transform {
+            3 => hanstat_reading_core::chapter::apply_text_transform(own, 3)
+                .chars()
+                .zip(own.chars())
+                .map(|(new, old)| {
+                    if new.len_utf8() == old.len_utf8() {
+                        new
+                    } else {
+                        old
+                    }
+                })
+                .collect(),
+            mode => own
+                .chars()
+                .map(|c| {
+                    let one = hanstat_reading_core::chapter::apply_text_transform(
+                        c.encode_utf8(&mut [0; 4]),
+                        mode,
+                    );
+                    let mut new = one.chars();
+                    match (new.next(), new.next()) {
+                        (Some(new), None) if new.len_utf8() == c.len_utf8() => new,
+                        _ => c,
+                    }
+                })
+                .collect(),
+        };
+        if shown.len() == own.len() {
+            out.replace_range(bytes, &shown);
+        }
+    }
+    out.into()
 }
 
 /// Partition `text_len` bytes into contiguous GPUI `TextRun`s reflecting inline
@@ -857,55 +1026,6 @@ fn typeset_paragraph(
         };
     }
 
-/// Apply CSS `text-transform` spans to the measurement string while preserving
-/// exact UTF-8 byte lengths so source offsets, lookup, and selection stay aligned.
-fn measurement_text_with_transforms(text: &SharedString, spans: &[StyledTextSpan]) -> SharedString {
-    let base = measurement_text(text);
-    if !spans.iter().any(|s| s.text_transform != 0) {
-        return base;
-    }
-    let mut bytes = base.as_bytes().to_vec();
-    let s_str = base.as_ref();
-    for sp in spans {
-        if sp.text_transform == 0 {
-            continue;
-        }
-        let a = sp.bytes.start.min(s_str.len());
-        let b = sp.bytes.end.min(s_str.len());
-        if a >= b || !s_str.is_char_boundary(a) || !s_str.is_char_boundary(b) {
-            continue;
-        }
-        let slice = &s_str[a..b];
-        let mut new_word = true;
-        for (rel, ch) in slice.char_indices() {
-            let transformed = match sp.text_transform {
-                1 => ch.to_uppercase().next().filter(|_| ch.to_uppercase().count() == 1),
-                2 => ch.to_lowercase().next().filter(|_| ch.to_lowercase().count() == 1),
-                3 => {
-                    if ch.is_whitespace() || matches!(ch, '-' | '—' | '–' | '/' | '(' | '“' | '‘' | '"') {
-                        new_word = true;
-                        None
-                    } else if new_word {
-                        new_word = false;
-                        ch.to_uppercase().next().filter(|_| ch.to_uppercase().count() == 1)
-                    } else {
-                        None
-                    }
-                }
-                _ => None,
-            };
-            if let Some(tc) = transformed
-                && tc.len_utf8() == ch.len_utf8()
-            {
-                let mut enc = [0u8; 4];
-                let enc_s = tc.encode_utf8(&mut enc);
-                bytes[a + rel..a + rel + ch.len_utf8()].copy_from_slice(enc_s.as_bytes());
-            }
-        }
-    }
-    String::from_utf8(bytes).map(SharedString::from).unwrap_or(base)
-}
-
     let measured_text = measurement_text_with_transforms(text, spans);
     let runs = build_text_runs(measured_text.as_ref(), &font, spans);
     let shaped = window
@@ -1012,20 +1132,60 @@ fn measurement_text_with_transforms(text: &SharedString, spans: &[StyledTextSpan
         });
     }
 
+    // `text-transform: full-width`: other characters, of another length in bytes.
+    for sp in spans.iter().filter(|s| s.text_transform == 4) {
+        let first = bytes.partition_point(|b| b.start < sp.bytes.start);
+        let end = bytes.partition_point(|b| b.start < sp.bytes.end);
+        for i in first..end {
+            let own = chars[i].to_string();
+            let wide = hanstat_reading_core::chapter::apply_text_transform(&own, 4);
+            if wide == own {
+                continue;
+            }
+            cells[i].ch = wide.chars().next().unwrap_or(chars[i]);
+            let run = TextRun {
+                len: wide.len(),
+                font: font.clone(),
+                color: gpui::black(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let shaped = window
+                .text_system()
+                .shape_line(wide.into(), font_size, &[run], None);
+            cells[i].w = f32::from(shaped.width).max(fp * 0.5);
+            cells[i].punct = None;
+            glyphs[i] = shaped
+                .runs
+                .iter()
+                .flat_map(|run| {
+                    run.glyphs.iter().map(|g| PositionedGlyph {
+                        font_id: run.font_id,
+                        glyph_id: g.id,
+                        is_emoji: g.is_emoji,
+                        rel_x: f32::from(g.position.x),
+                        rel_y: f32::from(g.position.y),
+                    })
+                })
+                .collect();
+        }
+    }
+    let scales = cell_scales(spans, &bytes, fp);
+    for (i, &scale) in scales.iter().enumerate() {
+        if scale != 1.0 {
+            cells[i].w *= scale;
+            cells[i].em *= scale;
+            cells[i].punct = None;
+            for g in &mut glyphs[i] {
+                g.rel_x *= scale;
+                g.rel_y *= scale;
+            }
+        }
+    }
     for sp in spans {
         let first = bytes.partition_point(|b| b.start < sp.bytes.start);
         let end = bytes.partition_point(|b| b.start < sp.bytes.end);
-        if sp.valign != 0 {
-            // Painted smaller, so narrower too.
-            let part = raised_size(fp) / fp;
-            for i in first..end {
-                cells[i].w *= part;
-                cells[i].punct = None;
-                for g in &mut glyphs[i] {
-                    g.rel_x *= part;
-                }
-            }
-        }
         let Some(w) = sp.object else { continue };
         for i in first..end {
             glyphs[i].clear();
@@ -1048,8 +1208,37 @@ fn measurement_text_with_transforms(text: &SharedString, spans: &[StyledTextSpan
         }
         l
     });
-    let composed = ts::compose(
-        &cells,
+    // Pictures get a cell of their own among those of the characters.
+    let mut pictures: Vec<(usize, usize, f32)> = spans
+        .iter()
+        .filter(|s| s.bytes.is_empty())
+        .filter_map(|s| {
+            let at = bytes.partition_point(|b| b.start < s.bytes.start);
+            Some((at, s.picture, s.object?))
+        })
+        .collect();
+    pictures.sort_by_key(|p| p.0);
+    let with_pictures: Vec<Cell> = (0..=n)
+        .flat_map(|i| {
+            let here = pictures.iter().filter(move |p| p.0 == i);
+            here.map(|p| Cell {
+                ch: ts::OBJECT,
+                w: p.2,
+                em: fp,
+                punct: None,
+            })
+            .chain(cells.get(i).copied())
+        })
+        .collect();
+    // Where the character `at` stands among those.
+    let place = |at: usize| at + pictures.partition_point(|p| p.0 <= at);
+    let keep: Vec<Range<usize>> = keep
+        .iter()
+        .filter(|r| r.start < r.end)
+        .map(|r| place(r.start)..place(r.end - 1) + 1)
+        .collect();
+    let mut composed = ts::compose(
+        &with_pictures,
         wrap_width.max(fp * 2.0),
         first_line_indent,
         fp,
@@ -1070,6 +1259,23 @@ fn measurement_text_with_transforms(text: &SharedString, spans: &[StyledTextSpan
         },
         &keep,
     );
+    let mut placed = vec![Vec::new(); composed.lines.len()];
+    if !pictures.is_empty() {
+        let own = |k: usize| pictures[k].0 + k;
+        for (line, on) in composed.lines.iter_mut().zip(&mut placed) {
+            // How many pictures there are before a cell.
+            let before = |cell: usize| (0..pictures.len()).take_while(|&k| own(k) < cell).count();
+            for k in before(line.start)..before(line.end) {
+                on.push((pictures[k].1, composed.fits[own(k)].x));
+            }
+            (line.start, line.end, line.next) = (
+                line.start - before(line.start),
+                line.end - before(line.end),
+                line.next - before(line.next),
+            );
+        }
+        composed.fits = (0..n).map(|i| composed.fits[place(i)]).collect();
+    }
 
     // 3. Ligature-safe re-shaping when a Latin hyphenation break splits a
     // merged ligature cluster (e.g. `dif-ficult` splitting `ffi` where the
@@ -1141,7 +1347,8 @@ fn measurement_text_with_transforms(text: &SharedString, spans: &[StyledTextSpan
     let lines = composed
         .lines
         .iter()
-        .map(|line| {
+        .zip(placed)
+        .map(|(line, pictures)| {
             let atoms: Vec<PlacedAtom> = (line.start..line.end)
                 .map(|i| {
                     let fit = &composed.fits[i];
@@ -1152,6 +1359,7 @@ fn measurement_text_with_transforms(text: &SharedString, spans: &[StyledTextSpan
                         hit_x,
                         hit_w,
                         glyphs: std::mem::take(&mut glyphs[i]),
+                        scale: scales[i],
                     }
                 })
                 .collect();
@@ -1164,6 +1372,7 @@ fn measurement_text_with_transforms(text: &SharedString, spans: &[StyledTextSpan
             TypesetLine {
                 atoms,
                 trailing_hyphen,
+                pictures,
             }
         })
         .collect();
