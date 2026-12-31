@@ -1,12 +1,34 @@
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn crash_path() -> PathBuf {
     hanstat::models::app_dir().join("logs/last_crash.txt")
 }
 
+/// Write the first panic of this run fresh and append up to two follow-up panics
+/// (e.g. a `panic in a function that cannot unwind` abort across an FFI boundary)
+/// so the root-cause panic is never overwritten.
+fn record_crash_report(path: &Path, report: &str, seen: &AtomicUsize) {
+    let n = seen.fetch_add(1, Ordering::SeqCst);
+    if n >= 3 {
+        return;
+    }
+    let Some(dir) = path.parent() else {
+        return;
+    };
+    let _ = fs::create_dir_all(dir);
+    if n == 0 {
+        let _ = fs::write(path, report);
+    } else if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(file, "\n--- secondary panic ---\n{report}");
+    }
+}
+
 pub fn install_panic_log() {
+    static SEEN: AtomicUsize = AtomicUsize::new(0);
     let path = crash_path();
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -20,10 +42,7 @@ pub fn install_panic_log() {
             std::thread::current().name().unwrap_or("unnamed"),
             std::backtrace::Backtrace::force_capture(),
         );
-        if let Some(dir) = path.parent() {
-            let _ = fs::create_dir_all(dir);
-            let _ = fs::write(&path, report);
-        }
+        record_crash_report(&path, &report, &SEEN);
         previous(info);
     }));
 }
@@ -125,5 +144,27 @@ mod tests {
         assert_eq!(usage.categories["Books and covers"], 4);
         assert_eq!(usage.categories.values().sum::<u64>(), 6);
         assert!(!usage.incomplete);
+    }
+
+    #[test]
+    fn secondary_panic_appends_instead_of_overwriting_root_cause() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("logs/last_crash.txt");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "stale crash from previous run").unwrap();
+
+        let seen = AtomicUsize::new(0);
+        record_crash_report(&path, "first panic: BorrowMutError", &seen);
+        record_crash_report(&path, "second panic: cannot unwind", &seen);
+        record_crash_report(&path, "third panic", &seen);
+        record_crash_report(&path, "fourth panic ignored", &seen);
+
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("stale crash"));
+        assert!(text.contains("first panic: BorrowMutError"));
+        assert!(text.contains("--- secondary panic ---"));
+        assert!(text.contains("second panic: cannot unwind"));
+        assert!(text.contains("third panic"));
+        assert!(!text.contains("fourth panic ignored"));
     }
 }

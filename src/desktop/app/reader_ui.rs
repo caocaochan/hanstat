@@ -954,28 +954,37 @@ impl YeduApp {
 
     /// Import a `.ttf`/`.otf`/`.ttc`/`.otc` font file via file picker into `%LOCALAPPDATA%\hanstat\fonts`.
     pub fn import_user_font_dialog(&mut self, cx: &mut Context<Self>) {
-        let Some(path) = rfd::FileDialog::new()
-            .set_title("Import Reader Font")
-            .add_filter("Fonts", &["ttf", "otf", "ttc", "otc"])
-            .pick_file()
-        else {
-            return;
-        };
-        match crate::fonts::import_user_font_file(&path) {
-            Ok(dest) => {
-                let name = dest
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("font")
-                    .to_owned();
-                crate::sync_files::note_added("font", &[&name]);
-                self.push_toast(format!("Imported font {name} — rescanning…"), cx);
-                self.scan_reader_fonts_async(cx);
-            }
-            Err(e) => {
-                self.push_toast(e, cx);
-            }
-        }
+        cx.spawn(async move |this, cx| {
+            let Some(picked) = rfd::AsyncFileDialog::new()
+                .set_title("Import Reader Font")
+                .add_filter("Fonts", &["ttf", "otf", "ttc", "otc"])
+                .pick_file()
+                .await
+            else {
+                return;
+            };
+            let path = picked.path().to_path_buf();
+            let result = cx
+                .background_executor()
+                .spawn(async move { crate::fonts::import_user_font_file(&path) })
+                .await;
+            let _ = this.update(cx, |app, cx| match result {
+                Ok(dest) => {
+                    let name = dest
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("font")
+                        .to_owned();
+                    crate::sync_files::note_added("font", &[&name]);
+                    app.push_toast(format!("Imported font {name} — rescanning…"), cx);
+                    app.scan_reader_fonts_async(cx);
+                }
+                Err(e) => {
+                    app.push_toast(e, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     /// Remove a user-imported font family from `%LOCALAPPDATA%\hanstat\fonts`.
