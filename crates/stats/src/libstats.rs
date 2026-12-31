@@ -10,7 +10,7 @@
 
 use hanstat_reading_core::lang::Lang;
 use hanstat_reading_core::script::fold_t2s_char;
-use hanstat_reading_core::vocab::word_level_badges;
+use hanstat_reading_core::vocab::{csv_escape, word_level_badges};
 use std::collections::HashMap;
 
 /// The shares of running words (or characters) that coverage is given at.
@@ -267,6 +267,32 @@ pub fn spread_buckets(spread: &[usize]) -> Vec<(String, usize)> {
     out
 }
 
+/// Format widespread unknown words as UTF-8 CSV with BOM so Excel opens it cleanly.
+pub fn format_widespread_csv(words: &[WideWord]) -> String {
+    let mut out = String::from("\u{FEFF}rank,word,levels,books,count\n");
+    for (idx, w) in words.iter().enumerate() {
+        let levels = w.levels.join(";");
+        out.push_str(&format!(
+            "{},{},{},{},{}\n",
+            idx + 1,
+            csv_escape(&w.word),
+            csv_escape(&levels),
+            w.books,
+            w.count,
+        ));
+    }
+    out
+}
+
+/// Format widespread unknown words as plain UTF-8 text, one word per line.
+pub fn format_widespread_txt(words: &[WideWord]) -> String {
+    words
+        .iter()
+        .map(|w| w.word.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -326,5 +352,37 @@ mod tests {
         );
         // 說/说 one character; 话 folded from 話.
         assert_eq!((s.chars.unique, s.chars.total, s.chars.known), (6, 34, 1));
+    }
+
+    #[test]
+    fn format_widespread_csv_and_txt() {
+        let rows = vec![
+            WideWord {
+                word: "微".into(),
+                books: 106,
+                count: 5393,
+                levels: vec!["HSK 7–9".into()],
+            },
+            WideWord {
+                word: "股".into(),
+                books: 106,
+                count: 3144,
+                levels: vec!["HSK 7–9".into(), "TOCFL Level 5".into()],
+            },
+            WideWord {
+                word: "a, \"b\"".into(),
+                books: 2,
+                count: 7,
+                levels: vec![],
+            },
+        ];
+        assert_eq!(
+            format_widespread_csv(&rows),
+            "\u{FEFF}rank,word,levels,books,count\n\
+             1,微,HSK 7–9,106,5393\n\
+             2,股,HSK 7–9;TOCFL Level 5,106,3144\n\
+             3,\"a, \"\"b\"\"\",,2,7\n"
+        );
+        assert_eq!(format_widespread_txt(&rows), "微\n股\na, \"b\"");
     }
 }

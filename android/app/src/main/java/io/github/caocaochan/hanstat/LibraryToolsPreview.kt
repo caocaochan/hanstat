@@ -36,6 +36,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -61,6 +62,8 @@ import androidx.compose.ui.unit.dp
 import io.github.caocaochan.hanstat.readerbridge.BookAudioSummary
 import io.github.caocaochan.hanstat.readerbridge.LibraryStatsReport
 import io.github.caocaochan.hanstat.readerbridge.ReadingPathResult
+import io.github.caocaochan.hanstat.readerbridge.WideWord
+import io.github.caocaochan.hanstat.readerbridge.formatWidespreadUnknown
 import java.io.IOException
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
@@ -445,8 +448,56 @@ internal fun CollectionPreview(
         value = if (importedInLang.isEmpty()) null else offlineLibrary.computeCollection(lang)
     }
     val analyzing = offlineLibrary.analysisProgress
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var showTopUnknown by rememberSaveable(langCode) { mutableStateOf(false) }
     var showAllLengths by rememberSaveable(langCode) { mutableStateOf(false) }
+    var widespreadExportStatus by rememberSaveable(langCode) { mutableStateOf<String?>(null) }
+    var pendingWidespreadExport by remember { mutableStateOf<List<WideWord>>(emptyList()) }
+    var pendingWidespreadCsv by remember { mutableStateOf(false) }
+    fun performWidespreadExport(uri: Uri) {
+        val words = pendingWidespreadExport
+        val asCsv = pendingWidespreadCsv
+        if (words.isEmpty()) {
+            widespreadExportStatus = "No words to export."
+            return
+        }
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val body = formatWidespreadUnknown(words, asCsv)
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(body.toByteArray(Charsets.UTF_8))
+                    } ?: throw IOException("Could not write to the selected file.")
+                    words.size
+                }
+            }
+            widespreadExportStatus = res.fold(
+                onSuccess = {
+                    "Exported ${formatCount(it)} widespread unknown ${if (it == 1) "word" else "words"}."
+                },
+                onFailure = { it.localizedMessage ?: "Export failed." },
+            )
+        }
+    }
+    val widespreadCsvExporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri: Uri? ->
+        if (uri != null) performWidespreadExport(uri)
+    }
+    val widespreadTxtExporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri: Uri? ->
+        if (uri != null) performWidespreadExport(uri)
+    }
+    fun launchWidespreadExport(words: List<WideWord>, asCsv: Boolean) {
+        widespreadExportStatus = null
+        pendingWidespreadExport = words
+        pendingWidespreadCsv = asCsv
+        val stem = if (langCode == "zh") "widespread-unknown-words" else "$langCode-widespread-unknown-words"
+        val ext = if (asCsv) "csv" else "txt"
+        try {
+            if (asCsv) widespreadCsvExporter.launch("$stem.$ext") else widespreadTxtExporter.launch("$stem.$ext")
+        } catch (_: ActivityNotFoundException) {
+            widespreadExportStatus = "No Android file picker is available."
+        }
+    }
     val dayStartHour = offlineLibrary.trackerSettings.dayStartHour
     val readBooksInLang = remember(offlineLibrary.vocabulary.readBooks, langCode, dayStartHour) {
         offlineLibrary.vocabulary.readBooks
@@ -589,6 +640,30 @@ internal fun CollectionPreview(
         }
         val wide = report?.widespread
         if (showTopUnknown && wide != null) {
+            if (wide.isNotEmpty()) {
+                item(key = "wide/export") {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            OutlinedButton(onClick = { launchWidespreadExport(wide, true) }) {
+                                Symbol(Glyph.Export, p.accentText, 16)
+                                Spacer(Modifier.width(6.dp))
+                                Text("Export .csv")
+                            }
+                            OutlinedButton(onClick = { launchWidespreadExport(wide, false) }) {
+                                Symbol(Glyph.Export, p.accentText, 16)
+                                Spacer(Modifier.width(6.dp))
+                                Text("Export .txt")
+                            }
+                        }
+                        widespreadExportStatus?.let {
+                            Text(it, color = p.tealText, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
             items(wide, key = { "wide/${it.word}" }) { row ->
                 val detail = buildList {
                     add("${formatCount(row.books.toInt())} book${if (row.books == 1u) "" else "s"}")

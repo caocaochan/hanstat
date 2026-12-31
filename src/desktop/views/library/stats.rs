@@ -974,9 +974,52 @@ pub(super) fn render_vocabulary_stats(
                     ))
                     .child(
                         div()
-                            .text_size(gpui::rems(12.0 / 16.0))
-                            .text_color(th.muted)
-                            .child("Click + to mark known immediately"),
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .text_size(gpui::rems(12.0 / 16.0))
+                                    .text_color(th.muted)
+                                    .child("Click + to mark known immediately"),
+                            )
+                            .child(
+                                button(
+                                    "widespread-export-csv",
+                                    "Export .csv",
+                                    Some(Icon::Export),
+                                    ButtonVariant::Secondary,
+                                    false,
+                                    th,
+                                )
+                                .h(th.sz(26.0))
+                                .px(th.sz(9.0))
+                                .text_size(gpui::rems(11.5 / 16.0))
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.export_widespread_unknown_dialog(true, cx);
+                                    },
+                                )),
+                            )
+                            .child(
+                                button(
+                                    "widespread-export-txt",
+                                    "Export .txt",
+                                    Some(Icon::Export),
+                                    ButtonVariant::Secondary,
+                                    false,
+                                    th,
+                                )
+                                .h(th.sz(26.0))
+                                .px(th.sz(9.0))
+                                .text_size(gpui::rems(11.5 / 16.0))
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.export_widespread_unknown_dialog(false, cx);
+                                    },
+                                )),
+                            ),
                     ),
             )
             .child(

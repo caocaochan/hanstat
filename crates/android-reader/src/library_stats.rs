@@ -157,3 +157,23 @@ pub fn library_stats(
             .collect(),
     }
 }
+
+/// Format widespread unknown words as UTF-8 CSV (with BOM) or plain TXT (one word per line),
+/// matching desktop's Library › Stats › Vocabulary export.
+#[uniffi::export]
+pub fn format_widespread_unknown(words: Vec<WideWord>, as_csv: bool) -> String {
+    let shared: Vec<libstats::WideWord> = words
+        .into_iter()
+        .map(|w| libstats::WideWord {
+            word: w.word,
+            books: w.books as usize,
+            count: w.count,
+            levels: w.levels,
+        })
+        .collect();
+    if as_csv {
+        libstats::format_widespread_csv(&shared)
+    } else {
+        libstats::format_widespread_txt(&shared)
+    }
+}

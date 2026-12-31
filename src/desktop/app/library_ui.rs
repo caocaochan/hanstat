@@ -1205,6 +1205,86 @@ impl YeduApp {
         .detach();
     }
 
+    pub fn export_widespread_unknown_dialog(&mut self, as_csv: bool, cx: &mut Context<Self>) {
+        let lang = self.library_lang;
+        let Some(stats) = self.lib_vocab_stats.as_ref().filter(|s| s.lang == lang) else {
+            return;
+        };
+        let words: Vec<hanstat_stats::libstats::WideWord> = stats
+            .widespread_unknown
+            .iter()
+            .take(100)
+            .map(
+                |(word, books, count, levels)| hanstat_stats::libstats::WideWord {
+                    word: word.clone(),
+                    books: *books,
+                    count: *count,
+                    levels: levels.clone(),
+                },
+            )
+            .collect();
+        if words.is_empty() {
+            return;
+        }
+        let stem = if lang.is_zh() {
+            "widespread-unknown-words".to_owned()
+        } else {
+            format!("{}-widespread-unknown-words", lang.name().to_lowercase())
+        };
+        let ext = if as_csv { "csv" } else { "txt" };
+        let default_name = format!("{stem}.{ext}");
+        let count = words.len();
+        cx.spawn(async move |this, cx| {
+            let dialog = rfd::AsyncFileDialog::new().set_file_name(&default_name);
+            let dialog = if as_csv {
+                dialog
+                    .add_filter("CSV", &["csv"])
+                    .add_filter("Text file", &["txt"])
+            } else {
+                dialog
+                    .add_filter("Text file", &["txt"])
+                    .add_filter("CSV", &["csv"])
+            };
+            let Some(handle) = dialog.save_file().await else {
+                return;
+            };
+            let path = handle.path().to_path_buf();
+            let write_csv = match path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_ascii_lowercase())
+                .as_deref()
+            {
+                Some("csv") => true,
+                Some("txt") => false,
+                _ => as_csv,
+            };
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let body = if write_csv {
+                        hanstat_stats::libstats::format_widespread_csv(&words)
+                    } else {
+                        hanstat_stats::libstats::format_widespread_txt(&words)
+                    };
+                    std::fs::write(&path, body)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(()) => app.push_toast(
+                    format!(
+                        "Exported {} widespread unknown {}",
+                        crate::store::fmt_int(count as u64),
+                        if count == 1 { "word" } else { "words" }
+                    ),
+                    cx,
+                ),
+                Err(e) => app.push_toast(format!("Export failed: {e}"), cx),
+            });
+        })
+        .detach();
+    }
+
     pub fn navigate(&mut self, route: Route, cx: &mut Context<Self>) {
         if route == Route::Comics && !self.store.settings.comics {
             return;
