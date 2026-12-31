@@ -12,6 +12,7 @@ use crate::vocab::{SectionAnalysis, VocabMatcher, analyze_section};
 use crate::{ReaderBook, ReaderError};
 use hanstat_analysis::analyze;
 use hanstat_analysis::segment::{self, SegmenterKind};
+use hanstat_reading_core::analysis_quality::AnalyzerKind;
 use hanstat_reading_core::extract::{self, LanguageChoice, SectionKind};
 use hanstat_reading_core::lang::Lang;
 use hanstat_reading_core::script;
@@ -92,6 +93,60 @@ pub(crate) fn resolve_segmenter_kind(override_name: Option<&str>) -> SegmenterKi
     }
 }
 
+/// What analyzer Android will run locally for a book right now.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct LocalAnalyzerInfo {
+    pub id: String,
+    pub label: String,
+    pub quality_tier: u8,
+    pub model_version: String,
+    pub is_fallback: bool,
+}
+
+pub(crate) fn local_analyzer_kind(
+    lang: Lang,
+    segmenter_override: Option<&str>,
+) -> (AnalyzerKind, String) {
+    match lang {
+        Lang::Zh => match resolve_segmenter_kind(segmenter_override) {
+            SegmenterKind::Ltp => (AnalyzerKind::Ltp, "ltp".to_owned()),
+            _ => (AnalyzerKind::Jieba, String::new()),
+        },
+        Lang::Ko => {
+            if crate::korean::morphology().is_some() {
+                (AnalyzerKind::Kiwi, "0.26.0".to_owned())
+            } else {
+                (AnalyzerKind::KoreanFallback, String::new())
+            }
+        }
+        Lang::Ja => {
+            if crate::japanese::analyzer().is_some() {
+                (AnalyzerKind::Sudachi, "20261015".to_owned())
+            } else {
+                (AnalyzerKind::JapaneseFallback, String::new())
+            }
+        }
+        l if l.is_latin() => (AnalyzerKind::European, "1".to_owned()),
+        _ => (AnalyzerKind::Fallback, String::new()),
+    }
+}
+
+#[uniffi::export]
+pub fn local_analyzer_for_book(
+    lang: String,
+    segmenter_override: Option<String>,
+) -> LocalAnalyzerInfo {
+    let lang = Lang::from_code(&lang).unwrap_or(Lang::Zh);
+    let (kind, model_version) = local_analyzer_kind(lang, segmenter_override.as_deref());
+    LocalAnalyzerInfo {
+        id: kind.id().to_owned(),
+        label: kind.label().to_owned(),
+        quality_tier: kind.quality_tier(),
+        model_version,
+        is_fallback: kind.is_fallback(),
+    }
+}
+
 /// The sections' counts plus what word discovery needs: the desktop's
 /// extraction of the book and the names found before segmenting.
 pub(crate) struct BookSections {
@@ -104,6 +159,12 @@ pub(crate) struct BookSections {
     /// The desktop report's notes: extraction, Private Use Area,
     /// script folding, normalisation.
     pub(crate) notes: Vec<String>,
+    /// Canonical analyzer that actually produced `sections`.
+    pub(crate) analyzer: AnalyzerKind,
+    /// Analyzer/model version string (empty for fallback).
+    pub(crate) model_version: String,
+    /// Chinese script variant label (`"Simplified"`, `"Traditional"`, `"Mixed"`, `"Unknown"`).
+    pub(crate) variant: String,
 }
 
 /// Each section's counts and the kept extraction, for the analysis
@@ -165,6 +226,9 @@ pub(crate) fn book_sections_full_with_segmenter(
         parsed: None,
         auto_names: Vec::new(),
         notes: Vec::new(),
+        analyzer: AnalyzerKind::fallback_for(lang),
+        model_version: String::new(),
+        variant: String::new(),
     }
 }
 
@@ -192,6 +256,9 @@ fn european_sections(
         parsed: Some(parsed),
         auto_names,
         notes,
+        analyzer: AnalyzerKind::European,
+        model_version: "1".to_owned(),
+        variant: String::new(),
     })
 }
 
@@ -214,6 +281,9 @@ fn japanese_sections(
         parsed: Some(parsed),
         auto_names: Vec::new(),
         notes,
+        analyzer: AnalyzerKind::Sudachi,
+        model_version: "20261015".to_owned(),
+        variant: String::new(),
     })
 }
 
@@ -231,6 +301,9 @@ fn japanese_fallback_sections(book: &ReaderBook) -> Result<BookSections, String>
         parsed: Some(parsed),
         auto_names: Vec::new(),
         notes,
+        analyzer: AnalyzerKind::JapaneseFallback,
+        model_version: String::new(),
+        variant: String::new(),
     })
 }
 
@@ -247,6 +320,9 @@ fn korean_fallback_sections(book: &ReaderBook) -> Result<BookSections, String> {
         parsed: Some(parsed),
         auto_names: Vec::new(),
         notes,
+        analyzer: AnalyzerKind::KoreanFallback,
+        model_version: String::new(),
+        variant: String::new(),
     })
 }
 
@@ -281,11 +357,18 @@ fn chinese_sections(
         segment::folding_note(kind, variant),
     );
     let sections = sections_for_reader(book, &parsed, stats);
+    let (analyzer, model_version) = match kind {
+        SegmenterKind::Ltp => (AnalyzerKind::Ltp, "ltp".to_owned()),
+        _ => (AnalyzerKind::Jieba, String::new()),
+    };
     Ok(BookSections {
         sections,
         parsed: Some(parsed),
         auto_names,
         notes,
+        analyzer,
+        model_version,
+        variant: format!("{variant:?}"),
     })
 }
 
@@ -315,6 +398,9 @@ fn korean_sections(
         parsed: Some(parsed),
         auto_names: Vec::new(),
         notes,
+        analyzer: AnalyzerKind::Kiwi,
+        model_version: "0.26.0".to_owned(),
+        variant: String::new(),
     })
 }
 

@@ -501,19 +501,32 @@ private fun RealBookAnalysisScreen(
         when (tab) {
             AnalysisTab.Overview -> {
                 item { SectionHeading(book.title, "Options") { optionsOpen = true } }
-                if (!BuildConfig.EREADER_BUILD && isChinese && !ltpReady) {
+                if (!BuildConfig.EREADER_BUILD && isChinese && !ltpReady && current.isFallback) {
                     item {
                         LtpModelPanel(ltpState, offlineLibrary.ltpStore.sizeBytes, offlineLibrary::downloadLtpModel)
                     }
                 }
-                if (!BuildConfig.EREADER_BUILD && isKorean && !kiwiReady) {
+                if (!BuildConfig.EREADER_BUILD && isKorean && !kiwiReady && current.isFallback) {
                     item {
                         KiwiModelPanel(kiwiState, offlineLibrary.kiwiStore.sizeBytes, offlineLibrary.kiwiStore.unpackedBytes, offlineLibrary::downloadKiwiModel)
                     }
                 }
-                if (!BuildConfig.EREADER_BUILD && isJapanese && !sudachiReady) {
+                if (!BuildConfig.EREADER_BUILD && isJapanese && !sudachiReady && current.isFallback) {
                     item {
                         SudachiModelPanel(sudachiState, offlineLibrary.sudachiStore.zipSizeBytes, offlineLibrary.sudachiStore.unpackedSizeBytes, offlineLibrary::downloadSudachiModel)
+                    }
+                }
+                if (BuildConfig.EREADER_BUILD && current.isFallback && (isChinese || isKorean || isJapanese)) {
+                    item {
+                        Text(
+                            "Using approximate fallback word matching (${current.analyzerLabel}). Sync this book from desktop 夜读 over LAN or Dropbox for full ${when {
+                                isKorean -> "Kiwi"
+                                isJapanese -> "Sudachi"
+                                else -> "LTP"
+                            }} analysis.",
+                            color = p.muted,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
                     }
                 }
                 val bestGuessRows = suggestions.orEmpty().filter { it.recommended && it.word !in activeNames }
@@ -574,13 +587,18 @@ private fun RealBookAnalysisScreen(
                         reportLang.label
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val analyzerNote = if (current.syncedFrom != null) {
+                            "${current.analyzerLabel} (synced from ${current.syncedFrom})"
+                        } else {
+                            current.analyzerLabel
+                        }
                         Row(
                             Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
-                                "${book.format} · $langLabel · ${current.includedSections} of ${current.sections.size} sections",
+                                "${book.format} · $langLabel · ${current.includedSections} of ${current.sections.size} sections · $analyzerNote",
                                 Modifier.weight(1f),
                                 color = p.muted,
                                 style = MaterialTheme.typography.bodySmall,

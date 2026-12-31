@@ -124,6 +124,9 @@ pub fn clean_offer(offer: &mut Offer) {
             && seen.insert(f.path.clone())
     });
     offer.audio_files.truncate(MAX_AUDIO_FILES_PER_BOOK);
+    offer
+        .analysis
+        .take_if(|a| !crate::analysis::is_valid_analysis_meta(a));
 }
 
 pub fn clean_session(s: &mut SyncSession) {
@@ -290,6 +293,7 @@ pub fn clean_settings(s: &mut PortableSettings) -> Vec<String> {
             reader_presets,
             catalogues,
             anki_config,
+            anki_known,
             popup_settings,
             reader_prefs,
             reading_speeds,
@@ -322,6 +326,7 @@ pub fn clean_picks(offers: &[Offer], picks: Vec<Choice>) -> Vec<Choice> {
         pick.options &= offer.options.is_some();
         pick.shelf &= offer.shelf.is_some();
         pick.saved_items &= offer.saved_items.is_some();
+        pick.analysis &= offer.analysis.is_some();
         if !pick.audio_files.is_empty() {
             let mut audio: BTreeSet<&str> =
                 offer.audio_files.iter().map(|f| f.path.as_str()).collect();
@@ -358,6 +363,10 @@ pub fn clean_receipt(
     r.audio_files = at_most(
         r.audio_files,
         agreed.iter().map(|p| p.audio_files.len()).sum(),
+    );
+    r.analyses = at_most(
+        r.analyses,
+        agreed.iter().filter(|p| p.analysis).count(),
     );
     r.assets = r.assets.min(20_000);
     r.errors.truncate(200_000);

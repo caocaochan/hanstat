@@ -1474,8 +1474,31 @@ impl BookCoverage {
         names: &HashSet<String>,
         skip_hapax: bool,
     ) -> Self {
+        Self::compute_with_fallback(k, char_freq, word_freq, names, skip_hapax, false)
+    }
+
+    /// Like [`Self::compute`], with `korean_fallback` enabling particle-stripping
+    /// matching (`Knowledge::word_form`) when a Korean book was analyzed without Kiwi.
+    /// Must stay `false` for Kiwi-lemmatized analyses so dictionary forms are never stripped.
+    pub fn compute_with_fallback(
+        k: &Knowledge,
+        char_freq: &[(char, u32)],
+        word_freq: &[(String, u32)],
+        names: &HashSet<String>,
+        skip_hapax: bool,
+        korean_fallback: bool,
+    ) -> Self {
         let counted = |n: u32| !skip_hapax || n > 1;
-        let word_status: Vec<Status> = word_freq.iter().map(|(w, _)| k.word(w)).collect();
+        let word_status: Vec<Status> = word_freq
+            .iter()
+            .map(|(w, _)| {
+                if korean_fallback {
+                    k.table.word_form(w)
+                } else {
+                    k.word(w)
+                }
+            })
+            .collect();
         let char_status: Vec<Status> = char_freq.iter().map(|(c, _)| k.char(*c)).collect();
         let count = |v: &[Status]| KnownCount {
             known: v.iter().filter(|s| s.is_known()).count() as u64,

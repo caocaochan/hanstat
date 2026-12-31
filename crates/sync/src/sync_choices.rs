@@ -118,6 +118,7 @@ pub const CHOICES: &[Choice] = &[
             part("vocabulary", "Known words and levels"),
             part("studied_languages", "Languages"),
             part("reading_plan", "Reading path"),
+            part("book_analysis", "Book analysis"),
             part("analysis_overrides", "Book corrections"),
             part("user_dict_overrides", "Word corrections"),
             part("skip_hapax", "Skipping words that appear once"),
@@ -133,9 +134,12 @@ pub const CHOICES: &[Choice] = &[
     Choice {
         id: "anki",
         group: WORDS,
-        name: "Anki settings",
-        about: "Decks, note types and card fields. Your cards stay in Anki",
-        parts: &[part("anki_settings", "Anki settings")],
+        name: "Anki",
+        about: "Decks, note types, card fields, and known Anki words across devices",
+        parts: &[
+            part("anki_settings", "Anki settings"),
+            part("anki_known", "Anki known words"),
+        ],
     },
     Choice {
         id: "review_cards",

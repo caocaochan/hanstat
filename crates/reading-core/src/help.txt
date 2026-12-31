@@ -606,7 +606,7 @@ D:-|Auto-hide popup when pointer leaves text|Dismiss hover lookups after you mov
 -|Noun gender colours (German / French / Spanish)|Indicate grammatical gender on supported nouns.|Noun gender colour palette assigns colours to gender categories.
 #Anki
 anki-logo|Anki|Open connection, vocabulary tracking and card creation settings for Anki.|In the Review setup prompt, the star identifies the Anki option.|star logo
-flashcard|Vocabulary tracking|Choose which decks, note types and word fields count toward known vocabulary.|Day presets set the interval threshold. Clear cache discards cached results so they can be reloaded.|14d 21d 30d 60d 90d Open Vocabulary tracking
+flashcard|Vocabulary tracking|Choose which decks, note types and word fields count toward known vocabulary.|Day presets set the interval threshold. Clear cache discards cached results so they can be reloaded. Clear synced removes Anki known words synced from another device.|14d 21d 30d 60d 90d Open Vocabulary tracking
 D:folder|Collection|Browse to the local Anki collection used for tracking.|Reload reads the collection again.
 D:refresh|Test AnkiConnect|Check whether the desktop connector responds.|Refresh retrieves decks and note types.
 A:-|Grant AnkiDroid access|Authorize communication with AnkiDroid.|Open AnkiDroid if needed. Check again or Reload collection refreshes the connection.

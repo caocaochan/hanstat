@@ -1,5 +1,6 @@
 //! Platform-independent EPUB and TXT reading and chapter positions.
 
+pub mod analysis_quality;
 pub mod anki_template;
 pub mod chapter;
 pub mod chars;

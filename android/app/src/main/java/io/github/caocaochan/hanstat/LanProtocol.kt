@@ -863,6 +863,8 @@ internal data class LanPeerSyncPrefs(
     val readerPresets: Boolean = true,
     val catalogues: Boolean = true,
     val ankiSettings: Boolean = true,
+    val ankiKnown: Boolean = true,
+    val bookAnalysis: Boolean = true,
     val popupSettings: Boolean = true,
     val readerPrefs: Boolean = true,
     val readingSpeeds: Boolean = true,
@@ -917,6 +919,9 @@ internal data class LanPeerSyncPrefs(
         if (fromVersion < 5) {
             next = next.copy(readerPresets = true)
         }
+        if (fromVersion < 6) {
+            next = next.copy(ankiKnown = true, bookAnalysis = true)
+        }
         return next
     }
 
@@ -940,6 +945,7 @@ internal data class LanPeerSyncPrefs(
         readerPresets = readerPresets,
         catalogues = catalogues,
         ankiSettings = ankiSettings,
+        ankiKnown = ankiKnown,
         popupSettings = popupSettings,
         readerPrefs = readerPrefs,
         readingSpeeds = readingSpeeds,
@@ -982,6 +988,8 @@ internal data class LanPeerSyncPrefs(
         .put("reader_presets", readerPresets)
         .put("catalogues", catalogues)
         .put("anki_settings", ankiSettings)
+        .put("anki_known", ankiKnown)
+        .put("book_analysis", bookAnalysis)
         .put("popup_settings", popupSettings)
         .put("reader_prefs", readerPrefs)
         .put("reading_speeds", readingSpeeds)
@@ -1031,6 +1039,8 @@ internal data class LanPeerSyncPrefs(
                 readerPresets = obj.optBoolean("reader_presets", true),
                 catalogues = obj.optBoolean("catalogues", true),
                 ankiSettings = obj.optBoolean("anki_settings", true),
+                ankiKnown = obj.optBoolean("anki_known", true),
+                bookAnalysis = obj.optBoolean("book_analysis", true),
                 popupSettings = obj.optBoolean("popup_settings", true),
                 readerPrefs = obj.optBoolean("reader_prefs", true),
                 readingSpeeds = obj.optBoolean("reading_speeds", true),
@@ -1087,6 +1097,7 @@ internal data class LanPortableSettings(
     val readerPresetsJson: JSONObject? = null,
     val cataloguesJson: JSONObject? = null,
     val ankiConfigJson: JSONObject? = null,
+    val ankiKnownJson: JSONObject? = null,
     val popupSettingsJson: JSONObject? = null,
     val readerPrefsJson: JSONObject? = null,
     val readingSpeedsJson: JSONObject? = null,
@@ -1110,7 +1121,7 @@ internal data class LanPortableSettings(
             studiedLanguages != null || layoutByForm.isNotEmpty() ||
             readingPlanJson != null || analysisOverridesJson != null || hiddenRecentJson != null ||
             goalHistoryJson != null || customThemesJson != null || readerPresetsJson != null || cataloguesJson != null ||
-            ankiConfigJson != null || popupSettingsJson != null || readerPrefsJson != null ||
+            ankiConfigJson != null || ankiKnownJson != null || popupSettingsJson != null || readerPrefsJson != null ||
             readingSpeedsJson != null || savedWordsJson != null || comicsJson != null || mascotSoundJson != null ||
             columnLayoutJson != null || shortcutsJson != null || dictManifestJson != null ||
             ttsPrefsJson != null || bookStyleRatingsJson != null || userDictOverridesJson != null ||
@@ -1137,6 +1148,7 @@ internal data class LanPortableSettings(
             readerPresets = readerPresetsJson != null,
             catalogues = cataloguesJson != null,
             ankiSettings = ankiConfigJson != null,
+            ankiKnown = ankiKnownJson != null,
             popupSettings = popupSettingsJson != null,
             readerPrefs = readerPrefsJson != null,
             readingSpeeds = readingSpeedsJson != null,
@@ -1183,6 +1195,7 @@ internal data class LanPortableSettings(
             readerPresetsJson?.let { put("reader_presets", it) }
             cataloguesJson?.let { put("catalogues", it) }
             ankiConfigJson?.let { put("anki_config", it) }
+            ankiKnownJson?.let { put("anki_known", it) }
             popupSettingsJson?.let { put("popup_settings", it) }
             readerPrefsJson?.let { put("reader_prefs", it) }
             readingSpeedsJson?.let { put("reading_speeds", it) }
@@ -1219,6 +1232,7 @@ internal data class LanSettingsChoice(
     val readerPresets: Boolean = false,
     val catalogues: Boolean = false,
     val ankiSettings: Boolean = false,
+    val ankiKnown: Boolean = false,
     val popupSettings: Boolean = false,
     val readerPrefs: Boolean = false,
     val readingSpeeds: Boolean = false,
@@ -1237,7 +1251,7 @@ internal data class LanSettingsChoice(
         get() = direction || typography || theme || dictOrder || dictEnabled ||
             vocabulary || tracker || customColumns || skipHapax || lastingtales || studiedLanguages ||
             readingPlan || analysisOverrides || hiddenRecent || goalHistory || customThemes || readerPresets ||
-            catalogues || ankiSettings || popupSettings || readerPrefs || readingSpeeds ||
+            catalogues || ankiSettings || ankiKnown || popupSettings || readerPrefs || readingSpeeds ||
             savedWords || comics || mascotSound || columnLayout || shortcuts || dictManifest ||
             ttsPrefs || bookStyleRatings || userDictOverrides || appAppearance
     val count
@@ -1247,7 +1261,7 @@ internal data class LanSettingsChoice(
             (if (lastingtales) 1 else 0) + (if (studiedLanguages) 1 else 0) +
             (if (readingPlan) 1 else 0) + (if (analysisOverrides) 1 else 0) +
             (if (hiddenRecent) 1 else 0) + (if (goalHistory) 1 else 0) + (if (customThemes) 1 else 0) + (if (readerPresets) 1 else 0) +
-            (if (catalogues) 1 else 0) + (if (ankiSettings) 1 else 0) + (if (popupSettings) 1 else 0) +
+            (if (catalogues) 1 else 0) + (if (ankiSettings) 1 else 0) + (if (ankiKnown) 1 else 0) + (if (popupSettings) 1 else 0) +
             (if (readerPrefs) 1 else 0) + (if (readingSpeeds) 1 else 0) + (if (savedWords) 1 else 0) +
             (if (comics) 1 else 0) +
             (if (mascotSound) 1 else 0) + (if (columnLayout) 1 else 0) + (if (shortcuts) 1 else 0) +
@@ -1257,7 +1271,7 @@ internal data class LanSettingsChoice(
     /** The categories chosen on both sides. */
     /** Whether a newer setting took the place of an older one. Lists are put together every time. */
     val replaces: Boolean get() = copy(
-        vocabulary = false, customColumns = false, lastingtales = false, readingPlan = false, analysisOverrides = false,
+        vocabulary = false, ankiKnown = false, customColumns = false, lastingtales = false, readingPlan = false, analysisOverrides = false,
         hiddenRecent = false, goalHistory = false, customThemes = false, readerPresets = false, catalogues = false, savedWords = false, comics = false,
         dictManifest = false, bookStyleRatings = false, userDictOverrides = false,
     ).any
@@ -1282,6 +1296,7 @@ internal data class LanSettingsChoice(
         readerPresets = readerPresets && other.readerPresets,
         catalogues = catalogues && other.catalogues,
         ankiSettings = ankiSettings && other.ankiSettings,
+        ankiKnown = ankiKnown && other.ankiKnown,
         popupSettings = popupSettings && other.popupSettings,
         readerPrefs = readerPrefs && other.readerPrefs,
         readingSpeeds = readingSpeeds && other.readingSpeeds,
@@ -1318,6 +1333,7 @@ internal data class LanSettingsChoice(
         readerPresets = readerPresets || other.readerPresets,
         catalogues = catalogues || other.catalogues,
         ankiSettings = ankiSettings || other.ankiSettings,
+        ankiKnown = ankiKnown || other.ankiKnown,
         popupSettings = popupSettings || other.popupSettings,
         readerPrefs = readerPrefs || other.readerPrefs,
         readingSpeeds = readingSpeeds || other.readingSpeeds,
@@ -1342,7 +1358,7 @@ internal data class LanSettingsChoice(
             (!readingPlan || allowed.readingPlan) && (!analysisOverrides || allowed.analysisOverrides) &&
             (!hiddenRecent || allowed.hiddenRecent) && (!goalHistory || allowed.goalHistory) &&
             (!customThemes || allowed.customThemes) && (!readerPresets || allowed.readerPresets) && (!catalogues || allowed.catalogues) &&
-            (!ankiSettings || allowed.ankiSettings) && (!popupSettings || allowed.popupSettings) &&
+            (!ankiSettings || allowed.ankiSettings) && (!ankiKnown || allowed.ankiKnown) && (!popupSettings || allowed.popupSettings) &&
             (!readerPrefs || allowed.readerPrefs) && (!readingSpeeds || allowed.readingSpeeds) &&
             (!savedWords || allowed.savedWords) && (!comics || allowed.comics) && (!mascotSound || allowed.mascotSound) &&
             (!columnLayout || allowed.columnLayout) && (!shortcuts || allowed.shortcuts) &&
@@ -1371,6 +1387,7 @@ internal data class LanSettingsChoice(
         .put("reader_presets", readerPresets)
         .put("catalogues", catalogues)
         .put("anki_settings", ankiSettings)
+        .put("anki_known", ankiKnown)
         .put("popup_settings", popupSettings)
         .put("reader_prefs", readerPrefs)
         .put("reading_speeds", readingSpeeds)
@@ -1490,6 +1507,7 @@ internal data class LanOffer(
     val audioFiles: List<LanAudioFileOffer> = emptyList(),
     val addedAt: Long = 0L,
     val optionsUpdatedAt: Long = 0L,
+    val analysisMetaJson: JSONObject? = null,
 ) {
     fun json() = JSONObject().put("id", id).put("title", title).put("filename", filename)
         .put("format", format.extension).put("bytes", bytes ?: JSONObject.NULL).put("place", place?.json() ?: JSONObject.NULL)
@@ -1498,6 +1516,7 @@ internal data class LanOffer(
         .put("saved_items", savedItems?.let { JSONArray(it.map(LanSavedItem::json)) } ?: JSONObject.NULL)
         .apply {
             if (audioFiles.isNotEmpty()) put("audio_files", JSONArray(audioFiles.map(LanAudioFileOffer::json)))
+            if (analysisMetaJson != null) put("analysis", analysisMetaJson)
             if (addedAt > 0L) put("added_at", addedAt)
         }
 }
@@ -1510,12 +1529,14 @@ internal data class LanChoice(
     val shelf: Boolean = false,
     val savedItems: Boolean = false,
     val audioFiles: List<String> = emptyList(),
+    val analysis: Boolean = false,
 ) {
-    val selected get() = file || place || options || shelf || savedItems || audioFiles.isNotEmpty()
+    val selected get() = file || place || options || shelf || savedItems || audioFiles.isNotEmpty() || analysis
     fun json() = JSONObject().put("id", id).put("file", file).put("place", place)
         .put("options", options).put("shelf", shelf).put("saved_items", savedItems)
         .apply {
             if (audioFiles.isNotEmpty()) put("audio_files", JSONArray(audioFiles))
+            if (analysis) put("analysis", true)
         }
 }
 
@@ -1598,6 +1619,7 @@ internal data class LanReceipt(
     val assets: Int = 0,
     val reviewItems: Int = 0,
     val reviewMedia: Int = 0,
+    val analyses: Int = 0,
 ) {
     fun json() = JSONObject().put("stored", JSONArray(stored)).put("places", JSONArray(places)).put("errors", JSONArray(errors))
         .put("options", JSONArray(options))
@@ -1609,6 +1631,7 @@ internal data class LanReceipt(
         .put("assets", assets)
         .put("review_items", reviewItems)
         .put("review_media", reviewMedia)
+        .put("analyses", analyses)
 }
 
 /** What [read] gives. If it fails, it is told in [leftOut] and the rest goes on; without a list, that is an error. */
@@ -1838,14 +1861,15 @@ private fun JSONObject.offer(seen: MutableSet<String>): LanOffer {
             LanAudioFileOffer(rel, sz)
         }
     }.orEmpty()
+    val analysisMeta = row.optJSONObject("analysis")
     if (!seen.add(id) || title.encodeToByteArray().size > 1024 || filename.encodeToByteArray().size > 255 ||
         filename.isBlank() || filename.any { it.isISOControl() || it in "/\\:" } ||
         bytes?.let { it !in 1..format.maxMiB.toLong() * 1024 * 1024 } == true ||
-        (bytes == null && place == null && options == null && shelf == null && savedItems == null && audioFiles.isEmpty())) {
+        (bytes == null && place == null && options == null && shelf == null && savedItems == null && audioFiles.isEmpty() && analysisMeta == null)) {
         throw IOException("The desktop sent an invalid book offer.")
     }
     val addedAt = row.optLong("added_at", 0L).coerceAtLeast(0L)
-    return LanOffer(id, title, filename, format, bytes, place, options, shelf, savedItems, audioFiles, addedAt, optionsUpdatedAt)
+    return LanOffer(id, title, filename, format, bytes, place, options, shelf, savedItems, audioFiles, addedAt, optionsUpdatedAt, analysisMeta)
 }
 
 internal fun JSONObject.confirmedPlan(proposal: LanProposal): LanPlan {
@@ -1865,6 +1889,7 @@ internal fun JSONObject.confirmedPlan(proposal: LanProposal): LanPlan {
                 row.optBoolean("shelf"),
                 row.optBoolean("saved_items"),
                 audioList,
+                row.optBoolean("analysis"),
             )
             val requested = submitted[selection.id]
             val reqAudio = requested?.audioFiles?.toHashSet().orEmpty()
@@ -1872,6 +1897,7 @@ internal fun JSONObject.confirmedPlan(proposal: LanProposal): LanPlan {
                 selection.file && !requested.file || selection.place && !requested.place ||
                 selection.options && !requested.options || selection.shelf && !requested.shelf ||
                 selection.savedItems && !requested.savedItems ||
+                selection.analysis && !requested.analysis ||
                 selection.audioFiles.size != selection.audioFiles.distinct().size ||
                 selection.audioFiles.any { it !in reqAudio }) {
                 throw IOException("Desktop confirmed data outside the requests.")
@@ -1902,6 +1928,7 @@ internal fun JSONObject.confirmedPlan(proposal: LanProposal): LanPlan {
             LanChoice(
                 it.id, it.bytes != null, it.place != null, it.options != null,
                 it.shelf != null, it.savedItems != null, it.audioFiles.map(LanAudioFileOffer::path),
+                it.analysisMetaJson != null,
             )
         }),
         downloadSettings,
@@ -1944,6 +1971,7 @@ internal fun JSONObject.receipt(
         optInt("assets", 0).coerceIn(0, MaxSyncAssets),
         optInt("review_items", 0),
         optInt("review_media", 0),
+        optInt("analyses", 0).coerceIn(0, picks.count { it.analysis }),
     )
 }
 
@@ -2018,6 +2046,7 @@ private fun JSONObject.readSettingsChoice(): LanSettingsChoice = LanSettingsChoi
     readerPresets = optBoolean("reader_presets"),
     catalogues = optBoolean("catalogues"),
     ankiSettings = optBoolean("anki_settings"),
+    ankiKnown = optBoolean("anki_known"),
     popupSettings = optBoolean("popup_settings"),
     readerPrefs = optBoolean("reader_prefs"),
     readingSpeeds = optBoolean("reading_speeds"),
@@ -2375,6 +2404,7 @@ internal fun JSONObject.readPortableSettings(leftOut: MutableList<String>? = nul
         readerPresetsJson = optJSONObject("reader_presets"),
         cataloguesJson = optJSONObject("catalogues"),
         ankiConfigJson = optJSONObject("anki_config"),
+        ankiKnownJson = optJSONObject("anki_known"),
         popupSettingsJson = optJSONObject("popup_settings"),
         readerPrefsJson = optJSONObject("reader_prefs"),
         readingSpeedsJson = optJSONObject("reading_speeds"),

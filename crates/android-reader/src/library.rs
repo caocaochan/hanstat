@@ -1,5 +1,6 @@
 use crate::vocab::{AnalyzedWordRow, VocabMatcher};
 use crate::{ReaderBook, ReaderError};
+use hanstat_reading_core::analysis_quality::AnalyzerKind;
 use hanstat_reading_core::known::read_selection as select_read_words;
 use hanstat_reading_core::lang::Lang;
 use hanstat_reading_core::series;
@@ -18,7 +19,8 @@ use std::sync::atomic::AtomicBool;
 
 // 4: profiles store `lang` (all 6 languages) instead of binary `korean`.
 // 5: `total_characters` of a Latin-script book counts its words.
-const PROFILE_VERSION: u32 = 5;
+// 6: profiles record `analyzer` (`AnalyzerKind`) and `synced_from` for quality-wins & fallback matching.
+const PROFILE_VERSION: u32 = 6;
 /// Word-lookup budget for mobile beam search (~0.2–0.5 s on a phone CPU).
 const ANDROID_SEARCH_BUDGET: f64 = 2e8;
 const ANDROID_MAX_BEAM_WIDTH: usize = 16;
@@ -35,6 +37,12 @@ pub(crate) struct PersistedProfile {
     /// the reader's cut. Absent in older profiles.
     #[serde(default)]
     pub(crate) names: Vec<String>,
+    /// Canonical analyzer that produced this profile.
+    #[serde(default)]
+    pub(crate) analyzer: AnalyzerKind,
+    /// Authoring platform when materialized from a synced analysis (`None` if local).
+    #[serde(default)]
+    pub(crate) synced_from: Option<String>,
 }
 
 /// How often some books use a word, for the dictionary popup's header
@@ -95,6 +103,15 @@ pub struct ShelfBookSummary {
     pub unknown_unique_words: u32,
     pub coverage_percent: f32,
     pub words_for_98: u32,
+    pub analyzer_label: String,
+    pub is_fallback: bool,
+    pub synced_from: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct SyncedAnalysisImportResult {
+    pub accepted: bool,
+    pub meta_json: String,
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -270,12 +287,13 @@ fn summarize_profile(profile: &PersistedProfile, matcher: &VocabMatcher) -> Shel
     let mut unknown_counts: Vec<u32> = Vec::new();
 
     let names = matcher.book_names(profile.names.iter().map(String::as_str), lang);
+    let ko_fallback = profile.analyzer == AnalyzerKind::KoreanFallback;
     for (w, count) in &profile.words {
         let count = *count;
         if matcher.skip_hapax && count <= 1 {
             continue;
         }
-        let known = matcher.status_of(w, lang).is_known();
+        let known = matcher.status_for_analysis(w, lang, ko_fallback).is_known();
         if !known && names.marks(w) {
             continue;
         }
@@ -323,6 +341,9 @@ fn summarize_profile(profile: &PersistedProfile, matcher: &VocabMatcher) -> Shel
         unknown_unique_words: unknown_unique,
         coverage_percent,
         words_for_98,
+        analyzer_label: profile.analyzer.label().to_owned(),
+        is_fallback: profile.analyzer.is_fallback(),
+        synced_from: profile.synced_from.clone(),
     }
 }
 
@@ -341,6 +362,7 @@ pub fn build_and_save_book_profile(
     let full = crate::analysis::book_sections_full(&book, lang, &matcher);
     let names = full.auto_names;
     let sections = full.sections;
+    let analyzer = full.analyzer;
 
     let mut chars: FxHashMap<char, u32> = FxHashMap::default();
     let mut words: FxHashMap<String, u32> = FxHashMap::default();
@@ -397,6 +419,304 @@ pub fn build_and_save_book_profile(
         chars: char_vec,
         words: word_vec,
         names,
+        analyzer,
+        synced_from: None,
+    };
+
+    save_profile(Path::new(&cache_path), &profile)?;
+    save_positions(Path::new(&cache_path), &book_positions);
+    Ok(summarize_profile(&profile, &matcher))
+}
+
+/// Validate and store an incoming zstd-compressed `SyncedBookAnalysis` at `synced_path`
+/// only if its quality tier/version/timestamp beats any existing analysis at `synced_path`.
+#[uniffi::export]
+pub fn import_synced_book_analysis(
+    synced_path: String,
+    bytes: Vec<u8>,
+) -> Result<SyncedAnalysisImportResult, ReaderError> {
+    let (accepted, meta) =
+        hanstat_sync::analysis::save_synced_analysis_if_better(Path::new(&synced_path), &bytes)
+            .map_err(|detail| ReaderError::Open { detail })?;
+    let meta_json = serde_json::to_string(&meta).map_err(|e| ReaderError::Open {
+        detail: e.to_string(),
+    })?;
+    Ok(SyncedAnalysisImportResult {
+        accepted,
+        meta_json,
+    })
+}
+
+/// Read the validated `AnalysisMeta` JSON from `synced_path`, if present and valid.
+#[uniffi::export]
+pub fn read_synced_analysis_meta_json(synced_path: String) -> Option<String> {
+    let meta = hanstat_sync::analysis::read_analysis_meta(Path::new(&synced_path))?;
+    serde_json::to_string(&meta).ok()
+}
+
+/// True if `synced_path` contains a valid analysis matching `(lang, encoding)` that
+/// should be preferred over running Android's current local analyzer.
+#[uniffi::export]
+pub fn synced_analysis_beats_local(
+    synced_path: String,
+    lang: String,
+    encoding: String,
+    segmenter_override: Option<String>,
+) -> bool {
+    let Some(meta) = hanstat_sync::analysis::read_analysis_meta(Path::new(&synced_path)) else {
+        return false;
+    };
+    if !meta.matches_book(&lang, &encoding) {
+        return false;
+    }
+    if segmenter_override
+        .as_deref()
+        .is_some_and(|s| s.eq_ignore_ascii_case("jieba"))
+    {
+        return false;
+    }
+    let parsed_lang = Lang::from_code(&lang).unwrap_or(Lang::Zh);
+    let (local_kind, _) =
+        crate::analysis::local_analyzer_kind(parsed_lang, segmenter_override.as_deref());
+    meta.effective_tier() > local_kind.quality_tier()
+        || (meta.effective_tier() == local_kind.quality_tier() && meta.effective_tier() >= 30)
+}
+
+/// Materialize Android's cached `PersistedProfile` + `.pos` sidecar directly from a
+/// synced portable `.zst` analysis blob without running local segmentation.
+#[uniffi::export]
+pub fn materialize_synced_book_profile(
+    synced_path: String,
+    cache_path: String,
+    matcher: Arc<VocabMatcher>,
+) -> Result<ShelfBookSummary, ReaderError> {
+    let decoded = hanstat_sync::analysis::read_synced_analysis(Path::new(&synced_path))
+        .ok_or_else(|| ReaderError::Open {
+            detail: "Synced book analysis is missing or unreadable.".to_owned(),
+        })?;
+    let lang = Lang::from_code(&decoded.meta.lang).unwrap_or(Lang::Zh);
+    let analyzer = decoded.meta.analyzer_kind();
+
+    let mut chars: FxHashMap<char, u32> = FxHashMap::default();
+    let mut words: FxHashMap<String, u32> = FxHashMap::default();
+    let mut total_characters = 0u32;
+    let mut total_words = 0u32;
+    let mut pos_sections = Vec::with_capacity(decoded.sections.len());
+    let mut word_sec_hits: FxHashMap<String, Vec<(u32, u32)>> = FxHashMap::default();
+    let mut running_start = 0u64;
+    let mut names = decoded.auto_names.clone();
+
+    for (sec_idx, sec) in decoded.sections.iter().enumerate() {
+        let mut sec_w = 0u64;
+        for &[idx, n] in sec.words.as_chunks::<2>().0 {
+            if let Some(w) = decoded.strings.get(idx as usize)
+                && n > 0
+            {
+                sec_w += u64::from(n);
+                total_words = total_words.saturating_add(n);
+                *words.entry(w.clone()).or_default() += n;
+                word_sec_hits
+                    .entry(w.clone())
+                    .or_default()
+                    .push((sec_idx as u32, n));
+            }
+        }
+        for &[idx, _] in sec.proper_names.as_chunks::<2>().0 {
+            if let Some(w) = decoded.strings.get(idx as usize) {
+                names.push(w.clone());
+            }
+        }
+        for (ch, &n) in sec.chars.chars().zip(&sec.char_counts) {
+            *chars.entry(ch).or_default() += n;
+        }
+        total_characters = total_characters.saturating_add(sec.total_chars);
+        pos_sections.push(hanstat_stats::plan::PosSection {
+            href: sec.href.clone(),
+            start: running_start,
+            words: sec_w,
+        });
+        running_start += sec_w;
+    }
+
+    names.sort_unstable();
+    names.dedup();
+    let chars =
+        crate::vocab::fold_char_counts(chars, lang.is_zh() && matcher.matches_script_variants());
+    let mut char_vec: Vec<(char, u32)> = chars.into_iter().collect();
+    char_vec.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    let mut word_vec: Vec<(String, u32)> = words.into_iter().collect();
+    word_vec.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    let pos_words: Vec<Vec<(u32, u32)>> = word_vec
+        .iter()
+        .map(|(w, _)| word_sec_hits.remove(w).unwrap_or_default())
+        .collect();
+    let book_positions = hanstat_stats::plan::BookPositions {
+        sections: pos_sections,
+        words: pos_words,
+    };
+    let synced_from = if decoded.meta.source_platform.trim().is_empty() {
+        Some("another device".to_owned())
+    } else {
+        Some(decoded.meta.source_platform)
+    };
+    let profile = PersistedProfile {
+        version: PROFILE_VERSION,
+        lang,
+        total_characters,
+        total_words,
+        chars: char_vec,
+        words: word_vec,
+        names,
+        analyzer,
+        synced_from,
+    };
+
+    save_profile(Path::new(&cache_path), &profile)?;
+    save_positions(Path::new(&cache_path), &book_positions);
+    Ok(summarize_profile(&profile, &matcher))
+}
+
+/// Analyze `book` locally and save both its `PersistedProfile` (`cache_path`) and
+/// a portable `SyncedBookAnalysis` (`synced_path`, if it beats any existing synced
+/// analysis), returning the resulting `ShelfBookSummary`.
+#[uniffi::export]
+#[allow(clippy::too_many_arguments)]
+pub fn build_and_save_book_profile_with_sync(
+    book: Arc<ReaderBook>,
+    matcher: Arc<VocabMatcher>,
+    cache_path: String,
+    synced_path: String,
+    book_id: String,
+    encoding: String,
+    lang_override: Option<String>,
+    analyzed_at: u64,
+) -> Result<ShelfBookSummary, ReaderError> {
+    let info = book.info();
+    let lang = lang_override
+        .as_deref()
+        .and_then(Lang::from_code)
+        .unwrap_or_else(|| Lang::from_code(&info.lang).unwrap_or(Lang::Zh));
+    let full = crate::analysis::book_sections_full(&book, lang, &matcher);
+    let spine = &book.epub_ref().spine;
+    let analyzer = full.analyzer;
+
+    if hanstat_sync::lan::is_book_id(&book_id) {
+        let mut interner = hanstat_sync::analysis::StringInterner::default();
+        let synced_sections: Vec<hanstat_sync::analysis::SyncedSection> = full
+            .sections
+            .iter()
+            .enumerate()
+            .map(|(idx, sec)| {
+                let mut cv: Vec<(char, u32)> = sec.chars.iter().map(|(&c, &n)| (c, n)).collect();
+                cv.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                let href = spine.get(sec.spine as usize).cloned();
+                hanstat_sync::analysis::SyncedSection {
+                    index: idx as u32,
+                    href,
+                    label: sec.title.clone(),
+                    total_chars: sec.total_chars,
+                    han_total: sec.han_total,
+                    chars: cv.iter().map(|(c, _)| *c).collect(),
+                    char_counts: cv.iter().map(|(_, n)| *n).collect(),
+                    words: interner.push_pairs(sec.words.iter().map(|(k, &v)| (k.as_str(), v))),
+                    grammar: interner
+                        .push_pairs(sec.grammar.iter().map(|(k, &v)| (k.as_str(), v))),
+                    proper_names: interner
+                        .push_pairs(sec.proper_names.iter().map(|(k, &v)| (k.as_str(), v))),
+                    unglued: interner
+                        .push_pairs(sec.unglued.iter().map(|(k, &v)| (k.as_str(), v))),
+                }
+            })
+            .collect();
+        let portable = hanstat_sync::analysis::SyncedBookAnalysis {
+            meta: hanstat_sync::analysis::AnalysisMeta {
+                format: hanstat_sync::analysis::ANALYSIS_FORMAT_VERSION,
+                hash: String::new(),
+                bytes: 0,
+                lang: lang.tag().to_owned(),
+                encoding,
+                analyzer: analyzer.id().to_owned(),
+                quality_tier: analyzer.quality_tier(),
+                model_version: full.model_version.clone(),
+                analyzed_at,
+                source_platform: "android".to_owned(),
+            },
+            book_id,
+            variant: full.variant.clone(),
+            auto_names: full.auto_names.clone(),
+            notes: full.notes.clone(),
+            strings: interner.into_strings(),
+            sections: synced_sections,
+        };
+        if let Ok((bytes, _)) = hanstat_sync::analysis::encode_synced_analysis(&portable) {
+            let _ = hanstat_sync::analysis::save_synced_analysis_if_better(
+                Path::new(&synced_path),
+                &bytes,
+            );
+        }
+    }
+
+    let names = full.auto_names;
+    let sections = full.sections;
+    let mut chars: FxHashMap<char, u32> = FxHashMap::default();
+    let mut words: FxHashMap<String, u32> = FxHashMap::default();
+    let mut total_characters = 0u32;
+    let mut total_words = 0u32;
+    let mut pos_sections = Vec::with_capacity(sections.len());
+    let mut word_sec_hits: FxHashMap<String, Vec<(u32, u32)>> = FxHashMap::default();
+    let mut running_start = 0u64;
+
+    for (sec_idx, sec) in sections.into_iter().enumerate() {
+        let sec_w = u64::from(sec.total_words);
+        pos_sections.push(hanstat_stats::plan::PosSection {
+            href: None,
+            start: running_start,
+            words: sec_w,
+        });
+        running_start += sec_w;
+        total_characters = total_characters.saturating_add(sec.total_chars);
+        total_words = total_words.saturating_add(sec.total_words);
+        for (ch, n) in sec.chars {
+            *chars.entry(ch).or_default() += n;
+        }
+        for (w, n) in sec.words {
+            *words.entry(w.clone()).or_default() += n;
+            word_sec_hits
+                .entry(w)
+                .or_default()
+                .push((sec_idx as u32, n));
+        }
+    }
+
+    let chars =
+        crate::vocab::fold_char_counts(chars, lang.is_zh() && matcher.matches_script_variants());
+    let mut char_vec: Vec<(char, u32)> = chars.into_iter().collect();
+    char_vec.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    let mut word_vec: Vec<(String, u32)> = words.into_iter().collect();
+    word_vec.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    let pos_words: Vec<Vec<(u32, u32)>> = word_vec
+        .iter()
+        .map(|(w, _)| word_sec_hits.remove(w).unwrap_or_default())
+        .collect();
+    let book_positions = hanstat_stats::plan::BookPositions {
+        sections: pos_sections,
+        words: pos_words,
+    };
+
+    let profile = PersistedProfile {
+        version: PROFILE_VERSION,
+        lang,
+        total_characters,
+        total_words,
+        chars: char_vec,
+        words: word_vec,
+        names,
+        analyzer,
+        synced_from: None,
     };
 
     save_profile(Path::new(&cache_path), &profile)?;
@@ -434,8 +754,13 @@ pub fn preview_mark_read(
     let mut newly_learned = 0u32;
     let mut selected_words = Vec::with_capacity(selected.len());
     let names = matcher.book_names(profile.names.iter().map(String::as_str), profile.lang);
+    let ko_fallback = profile.analyzer == AnalyzerKind::KoreanFallback;
     for (w, _) in selected {
-        if !names.marks(w) && !matcher.status_of(w, profile.lang).is_known() {
+        if !names.marks(w)
+            && !matcher
+                .status_for_analysis(w, profile.lang, ko_fallback)
+                .is_known()
+        {
             newly_learned += 1;
         }
         selected_words.push(w.clone());
@@ -912,6 +1237,8 @@ mod tests {
             chars: chars.into_iter().collect(),
             words: word_vec,
             names: Vec::new(),
+            analyzer: AnalyzerKind::Ltp,
+            synced_from: None,
         };
         let path = dir.join(format!("{name}.bin"));
         save_profile(&path, &profile).unwrap();
@@ -1318,6 +1645,127 @@ mod tests {
         assert_eq!(crate::analysis::chinese_segmenter_label(), "jieba");
         crate::analysis::set_prefer_jieba(false);
         assert!(!crate::analysis::prefer_jieba());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn synced_kiwi_beats_fallback_and_synced_anki_counts_without_resegmentation() {
+        let dir = std::env::temp_dir().join(format!("yedu-synced-ko-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        // Build a matcher with synced Anki Korean lemmas (no local Kiwi loaded!).
+        // "고양" is known, "고양이" is NOT known (must not strip 이 from Kiwi lemma "고양이"),
+        // "학교" is known via synced Anki Mature, "죽이다" is known via synced Anki Young.
+        let matcher = VocabMatcher::new(crate::vocab::VocabSnapshotInput {
+            per_lang: vec![crate::vocab::LangVocabInput {
+                lang: "ko".into(),
+                marked_known: vec!["고양".into()],
+                synced_anki_mature: vec!["학교".into()],
+                synced_anki_young: vec!["죽이다".into()],
+                ..Default::default()
+            }],
+            match_word_forms: true,
+            ..Default::default()
+        });
+
+        // 1. Synced desktop Kiwi analysis imported onto a device with NO local Kiwi.
+        let mut it = hanstat_sync::analysis::StringInterner::default();
+        let words = it.push_pairs([("학교", 10), ("죽이다", 10), ("고양이", 10)]);
+        let grammar = it.push_pairs([("-고 / EC", 6)]);
+        let proper_names = it.push_pairs([("주연", 4)]);
+        let portable = hanstat_sync::analysis::SyncedBookAnalysis {
+            meta: hanstat_sync::analysis::AnalysisMeta {
+                format: hanstat_sync::analysis::ANALYSIS_FORMAT_VERSION,
+                hash: String::new(),
+                bytes: 0,
+                lang: "ko".into(),
+                encoding: "auto".into(),
+                analyzer: AnalyzerKind::Kiwi.id().into(),
+                quality_tier: AnalyzerKind::Kiwi.quality_tier(),
+                model_version: "0.26.0".into(),
+                analyzed_at: 10_000,
+                source_platform: "desktop".into(),
+            },
+            book_id: "b".repeat(64),
+            variant: String::new(),
+            auto_names: Vec::new(),
+            notes: vec!["Desktop Kiwi".into()],
+            strings: it.into_strings(),
+            sections: vec![hanstat_sync::analysis::SyncedSection {
+                index: 0,
+                href: Some("ch1.xhtml".into()),
+                label: "Chapter 1".into(),
+                total_chars: 90,
+                han_total: 90,
+                chars: "학교죽".into(),
+                char_counts: vec![30, 30, 30],
+                words,
+                grammar,
+                proper_names,
+                unglued: Vec::new(),
+            }],
+        };
+        let (zst_bytes, _) = hanstat_sync::analysis::encode_synced_analysis(&portable).unwrap();
+        let synced_path = dir.join("book.zst");
+        let imp = import_synced_book_analysis(
+            synced_path.to_string_lossy().into_owned(),
+            zst_bytes,
+        )
+        .unwrap();
+        assert!(imp.accepted);
+        assert!(synced_analysis_beats_local(
+            synced_path.to_string_lossy().into_owned(),
+            "ko".into(),
+            "auto".into(),
+            None,
+        ));
+
+        let cache_path = dir.join("profile.bin");
+        let summary = materialize_synced_book_profile(
+            synced_path.to_string_lossy().into_owned(),
+            cache_path.to_string_lossy().into_owned(),
+            matcher.clone(),
+        )
+        .unwrap();
+        assert_eq!(summary.analyzer_label, "Kiwi CoNg");
+        assert!(!summary.is_fallback);
+        assert_eq!(summary.synced_from.as_deref(), Some("desktop"));
+        // 학교 (10) + 죽이다 (10) = 20 known out of 30; 고양이 (10) stays unknown!
+        assert_eq!(summary.known_word_occurrences, 20);
+        assert_eq!(summary.total_words, 30);
+
+        let session = crate::vocab::BookAnalysisSession::from_synced(
+            synced_path.to_string_lossy().into_owned(),
+            None,
+        )
+        .unwrap();
+        let report = session.report(matcher.clone(), Vec::new(), 0);
+        assert_eq!(report.analyzer_label, "Kiwi CoNg");
+        assert!(!report.is_fallback);
+        assert_eq!(report.synced_from.as_deref(), Some("desktop"));
+        assert_eq!(report.known_word_occurrences, 20);
+        assert_eq!(report.grammar.len(), 1);
+        assert_eq!(report.grammar[0].form, "-고");
+        assert_eq!(report.anki_breakdown.mature_occ, 10);
+        assert_eq!(report.anki_breakdown.young_occ, 10);
+
+        // 2. Genuine KoreanFallback profile strips particles (학교에서 -> 학교 known!).
+        let fb_profile = PersistedProfile {
+            version: PROFILE_VERSION,
+            lang: Lang::Ko,
+            total_characters: 40,
+            total_words: 10,
+            chars: vec![('학', 10)],
+            words: vec![("학교에서".into(), 10)],
+            names: Vec::new(),
+            analyzer: AnalyzerKind::KoreanFallback,
+            synced_from: None,
+        };
+        let fb_sum = summarize_profile(&fb_profile, &matcher);
+        assert!(fb_sum.is_fallback);
+        assert_eq!(fb_sum.known_word_occurrences, 10);
 
         let _ = fs::remove_dir_all(&dir);
     }

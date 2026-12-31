@@ -673,6 +673,11 @@ internal class LanSyncModel(
                                     .filter { af -> existing[af.path]?.length() != af.bytes }
                                     .map(LanAudioFileOffer::path)
                             } else emptyList()
+                            val dlAnalysis = prefs.bookAnalysis && (file || hasBook) && offer.analysisMetaJson != null &&
+                                io.github.caocaochan.hanstat.readerbridge.syncAnalysisMetaBeats(
+                                    offer.analysisMetaJson.toString(),
+                                    library.readSyncedAnalysisMeta(offer.id)?.toString(),
+                                )
                             val choice = LanChoice(
                                 id = offer.id,
                                 file = file,
@@ -681,6 +686,7 @@ internal class LanSyncModel(
                                 shelf = shelf,
                                 savedItems = savedItems,
                                 audioFiles = dlAudio,
+                                analysis = dlAnalysis,
                             )
                             if (choice.selected) downloadChoices.add(choice)
                         }
@@ -709,6 +715,12 @@ internal class LanSyncModel(
                                     .keys
                                     .toList()
                             } else emptyList()
+                            val localAnalysisMeta = if (prefs.bookAnalysis) library.readSyncedAnalysisMeta(id) else null
+                            val ulAnalysis = localAnalysisMeta != null && dl?.analysis != true &&
+                                io.github.caocaochan.hanstat.readerbridge.syncAnalysisMetaBeats(
+                                    localAnalysisMeta.toString(),
+                                    remoteOffer?.analysisMetaJson?.toString(),
+                                )
                             val choice = LanChoice(
                                 id = id,
                                 file = file,
@@ -717,6 +729,7 @@ internal class LanSyncModel(
                                 shelf = sendShelf,
                                 savedItems = hasSaved,
                                 audioFiles = ulAudio,
+                                analysis = ulAnalysis,
                             )
                             if (choice.selected) uploadChoices.add(choice)
                         }
@@ -749,6 +762,7 @@ internal class LanSyncModel(
                             readerPresets = desired.readerPresets && manifest.settings.readerPresetsJson != null,
                             catalogues = desired.catalogues && manifest.settings.cataloguesJson != null,
                             ankiSettings = takeRemoteScalar("anki_config", desired.ankiSettings, manifest.settings.ankiConfigJson != null),
+                            ankiKnown = desired.ankiKnown && manifest.settings.ankiKnownJson != null,
                             popupSettings = takeRemoteScalar("popup_settings", desired.popupSettings, manifest.settings.popupSettingsJson != null),
                             readerPrefs = takeRemoteScalar("reader_prefs", desired.readerPrefs, manifest.settings.readerPrefsJson != null),
                             readingSpeeds = takeRemoteScalar("reading_speeds", desired.readingSpeeds, manifest.settings.readingSpeedsJson != null),
@@ -784,6 +798,7 @@ internal class LanSyncModel(
                             readerPresets = desired.readerPresets,
                             catalogues = desired.catalogues,
                             ankiSettings = sendLocalScalar("anki_config", desired.ankiSettings, downloadSettings.ankiSettings),
+                            ankiKnown = desired.ankiKnown,
                             popupSettings = sendLocalScalar("popup_settings", desired.popupSettings, downloadSettings.popupSettings),
                             readerPrefs = sendLocalScalar("reader_prefs", desired.readerPrefs, downloadSettings.readerPrefs),
                             readingSpeeds = sendLocalScalar("reading_speeds", desired.readingSpeeds, downloadSettings.readingSpeeds),
@@ -1050,6 +1065,7 @@ internal class LanSyncModel(
         var total = plan.download.sumOf { choice ->
             val offer = offered.getValue(choice.id)
             (if (choice.file) offer.bytes ?: 0L else 0L) +
+                (if (choice.analysis) offer.analysisMetaJson?.optLong("bytes", 0L) ?: 0L else 0L) +
                 offer.audioFiles.filter { it.path in choice.audioFiles }.sumOf { it.bytes }
         } + plan.downloadAssets.sumOf { remoteAssetsByKey[it]?.bytes ?: 0L }
 
@@ -1090,6 +1106,7 @@ internal class LanSyncModel(
         val shelfUpdated = mutableListOf<String>()
         val savedUpdated = mutableListOf<String>()
         var audioStored = 0
+        var analysesStored = 0
         for (choice in plan.download) {
             val offer = offered.getValue(choice.id)
             val options = offer.options.takeIf { choice.options }
@@ -1122,6 +1139,17 @@ internal class LanSyncModel(
                     file.inputStream().use { library.receiveAudioFile(offer.id, rel, it, bytes) }
                 }
                 if (arrived) audioStored++
+            }
+            if (choice.analysis && offer.analysisMetaJson != null) {
+                val meta = offer.analysisMetaJson
+                val bytes = meta.optLong("bytes", 0L)
+                val hash = meta.optString("hash", "")
+                if (bytes > 0L && hash.isNotEmpty()) {
+                    val arrived = receive(analysisKey(offer.id), hash, offer.title, bytes) { file ->
+                        library.importSyncedAnalysisBytes(offer.id, file.readBytes())
+                    }
+                    if (arrived) analysesStored++
+                }
             }
             var expected = places[offer.id]
             if (options != null) attempt {
@@ -1192,7 +1220,7 @@ internal class LanSyncModel(
         fun receipt(errors: List<String>) = LanReceipt(
             stored, relocated, errors, updated, shelfUpdated,
             appliedSettings, savedUpdated, appliedSessions, audioStored, assetsStored,
-            reviewItems, reviewMedia,
+            reviewItems, reviewMedia, analysesStored,
         )
         session.downloaded(receipt(errors.take(MaxLanBooks)))
 
@@ -1202,6 +1230,7 @@ internal class LanSyncModel(
         total = plan.upload.sumOf { choice ->
             val offer = submitted.getValue(choice.id)
             (if (choice.file) offer.bytes ?: 0L else 0L) +
+                (if (choice.analysis) offer.analysisMetaJson?.optLong("bytes", 0L) ?: 0L else 0L) +
                 offer.audioFiles.filter { it.path in choice.audioFiles }.sumOf { it.bytes }
         } + plan.uploadAssets.sumOf { uploadBytes[it] ?: 0L }
         suspend fun send(name: String, title: String, file: File, bytes: Long) {
@@ -1227,6 +1256,13 @@ internal class LanSyncModel(
             val audioBytes = offer.audioFiles.associate { it.path to it.bytes }
             for (rel in choice.audioFiles) {
                 send(audioKey(offer.id, rel), offer.title, files.getValue(rel), audioBytes.getValue(rel))
+            }
+            if (choice.analysis && offer.analysisMetaJson != null) {
+                val f = library.syncedAnalysisFile(offer.id)
+                val sz = offer.analysisMetaJson.optLong("bytes", 0L)
+                if (f.isFile && sz > 0L) {
+                    send(analysisKey(offer.id), offer.title, f, sz)
+                }
             }
         }
         for (assetKey in plan.uploadAssets) {
@@ -1284,8 +1320,9 @@ internal class LanSyncModel(
                 if (len in 1L..MaxLanAudioFileBytes) LanAudioFileOffer(rel, len) else null
             }
         } else emptyList()
+        val analysisMeta = if (choice.analysis) library.readSyncedAnalysisMeta(book.id) else null
         val filename = book.filename.filterNot { it.isISOControl() || it in "/\\:" }.take(60).ifBlank { "Book" }
-        if (bytes == null && place == null && shelf == null && savedItems == null && !choice.options && audioOffers.isEmpty()) {
+        if (bytes == null && place == null && shelf == null && savedItems == null && !choice.options && audioOffers.isEmpty() && analysisMeta == null) {
             return null
         }
         return LanOffer(
@@ -1293,11 +1330,13 @@ internal class LanSyncModel(
             book.options.takeIf { choice.options }, shelf, savedItems, audioOffers,
             addedAt = marks.addedAt(book.id),
             optionsUpdatedAt = library.getBookMetaTs("options", book.id),
+            analysisMetaJson = analysisMeta,
         )
     }
 
     private fun bookKey(id: String) = "book/$id"
     private fun audioKey(id: String, rel: String) = "audio/$id/$rel"
+    private fun analysisKey(id: String) = "analysis/$id"
 
     fun reset() {
         closeSession()

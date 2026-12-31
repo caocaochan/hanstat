@@ -125,6 +125,23 @@ fn export_with_app_dir(
             });
         }
     }
+    let analysis_dir = crate::sync_backend::synced_analysis_dir();
+    if let Ok(entries) = std::fs::read_dir(&analysis_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let rel = format!("{}{name}", backup::ANALYSIS);
+            if p.is_file() && backup::is_analysis(&rel) {
+                inputs.push(Input {
+                    path: rel,
+                    scope: Scope::Profile,
+                    source: p,
+                });
+            }
+        }
+    }
     if scopes[0] {
         for (id, source) in books {
             if source.is_file() {
@@ -319,6 +336,20 @@ pub fn restore(
             &prepared.directory.join(&entry.path),
             Some(id),
         )?);
+    }
+    let hist_path = hanstat::history::History::path();
+    for entry in &prepared.manifest.files {
+        if let Some(id) = entry
+            .path
+            .strip_prefix(backup::ANALYSIS)
+            .and_then(|n| n.strip_suffix(".zst"))
+            && let Ok(bytes) = std::fs::read(prepared.directory.join(&entry.path))
+        {
+            let _ = crate::sync_backend::import_synced_analysis_to_desktop(id, &bytes, &hist_path);
+        }
+    }
+    if let Some(ref ak) = prepared.profile.settings.anki_known {
+        crate::sync_backend::merge_remote_anki_known(ak);
     }
     let outcome = crate::sync_backend::merge_backup(store, prepared.profile, files)?;
     restore_progress(&prepared.directory, replace.is_some())?;
@@ -869,6 +900,7 @@ mod tests {
             saved_items: None,
             added_at: 1000,
             audio_files: Vec::new(),
+            analysis: None,
         });
 
         let archive = tmp.path().join("out.yedubak");

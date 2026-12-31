@@ -83,6 +83,7 @@ pub struct DropboxConstants {
     pub state_version: u32,
     pub devices_folder: String,
     pub books_folder: String,
+    pub analysis_folder: String,
     pub audio_folder: String,
     pub voices_folder: String,
     pub assets_fonts_folder: String,
@@ -706,6 +707,7 @@ pub fn dropbox_constants() -> DropboxConstants {
         state_version: dropbox::STATE_VERSION,
         devices_folder: dropbox::DEVICES_FOLDER.to_owned(),
         books_folder: dropbox::BOOKS_FOLDER.to_owned(),
+        analysis_folder: dropbox::ANALYSIS_FOLDER.to_owned(),
         audio_folder: dropbox::AUDIO_FOLDER.to_owned(),
         voices_folder: dropbox::VOICES_FOLDER.to_owned(),
         assets_fonts_folder: dropbox::ASSETS_FONTS_FOLDER.to_owned(),
@@ -741,6 +743,137 @@ pub fn dropbox_cloud_book_path(book_id: String, format_ext: String) -> String {
 #[uniffi::export]
 pub fn dropbox_cloud_audio_pack_path(book_id: String, pack_hash: String) -> String {
     dropbox::cloud_audio_pack_path(&book_id, &pack_hash)
+}
+
+#[uniffi::export]
+pub fn dropbox_cloud_analysis_path(book_id: String, hash: String) -> String {
+    dropbox::cloud_analysis_path(&book_id, &hash)
+}
+
+/// Merge an incoming `AnkiKnownSync` JSON payload into the stored local JSON using
+/// the shared quality-ranked merge rules (higher analyzer tier always wins; empty
+/// non-Anki devices never clobber).
+#[uniffi::export]
+pub fn sync_merge_anki_known_json(
+    local_json: String,
+    incoming_json: String,
+) -> Result<SyncMergeJson, ReaderError> {
+    let mut local: lan::AnkiKnownSync = if local_json.trim().is_empty() {
+        lan::AnkiKnownSync::default()
+    } else {
+        serde_json::from_str(&local_json).map_err(json_err)?
+    };
+    let mut incoming: lan::AnkiKnownSync = if incoming_json.trim().is_empty() {
+        lan::AnkiKnownSync::default()
+    } else {
+        serde_json::from_str(&incoming_json).map_err(json_err)?
+    };
+    lan::sanitize_anki_known(&mut incoming);
+    let changed = lan::merge_anki_known(&mut local, &incoming);
+    lan::sanitize_anki_known(&mut local);
+    let json = serde_json::to_string(&local).map_err(json_err)?;
+    Ok(SyncMergeJson { json, changed })
+}
+
+/// Extract Android's local AnkiDroid words using the same `anki_words` pipeline as
+/// `VocabMatcher`, tag each language with Android's true local analyzer quality tier,
+/// and merge with `existing_json` so a non-Kiwi device never downgrades a synced PC
+/// Kiwi snapshot.
+#[uniffi::export]
+pub fn sync_build_local_anki_known_json(
+    input: crate::vocab::VocabSnapshotInput,
+    device_id: String,
+    device_name: String,
+    updated_at: u64,
+    existing_json: String,
+) -> Result<String, ReaderError> {
+    use hanstat_reading_core::knowledge::Status;
+    use hanstat_reading_core::lang::{Lang, PerLang};
+
+    let mut per_lang: PerLang<crate::vocab::LangVocabInput> = PerLang::default();
+    for bucket in &input.per_lang {
+        let lang = Lang::from_code(&bucket.lang).unwrap_or(Lang::Zh);
+        let dst = &mut per_lang[lang];
+        dst.lang = lang.tag().to_owned();
+        dst.names.extend(bucket.names.iter().cloned());
+        dst.anki_new.extend(bucket.anki_new.iter().cloned());
+        dst.anki_learning
+            .extend(bucket.anki_learning.iter().cloned());
+        dst.anki_young.extend(bucket.anki_young.iter().cloned());
+        dst.anki_mature.extend(bucket.anki_mature.iter().cloned());
+    }
+    let extracted = crate::vocab::anki_words(&per_lang);
+
+    let mut store: lan::AnkiKnownSync = if existing_json.trim().is_empty() {
+        lan::AnkiKnownSync::default()
+    } else {
+        serde_json::from_str(&existing_json).unwrap_or_default()
+    };
+
+    for lang in Lang::ALL {
+        let entries = &extracted[lang];
+        if entries.is_empty() {
+            continue;
+        }
+        let mut best: BTreeMap<String, Status> = BTreeMap::new();
+        for (w, st) in entries {
+            let trimmed = w.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            best.entry(trimmed.to_owned())
+                .and_modify(|cur| *cur = (*cur).max(*st))
+                .or_insert(*st);
+        }
+        let mut mature = Vec::new();
+        let mut young = Vec::new();
+        let mut learning = Vec::new();
+        let mut new_words = Vec::new();
+        for (w, st) in best {
+            match st {
+                Status::Mature => mature.push(w),
+                Status::Young => young.push(w),
+                Status::Learning => learning.push(w),
+                Status::New => new_words.push(w),
+                _ => {}
+            }
+        }
+        let (analyzer, _) = crate::analysis::local_analyzer_kind(lang, None);
+        let candidate = lan::AnkiLangKnownSync {
+            updated_at,
+            quality_tier: analyzer.quality_tier(),
+            analyzer: analyzer.id().to_owned(),
+            source_device: device_id.clone(),
+            source_name: device_name.clone(),
+            cleared: false,
+            mature,
+            young,
+            learning,
+            new_words,
+        };
+        let tag = lang.tag().to_owned();
+        if lan::should_replace_anki_lang(store.by_lang.get(&tag), &candidate) {
+            store.by_lang.insert(tag, candidate);
+        }
+    }
+    lan::sanitize_anki_known(&mut store);
+    serde_json::to_string(&store).map_err(json_err)
+}
+
+/// Compare two `AnalysisMeta` JSON strings using the shared quality-wins precedence rule.
+#[uniffi::export]
+pub fn sync_analysis_meta_beats(incoming_json: String, current_json: Option<String>) -> bool {
+    let Ok(incoming) = serde_json::from_str::<hanstat_sync::analysis::AnalysisMeta>(&incoming_json)
+    else {
+        return false;
+    };
+    if !hanstat_sync::analysis::is_valid_analysis_meta(&incoming) {
+        return false;
+    }
+    let current = current_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<hanstat_sync::analysis::AnalysisMeta>(s).ok());
+    incoming.beats_opt(current.as_ref())
 }
 
 #[uniffi::export]

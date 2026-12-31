@@ -8,8 +8,8 @@ use std::path::{Component, Path, PathBuf};
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 /// 2 added the Progress history, 3 the list of comics, 4 Review cards and media,
-/// 5 pictures of covers.
-pub const VERSION: u32 = 5;
+/// 5 pictures of covers, 6 synced book analysis blobs.
+pub const VERSION: u32 = 6;
 /// Progress as the pages of sync. Not in a backup of version 1.
 pub const PROGRESS: &str = "progress.jsonl";
 /// The list of comics, without their files. Missing when there are none.
@@ -18,6 +18,8 @@ pub const COMICS: &str = "comics.json";
 pub const REVIEW: &str = "review.db.zst";
 /// Pictures the user's covers were cut from, by SHA-256.
 pub const COVERS: &str = "covers/";
+/// Portable per-book analysis blobs (`analysis/<book_id>.zst`).
+pub const ANALYSIS: &str = "analysis/";
 const MANIFEST_LIMIT: u64 = 16 * 1024 * 1024;
 const MAX_ENTRIES: usize = 100_000;
 
@@ -79,10 +81,17 @@ pub fn is_cover(path: &str) -> bool {
         .and_then(|n| n.strip_suffix(".jpg"))
         .is_some_and(hanstat_reading_core::cover::is_picture)
 }
+pub fn is_analysis(path: &str) -> bool {
+    path.strip_prefix(ANALYSIS)
+        .and_then(|n| n.strip_suffix(".zst"))
+        .is_some_and(crate::lan::is_book_id)
+}
 fn valid_scope(path: &str, scope: &Scope) -> bool {
     match scope {
         Scope::Profile => {
-            ["profile.json", PROGRESS, COMICS, REVIEW].contains(&path) || is_cover(path)
+            ["profile.json", PROGRESS, COMICS, REVIEW].contains(&path)
+                || is_cover(path)
+                || is_analysis(path)
         }
         Scope::Books => path.starts_with("books/"),
         Scope::FontsAndBackgrounds => {
@@ -199,9 +208,11 @@ pub fn export(
             .large_file(true);
         let mut manifest = Manifest {
             // Keep the lowest version that covers the included files so older 夜读
-            // still opens backups without comics, review cards or covers.
-            format_version: if inputs.iter().any(|i| is_cover(&i.path)) {
+            // still opens backups without comics, review cards, covers or analyses.
+            format_version: if inputs.iter().any(|i| is_analysis(&i.path)) {
                 VERSION
+            } else if inputs.iter().any(|i| is_cover(&i.path)) {
+                5
             } else if inputs
                 .iter()
                 .any(|i| i.path == REVIEW || i.scope == Scope::ReviewMedia)
@@ -225,7 +236,9 @@ pub fn export(
         for input in inputs {
             // Text of our own shrinks to a tenth. Already-compressed files stay stored.
             let method = match input.scope {
-                Scope::Profile if input.path != REVIEW && !is_cover(&input.path) => {
+                Scope::Profile
+                    if input.path != REVIEW && !is_cover(&input.path) && !is_analysis(&input.path) =>
+                {
                     CompressionMethod::Deflated
                 }
                 _ => CompressionMethod::Stored,

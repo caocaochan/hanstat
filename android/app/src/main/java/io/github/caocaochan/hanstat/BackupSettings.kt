@@ -62,6 +62,10 @@ internal fun BackupSettings(model: OfflineLibraryModel) {
                             add("profile.json", "profile", data)
                             add(ProgressBackup, "profile", File(temp, ProgressBackup).also(model.history::writeBackup))
                             collect(File(context.filesDir, CoverPictures), "covers", "profile")
+                            model.syncedAnalysisDir.listFiles().orEmpty()
+                                .filter { it.isFile && it.name.endsWith(".zst") && it.name.length == 68 }
+                                .sortedBy { it.name }
+                                .forEach { add("analysis/${it.name}", "profile", it) }
                             model.comicStore.writeBackup(temp)?.let { add(it.name, "profile", it) }
                             val reviewBackup = File(temp, "review.db.zst")
                             if (io.github.caocaochan.hanstat.readerbridge.reviewBackupExport(context.filesDir.path, reviewBackup.path)) {

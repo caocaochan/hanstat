@@ -576,6 +576,12 @@ pub(super) fn sync_dropbox_with(
             }
         }
     }
+    let mut cloud_analysis_paths: BTreeMap<String, CloudFile> = BTreeMap::new();
+    if prefs.book_analysis
+        && let Ok(files) = unlisted("Book analyses", dropbox::ANALYSIS_FOLDER, true)
+    {
+        cloud_analysis_paths = by_path(files);
+    }
     client.check()?;
 
     let books_dir = hanstat::books::dir_in(&hanstat::history::History::path());
@@ -1022,6 +1028,47 @@ pub(super) fn sync_dropbox_with(
                 }
             }
 
+            if prefs.book_analysis
+                && let Some(ref incoming_meta) = bstate.analysis
+            {
+                let cur_meta =
+                    hanstat_sync::analysis::read_analysis_meta(&synced_analysis_path(bid));
+                if incoming_meta.beats_opt(cur_meta.as_ref()) {
+                    let remote_path = dropbox::cloud_analysis_path(bid, &incoming_meta.hash);
+                    if let Some(file) = cloud_analysis_paths.get(&remote_path.to_ascii_lowercase())
+                        && file.bytes <= hanstat_sync::analysis::MAX_ANALYSIS_BYTES
+                    {
+                        let stage = staging_dir();
+                        let _ = std::fs::create_dir_all(&stage);
+                        let tmp = stage.join(format!("an_{}_{}.zst", bid, incoming_meta.hash));
+                        let what = format!("Analysis of {}", bstate.title);
+                        let res = cloud::download(
+                            client,
+                            &transfer_dir(),
+                            file,
+                            &tmp,
+                            Span::of(&what, file.bytes),
+                        )
+                        .and_then(|()| {
+                            let bytes = std::fs::read(&tmp).map_err(|e| e.to_string())?;
+                            let hist_path = hanstat::history::History::path();
+                            import_synced_analysis_to_desktop(bid, &bytes, &hist_path)
+                        });
+                        let _ = std::fs::remove_file(&tmp);
+                        match res {
+                            Ok(true) => outcome.need_recompute = true,
+                            Ok(false) => {}
+                            Err(e) => {
+                                client.check()?;
+                                outcome
+                                    .warnings
+                                    .push(format!("{what} was not downloaded: {e}"));
+                            }
+                        }
+                    }
+                }
+            }
+
             if prefs.audio && !bstate.audio_packs.is_empty() {
                 let local_audio = crate::tts_engine::collect_book_audio_files(bid, local_path);
                 for pack in &bstate.audio_packs {
@@ -1446,6 +1493,13 @@ pub(super) fn sync_dropbox_with(
             ts.adopt("anki_config", rts("anki_config").max(anki_sync.updated_at));
             settings_applied = true;
         }
+        if prefs.anki_known
+            && let Some(ref anki_known) = rset.anki_known
+            && merge_remote_anki_known(anki_known)
+        {
+            outcome.need_recompute = true;
+            settings_applied = true;
+        }
         if prefs.popup_settings
             && let Some(ref pop_sync) = rset.popup_settings
             && ts.should_apply(
@@ -1776,6 +1830,8 @@ pub(super) fn sync_dropbox_with(
         let place = |(id, _): &(&String, _)| Some(((*id).clone(), disk.get(id)?));
         listed.iter().filter_map(place).collect::<BTreeMap<_, _>>()
     })?;
+    let analysis_hist_path = hanstat::history::History::path();
+    let (analysis_hist, _) = hanstat::history::History::load_from(analysis_hist_path.clone());
     for (id, (title, path)) in listed {
         let format = if path
             .extension()
@@ -1874,6 +1930,44 @@ pub(super) fn sync_dropbox_with(
         } else {
             Vec::new()
         };
+        let analysis = if prefs.book_analysis {
+            let enc = format!("{:?}", input.settings.inputs_for(path, Some(id)).encoding)
+                .to_ascii_lowercase();
+            let local_meta =
+                hanstat_sync::analysis::read_analysis_meta(&synced_analysis_path(id)).or_else(
+                    || {
+                        analysis_hist
+                            .find(id)
+                            .and_then(|e| {
+                                ensure_backfilled_from_profile(e, &analysis_hist_path, &enc)
+                            })
+                    },
+                );
+            if let Some(meta) = local_meta {
+                let remote_path = dropbox::cloud_analysis_path(id, &meta.hash);
+                let lower = remote_path.to_ascii_lowercase();
+                let uploaded = if let std::collections::btree_map::Entry::Vacant(e) =
+                    cloud_analysis_paths.entry(lower)
+                {
+                    let src = synced_analysis_path(id);
+                    if let Ok(bytes) = std::fs::read(&src)
+                        && client.put(&remote_path, &bytes).is_ok()
+                    {
+                        e.insert(CloudFile::default());
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    true
+                };
+                uploaded.then_some(meta)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         cloud_books.insert(
             id.clone(),
             CloudBookState {
@@ -1895,6 +1989,7 @@ pub(super) fn sync_dropbox_with(
                 shelf,
                 saved_items,
                 audio_packs,
+                analysis,
                 added_at: tombstones.added_at(id),
             },
         );
@@ -1998,6 +2093,9 @@ pub(super) fn sync_dropbox_with(
     }
     if prefs.anki_settings {
         exported_settings.anki_config = export_desktop_anki_config(ts.get("anki_config"));
+    }
+    if prefs.anki_known {
+        exported_settings.anki_known = export_desktop_anki_known(&input.known);
     }
     if prefs.popup_settings {
         exported_settings.popup_settings =
@@ -2259,10 +2357,17 @@ pub(super) fn sync_dropbox_with(
         updated_at: local_state.updated_at,
         saved_words: None,
         vocabulary: None,
+        anki_known: None,
         comics: None,
     };
     if payload.len() > dropbox::STATE_SIDECAR_THRESHOLD_BYTES {
-        if local_state.settings.saved_words.is_some() {
+        if local_state.settings.anki_known.is_some() {
+            extra_state.anki_known = local_state.settings.anki_known.take();
+            payload = serde_json::to_vec(&local_state).map_err(|e| e.to_string())?;
+        }
+        if payload.len() > dropbox::STATE_SIDECAR_THRESHOLD_BYTES
+            && local_state.settings.saved_words.is_some()
+        {
             extra_state.saved_words = local_state.settings.saved_words.take();
             payload = serde_json::to_vec(&local_state).map_err(|e| e.to_string())?;
         }

@@ -118,6 +118,16 @@ pub struct LangVocabInput {
     pub anki_learning: Vec<String>,
     pub anki_young: Vec<String>,
     pub anki_mature: Vec<String>,
+    /// Pre-extracted/lemmatized Anki words synced from another device (injected directly
+    /// without re-segmenting, so desktop Kiwi/LTP/Sudachi lemmas survive on E-Ink).
+    #[uniffi(default = [])]
+    pub synced_anki_new: Vec<String>,
+    #[uniffi(default = [])]
+    pub synced_anki_learning: Vec<String>,
+    #[uniffi(default = [])]
+    pub synced_anki_young: Vec<String>,
+    #[uniffi(default = [])]
+    pub synced_anki_mature: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, uniffi::Record)]
@@ -242,6 +252,12 @@ pub struct BookAnalysisReport {
     pub word_length_counts: Vec<u32>,
     /// Running token counts by character length: [1-char, 2-char, 3-char, 4-char, 5+-char].
     pub word_length_tokens: Vec<u32>,
+    /// Human-readable label of the analyzer that produced this report (e.g. "Kiwi CoNg").
+    pub analyzer_label: String,
+    /// True when produced by a lightweight fallback (Jieba / Korean or Japanese fallback).
+    pub is_fallback: bool,
+    /// Authoring platform when loaded from a synced analysis (e.g. "desktop"), else `None`.
+    pub synced_from: Option<String>,
 }
 
 #[uniffi::export]
@@ -720,6 +736,14 @@ impl VocabMatcher {
                 .extend(bucket.anki_learning.iter().cloned());
             dst.anki_young.extend(bucket.anki_young.iter().cloned());
             dst.anki_mature.extend(bucket.anki_mature.iter().cloned());
+            dst.synced_anki_new
+                .extend(bucket.synced_anki_new.iter().cloned());
+            dst.synced_anki_learning
+                .extend(bucket.synced_anki_learning.iter().cloned());
+            dst.synced_anki_young
+                .extend(bucket.synced_anki_young.iter().cloned());
+            dst.synced_anki_mature
+                .extend(bucket.synced_anki_mature.iter().cloned());
         }
 
         let unknown: PerLang<FxHashSet<String>> =
@@ -736,6 +760,20 @@ impl VocabMatcher {
         for lang in Lang::ALL {
             for (w, st) in &anki[lang] {
                 tables[lang].add(w, *st);
+            }
+            let b = &per_lang_in[lang];
+            for (list, st) in [
+                (&b.synced_anki_new, Status::New),
+                (&b.synced_anki_learning, Status::Learning),
+                (&b.synced_anki_young, Status::Young),
+                (&b.synced_anki_mature, Status::Mature),
+            ] {
+                for w in list {
+                    let trimmed = w.trim();
+                    if !trimmed.is_empty() {
+                        tables[lang].add(trimmed, st);
+                    }
+                }
             }
         }
 
@@ -797,6 +835,19 @@ impl VocabMatcher {
                 entries_map[lang]
                     .entry(fold_key(w, lang))
                     .or_insert_with(|| (w.clone(), format!("Anki ({})", st.label()), false));
+            }
+            for (list, label) in [
+                (&bucket.synced_anki_mature, "Anki (Mature, synced)"),
+                (&bucket.synced_anki_young, "Anki (Young, synced)"),
+            ] {
+                for w in list {
+                    let trimmed = w.trim();
+                    if !trimmed.is_empty() {
+                        entries_map[lang]
+                            .entry(fold_key(trimmed, lang))
+                            .or_insert_with(|| (trimmed.to_owned(), label.to_owned(), false));
+                    }
+                }
             }
         }
 
@@ -1139,6 +1190,21 @@ impl VocabMatcher {
     /// particles cut off too.
     pub(crate) fn status_in_text(&self, word: &str, lang: Lang) -> WordKnowledgeStatus {
         if lang.is_ko() && !word.is_empty() && crate::korean::morphology().is_none() {
+            return self.tables[Lang::Ko].word_form(word).into();
+        }
+        self.status_of(word, lang)
+    }
+
+    /// Status lookup for book analysis / shelf summaries: uses particle-stripping
+    /// (`word_form`) ONLY when a Korean book was analyzed with `KoreanFallback`
+    /// (never for Kiwi-lemmatized analyses, whether local or synced).
+    pub(crate) fn status_for_analysis(
+        &self,
+        word: &str,
+        lang: Lang,
+        korean_fallback: bool,
+    ) -> WordKnowledgeStatus {
+        if lang.is_ko() && korean_fallback && !word.is_empty() {
             return self.tables[Lang::Ko].word_form(word).into();
         }
         self.status_of(word, lang)
@@ -1622,6 +1688,10 @@ pub struct BookAnalysisSession {
     notes: Vec<String>,
     /// The segmenter a Chinese book was cut with.
     segmenter: SegmenterKind,
+    /// Canonical analyzer that produced this session.
+    analyzer: hanstat_reading_core::analysis_quality::AnalyzerKind,
+    /// Platform that produced this session when loaded from synced analysis (`None` if local).
+    synced_from: Option<String>,
 }
 
 impl BookAnalysisSession {
@@ -1754,7 +1824,104 @@ impl BookAnalysisSession {
             auto_names: full.auto_names,
             notes: full.notes,
             segmenter: crate::analysis::resolve_segmenter_kind(segmenter_override.as_deref()),
+            analyzer: full.analyzer,
+            synced_from: None,
         })
+    }
+
+    /// Build a BookAnalysisSession directly from a synced portable `.zst` analysis blob
+    /// (instant open with 0 local segmentation, preserving full per-section counts,
+    /// Korean Kiwi grammar, and proper-name suggestions on E-Ink / model-free devices).
+    #[uniffi::constructor]
+    pub fn from_synced(
+        synced_path: String,
+        book: Option<Arc<ReaderBook>>,
+    ) -> Result<Arc<Self>, crate::ReaderError> {
+        let decoded = hanstat_sync::analysis::read_synced_analysis(std::path::Path::new(
+            &synced_path,
+        ))
+        .ok_or_else(|| crate::ReaderError::Open {
+            detail: "Synced book analysis could not be read.".to_owned(),
+        })?;
+        let lang = Lang::from_code(&decoded.meta.lang).unwrap_or(Lang::Zh);
+        let analyzer = decoded.meta.analyzer_kind();
+        let spine_opt: Option<&[String]> = book.as_deref().map(|b| b.epub_ref().spine.as_slice());
+        let same_count = spine_opt.is_some_and(|sp| sp.len() == decoded.sections.len());
+        let unpack_pairs = |pairs: &[u32]| -> FxHashMap<String, u32> {
+            let mut m = FxHashMap::default();
+            for &[idx, n] in pairs.as_chunks::<2>().0 {
+                if let Some(s) = decoded.strings.get(idx as usize)
+                    && n > 0
+                {
+                    *m.entry(s.clone()).or_default() += n;
+                }
+            }
+            m
+        };
+        let sections: Vec<SectionAnalysis> = decoded
+            .sections
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let spine = if let Some(sp) = spine_opt {
+                    s.href
+                        .as_deref()
+                        .and_then(|h| sp.iter().position(|p| p.eq_ignore_ascii_case(h)))
+                        .or_else(|| (s.href.is_none() && same_count).then_some(i))
+                        .map_or(10_000 + s.index, |n| n as u32)
+                } else {
+                    s.index
+                };
+                let chars: FxHashMap<char, u32> = s
+                    .chars
+                    .chars()
+                    .zip(s.char_counts.iter().copied())
+                    .collect();
+                let words = unpack_pairs(&s.words);
+                let grammar = unpack_pairs(&s.grammar);
+                let proper_names = unpack_pairs(&s.proper_names);
+                let unglued = unpack_pairs(&s.unglued);
+                let total_words: u32 = words.values().copied().sum();
+                let title = if s.label.trim().is_empty() {
+                    format!("Chapter {}", i + 1)
+                } else {
+                    s.label.trim().to_owned()
+                };
+                SectionAnalysis {
+                    spine,
+                    title,
+                    chars,
+                    words,
+                    total_chars: s.total_chars,
+                    total_words,
+                    grammar,
+                    extract_index: None,
+                    han_total: s.han_total,
+                    unglued,
+                    proper_names,
+                }
+            })
+            .collect();
+        let segmenter = match analyzer {
+            hanstat_reading_core::analysis_quality::AnalyzerKind::Ltp
+            | hanstat_reading_core::analysis_quality::AnalyzerKind::LtpLlm => SegmenterKind::Ltp,
+            _ => SegmenterKind::Jieba,
+        };
+        let synced_from = if decoded.meta.source_platform.trim().is_empty() {
+            Some("another device".to_owned())
+        } else {
+            Some(decoded.meta.source_platform)
+        };
+        Ok(Arc::new(Self {
+            lang,
+            sections,
+            parsed: None,
+            auto_names: decoded.auto_names,
+            notes: decoded.notes,
+            segmenter,
+            analyzer,
+            synced_from,
+        }))
     }
 
     /// The desktop report's notes on the book's text (extraction, Private
@@ -1824,6 +1991,8 @@ impl BookAnalysisSession {
         }
         let learned = &matcher.learned[self.lang];
         let taken_back = &matcher.taken_back[self.lang];
+        let ko_fallback =
+            self.analyzer == hanstat_reading_core::analysis_quality::AnalyzerKind::KoreanFallback;
         let mut rows: Vec<ReadingWordRow> = words
             .into_iter()
             .filter_map(|(w, count)| {
@@ -1832,7 +2001,7 @@ impl BookAnalysisSession {
                     word: w.to_owned(),
                     count,
                     taken_back: taken_back.contains(&key),
-                    status: matcher.status_of(w, self.lang),
+                    status: matcher.status_for_analysis(w, self.lang, ko_fallback),
                 })
             })
             .collect();
@@ -2033,11 +2202,13 @@ impl BookAnalysisSession {
         let names = matcher.book_names(self.book_names(), self.lang);
         let (mut name_tokens, mut name_unique) = (0u32, 0u32);
 
+        let ko_fallback =
+            self.analyzer == hanstat_reading_core::analysis_quality::AnalyzerKind::KoreanFallback;
         for (w, count) in word_vec {
             let bucket = self.lang.word_length_group(&w);
             word_length_counts[bucket] += 1;
             word_length_tokens[bucket] = word_length_tokens[bucket].saturating_add(count);
-            let status = matcher.status_of(&w, self.lang);
+            let status = matcher.status_for_analysis(&w, self.lang, ko_fallback);
             let name = !status.is_known() && names.marks(&w);
             if name {
                 name_tokens = name_tokens.saturating_add(count);
@@ -2132,6 +2303,9 @@ impl BookAnalysisSession {
             anki_breakdown,
             word_length_counts,
             word_length_tokens,
+            analyzer_label: self.analyzer.label().to_owned(),
+            is_fallback: self.analyzer.is_fallback(),
+            synced_from: self.synced_from.clone(),
         }
     }
 
@@ -2159,9 +2333,16 @@ impl BookAnalysisSession {
             }
         }
         let names = matcher.book_names(self.book_names(), self.lang);
+        let ko_fallback =
+            self.analyzer == hanstat_reading_core::analysis_quality::AnalyzerKind::KoreanFallback;
         let mut unknown: Vec<(String, u32)> = words
             .into_iter()
-            .filter(|(w, _)| !matcher.status_of(w, self.lang).is_known() && !names.marks(w))
+            .filter(|(w, _)| {
+                !matcher
+                    .status_for_analysis(w, self.lang, ko_fallback)
+                    .is_known()
+                    && !names.marks(w)
+            })
             .collect();
         unknown.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         self.study_tsv(&matcher, &included, &unknown, &library, &dictionaries)

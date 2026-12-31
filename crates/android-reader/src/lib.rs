@@ -62,6 +62,7 @@ pub use catalogues::{
 pub use comic_view::{
     ComicFrame, ComicGroup, ComicPlace, ComicSheet, ComicSize, ComicStrip, ComicView,
 };
+pub use analysis::{LocalAnalyzerInfo, local_analyzer_for_book};
 pub use comics::{
     ComicBubble, ComicModelFile, ComicReader, ComicRect, ComicSpot, ComicText, comic_language,
     comic_model_files,
@@ -86,9 +87,11 @@ pub use japanese::{
 };
 pub use library::{
     MarkReadPreview, ReadingPathBookInput, ReadingPathOptions, ReadingPathResult, ReadingPathStep,
-    ShelfBookSummary, build_and_save_book_profile, compute_across_books_learned,
-    compute_reading_path, compute_reading_path_v2, preview_mark_read, reading_path_step_study_tsv,
-    reading_path_step_study_tsv_v2, summarize_cached_profiles,
+    ShelfBookSummary, SyncedAnalysisImportResult, build_and_save_book_profile,
+    build_and_save_book_profile_with_sync, compute_across_books_learned, compute_reading_path,
+    compute_reading_path_v2, import_synced_book_analysis, materialize_synced_book_profile,
+    preview_mark_read, read_synced_analysis_meta_json, reading_path_step_study_tsv,
+    reading_path_step_study_tsv_v2, summarize_cached_profiles, synced_analysis_beats_local,
 };
 pub use stats::{
     MergedBookSessionRecord, RawBookSessionRecord, StreakSummary, stats_compute_streaks,
@@ -97,10 +100,12 @@ pub use stats::{
     stats_speed_cpm, stats_split_proportional,
 };
 pub use sync::{
-    SyncMergeJson, SyncPlaceChange, sync_canonical_column_key, sync_compare_places_json,
-    sync_dict_title_key, sync_is_valid_audio_rel_path, sync_merge_custom_columns_json,
-    sync_merge_lastingtales_json, sync_merge_lookups_json, sync_merge_read_books_json,
-    sync_merge_saved_items_json, sync_merge_tombstones_json, sync_parse_danmei_code,
+    SyncMergeJson, SyncPlaceChange, dropbox_cloud_analysis_path, sync_analysis_meta_beats,
+    sync_build_local_anki_known_json, sync_canonical_column_key, sync_compare_places_json,
+    sync_dict_title_key, sync_is_valid_audio_rel_path, sync_merge_anki_known_json,
+    sync_merge_custom_columns_json, sync_merge_lastingtales_json, sync_merge_lookups_json,
+    sync_merge_read_books_json, sync_merge_saved_items_json, sync_merge_tombstones_json,
+    sync_parse_danmei_code,
 };
 pub use vn::{
     VnBuiltSlide, VnChapterBlock, VnGroupingKind, VnSlideFragment, VnTextRange, vn_build_slides,

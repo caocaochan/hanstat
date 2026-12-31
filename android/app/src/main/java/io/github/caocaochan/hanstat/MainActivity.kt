@@ -1673,11 +1673,12 @@ private fun YeduApp(
                 else -> null
             }
             val anki = offlineLibrary.anki
+            val syncedAnkiCount = anki.syncedKnown.summary.knownCount
             val ankiBadge = when (anki.connection) {
                 AnkiConnectionState.Ready -> if (anki.syncing) "Syncing…" else "Connected"
                 AnkiConnectionState.PermissionNeeded -> "Permission"
                 AnkiConnectionState.NotAnswering -> "Not answering"
-                AnkiConnectionState.Unavailable -> null
+                AnkiConnectionState.Unavailable -> if (syncedAnkiCount > 0) "Synced" else null
             }
             val ankiDetail = when (anki.connection) {
                 AnkiConnectionState.Ready -> if (anki.snapshot.totalCount > 0) {
@@ -1687,7 +1688,11 @@ private fun YeduApp(
                 }
                 AnkiConnectionState.PermissionNeeded -> "Grant AnkiDroid access to sync statuses and add cards"
                 AnkiConnectionState.NotAnswering -> "Open AnkiDroid once to connect again"
-                AnkiConnectionState.Unavailable -> SettingsGroup.Anki.detail
+                AnkiConnectionState.Unavailable -> if (syncedAnkiCount > 0) {
+                    "${formatCount(syncedAnkiCount)} synced Anki words from another device"
+                } else {
+                    SettingsGroup.Anki.detail
+                }
             }
             LaunchedEffect(Unit) {
                 offlineLibrary.refreshAnkiConnection()

@@ -1,6 +1,7 @@
 //! Sync between devices, and backups: what LAN and Dropbox sync send, how it is
 //! merged, what the user chose and what is reported.
 
+pub mod analysis;
 pub mod backup;
 pub mod dropbox;
 pub mod lan;

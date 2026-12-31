@@ -58,6 +58,9 @@ pub struct Offer {
     pub saved_items: Option<Vec<SavedItem>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub audio_files: Vec<AudioFileOffer>,
+    /// Portable book analysis metadata (quality-ranked; higher tier always wins).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub analysis: Option<crate::analysis::AnalysisMeta>,
     /// Unix milliseconds when this book was imported/re-imported by the user (0 = legacy/unknown).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub added_at: u64,
@@ -171,12 +174,17 @@ pub fn validate_offers(offers: &[Offer]) -> Result<(), &'static str> {
                         || !seen_audio.insert(f.path.as_str())
                 })
             }
+            || offer
+                .analysis
+                .as_ref()
+                .is_some_and(|a| !crate::analysis::is_valid_analysis_meta(a))
             || (offer.bytes.is_none()
                 && offer.place.is_none()
                 && offer.options.is_none()
                 && offer.shelf.is_none()
                 && offer.saved_items.is_none()
-                && offer.audio_files.is_empty())
+                && offer.audio_files.is_empty()
+                && offer.analysis.is_none())
             || !ids.insert(offer.id.as_str())
         {
             return Err("The peer sent an invalid book offer.");
@@ -198,6 +206,8 @@ pub struct Choice {
     pub saved_items: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub audio_files: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub analysis: bool,
 }
 
 impl Choice {
@@ -208,6 +218,7 @@ impl Choice {
             || self.shelf
             || self.saved_items
             || !self.audio_files.is_empty()
+            || self.analysis
     }
 }
 
@@ -243,6 +254,7 @@ pub fn select<'a>(offers: &'a [Offer], picks: &[Choice]) -> Result<Vec<&'a Offer
                 || (pick.options && offer.options.is_none())
                 || (pick.shelf && offer.shelf.is_none())
                 || (pick.saved_items && offer.saved_items.is_none())
+                || (pick.analysis && offer.analysis.is_none())
                 || audio_bad
                 || !used.insert(pick.id.as_str())
             {
@@ -511,6 +523,8 @@ pub struct Receipt {
     #[serde(default)]
     pub review_media: u32,
     #[serde(default)]
+    pub analyses: u32,
+    #[serde(default)]
     pub errors: Vec<String>,
 }
 
@@ -520,6 +534,7 @@ impl SettingsChoice {
     pub fn replaces(self) -> bool {
         Self {
             vocabulary: false,
+            anki_known: false,
             custom_columns: false,
             lastingtales: false,
             reading_plan: false,
@@ -576,6 +591,11 @@ pub fn sync_summary(phone: &Receipt, desktop: &Receipt) -> String {
             both(|r| r.review_media as usize),
             "card media file",
             "card media files",
+        ),
+        (
+            both(|r| r.analyses as usize),
+            "book analysis",
+            "book analyses",
         ),
     ] {
         if n > 0 {

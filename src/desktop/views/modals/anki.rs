@@ -928,6 +928,74 @@ pub(super) fn render_anki_collection(
                             )
                         }),
                 )
+                .when_some(
+                    {
+                        let synced = crate::sync_backend::load_anki_known_store();
+                        let total = synced.total_words();
+                        let known: usize = synced
+                            .by_lang
+                            .values()
+                            .map(|b| b.known_words_count())
+                            .sum();
+                        let langs = synced
+                            .by_lang
+                            .values()
+                            .filter(|b| !b.is_empty())
+                            .count();
+                        let src = synced
+                            .by_lang
+                            .values()
+                            .find(|b| !b.is_empty() && !b.source_name.trim().is_empty())
+                            .map(|b| b.source_name.trim().to_owned());
+                        (total > 0).then_some((known, total, langs, src))
+                    },
+                    |d, (known, total, langs, src)| {
+                        let via = src
+                            .map(|s| format!(" · last updated from {s}"))
+                            .unwrap_or_default();
+                        d.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.0))
+                                .pt(px(4.0))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_size(th.sz(11.5))
+                                        .text_color(th.subtext1)
+                                        .child(format!(
+                                            "Synced Anki words: {} known ({} tracked across {} {}){via}",
+                                            crate::store::fmt_int(known as u64),
+                                            crate::store::fmt_int(total as u64),
+                                            langs,
+                                            if langs == 1 { "language" } else { "languages" }
+                                        )),
+                                )
+                                .child(
+                                    button(
+                                        "set-anki-clear-synced",
+                                        "Clear synced",
+                                        Some(Icon::Delete),
+                                        ButtonVariant::Ghost,
+                                        false,
+                                        th,
+                                    )
+                                    .h(th.sz(28.0))
+                                    .px(px(8.0))
+                                    .text_size(th.sz(11.5))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        crate::sync_backend::clear_synced_anki_known();
+                                        crate::views::vocab_modal::invalidate_anki_view_cache();
+                                        this.trigger_library_recompute(cx);
+                                        this.push_toast("Cleared synced Anki words", cx);
+                                    })),
+                                ),
+                        )
+                    },
+                )
                 .child(status_el)
                 .when_some(
                     app.reader_knowledge[app.anki_card_lang].as_ref(),

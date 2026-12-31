@@ -195,6 +195,27 @@ internal data class ResolvedAnkiDestination(
     val model: AnkiModelInfo,
 )
 
+internal data class SyncedAnkiKnownSummary(
+    val matureCount: Int = 0,
+    val youngCount: Int = 0,
+    val learningCount: Int = 0,
+    val newCount: Int = 0,
+    val langCount: Int = 0,
+    val sourceName: String = "",
+    val updatedAt: Long = 0L,
+) {
+    val knownCount: Int get() = matureCount + youngCount
+    val totalCount: Int get() = matureCount + youngCount + learningCount + newCount
+}
+
+internal data class SyncedAnkiKnownState(
+    val byLang: Map<String, AnkiStatusWords> = emptyMap(),
+    val rawJson: String = "",
+    val summary: SyncedAnkiKnownSummary = SyncedAnkiKnownSummary(),
+) {
+    val totalCount: Int get() = summary.totalCount
+}
+
 /** [decks] and [models] are the last ones read while AnkiDroid isn't answering. */
 internal data class AnkiDroidState(
     val connection: AnkiConnectionState = AnkiConnectionState.Unavailable,
@@ -202,6 +223,7 @@ internal data class AnkiDroidState(
     val models: List<AnkiModelInfo> = emptyList(),
     val config: AnkiDroidConfig = AnkiDroidConfig(),
     val snapshot: AnkiCardSnapshot = AnkiCardSnapshot(),
+    val syncedKnown: SyncedAnkiKnownState = SyncedAnkiKnownState(),
     val syncing: Boolean = false,
     val statusMessage: String? = null,
     val error: String? = null,
@@ -284,7 +306,92 @@ internal class AnkiDroidStore(
     private val prefs = context.getSharedPreferences("ankidroid", Context.MODE_PRIVATE)
     private val cacheDir = File(context.filesDir, "vocabulary")
     private val snapshotFile = File(cacheDir, "anki_snapshot.json")
+    private val syncedKnownFile = File(cacheDir, "synced_anki_known.json")
     private val lock = Any()
+
+    fun loadSyncedAnkiKnown(): SyncedAnkiKnownState = synchronized(lock) {
+        if (!syncedKnownFile.isFile) return SyncedAnkiKnownState()
+        val raw = runCatching { syncedKnownFile.readText(Charsets.UTF_8) }.getOrNull().orEmpty()
+        parseSyncedAnkiKnown(raw)
+    }
+
+    fun saveSyncedAnkiKnownJson(rawJson: String): SyncedAnkiKnownState = synchronized(lock) {
+        val parsed = parseSyncedAnkiKnown(rawJson)
+        if (parsed.rawJson.isBlank()) {
+            syncedKnownFile.delete()
+            return SyncedAnkiKnownState()
+        }
+        cacheDir.mkdirs()
+        val tmp = File(cacheDir, "synced_anki_known.json.tmp")
+        tmp.writeText(parsed.rawJson, Charsets.UTF_8)
+        if (!tmp.renameTo(syncedKnownFile)) {
+            syncedKnownFile.writeText(parsed.rawJson, Charsets.UTF_8)
+            tmp.delete()
+        }
+        parsed
+    }
+
+    fun clearSyncedAnkiKnown(): SyncedAnkiKnownState = synchronized(lock) {
+        syncedKnownFile.delete()
+        SyncedAnkiKnownState()
+    }
+
+    private fun parseSyncedAnkiKnown(rawJson: String): SyncedAnkiKnownState {
+        if (rawJson.isBlank()) return SyncedAnkiKnownState()
+        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return SyncedAnkiKnownState()
+        val byLangObj = root.optJSONObject("by_lang") ?: return SyncedAnkiKnownState()
+        val byLang = linkedMapOf<String, AnkiStatusWords>()
+        var matureCount = 0
+        var youngCount = 0
+        var learningCount = 0
+        var newCount = 0
+        var sourceName = ""
+        var latestAt = 0L
+        fun readList(obj: JSONObject, key: String): List<String> {
+            val arr = obj.optJSONArray(key) ?: return emptyList()
+            return buildList(arr.length()) {
+                for (i in 0 until arr.length()) {
+                    val w = arr.optString(i).trim()
+                    if (w.isNotEmpty()) add(w)
+                }
+            }
+        }
+        val keys = byLangObj.keys()
+        while (keys.hasNext()) {
+            val lang = keys.next().trim().lowercase()
+            val b = byLangObj.optJSONObject(lang) ?: continue
+            val m = readList(b, "mature")
+            val y = readList(b, "young")
+            val l = readList(b, "learning")
+            val n = readList(b, "new_words")
+            val words = AnkiStatusWords(newWords = n, learningWords = l, youngWords = y, matureWords = m)
+            if (words.totalCount > 0) {
+                byLang[lang] = words
+                matureCount += m.size
+                youngCount += y.size
+                learningCount += l.size
+                newCount += n.size
+                val at = b.optLong("updated_at", 0L)
+                val sn = b.optString("source_name", "").trim()
+                if (at >= latestAt) {
+                    latestAt = at
+                    if (sn.isNotEmpty()) sourceName = sn
+                } else if (sourceName.isEmpty() && sn.isNotEmpty()) {
+                    sourceName = sn
+                }
+            }
+        }
+        val summary = SyncedAnkiKnownSummary(
+            matureCount = matureCount,
+            youngCount = youngCount,
+            learningCount = learningCount,
+            newCount = newCount,
+            langCount = byLang.size,
+            sourceName = sourceName,
+            updatedAt = latestAt,
+        )
+        return SyncedAnkiKnownState(byLang = byLang, rawJson = rawJson, summary = summary)
+    }
     private val holdLock = Any()
     private var holding = false
     private var held: ContentProviderClient? = null

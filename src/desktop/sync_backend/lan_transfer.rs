@@ -385,12 +385,31 @@ pub(super) fn build_lan_snapshot(
         } else {
             (Vec::new(), BTreeMap::new())
         };
+        let (analysis_meta, analysis_path) = if prefs.book_analysis {
+            let hist_path = hanstat::history::History::path();
+            let enc = format!(
+                "{:?}",
+                store.settings.inputs_for(&book.path, Some(&book.id)).encoding
+            )
+            .to_ascii_lowercase();
+            let meta = hanstat_sync::analysis::read_analysis_meta(&synced_analysis_path(&book.id))
+                .or_else(|| {
+                    let (hist, _) = hanstat::history::History::load_from(hist_path.clone());
+                    hist.find(&book.id)
+                        .and_then(|entry| ensure_backfilled_from_profile(entry, &hist_path, &enc))
+                });
+            let ap = meta.as_ref().map(|_| synced_analysis_path(&book.id));
+            (meta, ap)
+        } else {
+            (None, None)
+        };
         if bytes.is_none()
             && place.is_none()
             && options.is_none()
             && shelf_meta.is_none()
             && saved_items.is_none()
             && audio_files.is_empty()
+            && analysis_meta.is_none()
         {
             continue;
         }
@@ -415,10 +434,12 @@ pub(super) fn build_lan_snapshot(
                 shelf: shelf_meta,
                 saved_items,
                 audio_files,
+                analysis: analysis_meta,
                 added_at: tombstones.added_at(&book.id),
             },
             path: book.path.clone(),
             audio_paths,
+            analysis_path,
         });
     }
 
@@ -530,6 +551,9 @@ pub(super) fn build_lan_snapshot(
     }
     if prefs.anki_settings {
         offered_settings.anki_config = export_desktop_anki_config(ts.get("anki_config"));
+    }
+    if prefs.anki_known {
+        offered_settings.anki_known = export_desktop_anki_known(&store.known);
     }
     if prefs.popup_settings {
         offered_settings.popup_settings =
@@ -702,6 +726,13 @@ pub(super) fn build_transfer_plan(
             } else {
                 Vec::new()
             };
+        let want_analysis = prefs.book_analysis
+            && (local.is_some() || file)
+            && offer.analysis.as_ref().is_some_and(|incoming_meta| {
+                let cur_meta =
+                    hanstat_sync::analysis::read_analysis_meta(&synced_analysis_path(&offer.id));
+                incoming_meta.beats_opt(cur_meta.as_ref())
+            });
         let choice = Choice {
             id: offer.id.clone(),
             file,
@@ -711,6 +742,7 @@ pub(super) fn build_transfer_plan(
             saved_items: prefs.saved_items
                 && offer.saved_items.as_ref().is_some_and(|i| !i.is_empty()),
             audio_files: missing_audio,
+            analysis: want_analysis,
         };
         if choice.selected() {
             upload.push(choice);
@@ -803,6 +835,7 @@ pub(super) fn build_transfer_plan(
             proposal.upload_settings.anki_config.is_some(),
             download_settings.anki_settings,
         ),
+        anki_known: allowed_settings.anki_known && proposal.upload_settings.anki_known.is_some(),
         popup_settings: take_scalar(
             "popup_settings",
             allowed_settings.popup_settings,
@@ -946,6 +979,7 @@ pub(super) fn apply_lan_transfer(
         sessions,
         tombstones: incoming_tombstones,
         audio_files_stored,
+        analyses,
         assets_stored,
         review_items,
         review_media,
@@ -958,6 +992,21 @@ pub(super) fn apply_lan_transfer(
         review_media,
         ..Receipt::default()
     };
+    if !analyses.is_empty() {
+        let hist_path = hanstat::history::History::path();
+        for (book_id, bytes) in analyses {
+            match import_synced_analysis_to_desktop(&book_id, &bytes, &hist_path) {
+                Ok(true) => {
+                    desktop.analyses = desktop.analyses.saturating_add(1);
+                    out.need_recompute = true;
+                }
+                Ok(false) => {
+                    desktop.analyses = desktop.analyses.saturating_add(1);
+                }
+                Err(e) => desktop.errors.push(format!("{book_id}: analysis: {e}")),
+            }
+        }
+    }
     out.need_dict_reload |= assets_stored.iter().any(|a| a.kind == "dict_bundle");
     out.need_review_reload |= review_items > 0 || review_media > 0 || plan.review != 0;
 
@@ -1546,6 +1595,14 @@ pub(super) fn apply_lan_transfer(
             Ok(_) => desktop.settings.anki_settings = true,
             Err(e) => desktop.errors.push(e),
         }
+    }
+    if plan.upload_settings.anki_known
+        && let Some(ref anki_known) = settings.anki_known
+    {
+        if merge_remote_anki_known(anki_known) {
+            out.need_recompute = true;
+        }
+        desktop.settings.anki_known = true;
     }
     if plan.upload_settings.popup_settings
         && let Some(ref pop_sync) = settings.popup_settings

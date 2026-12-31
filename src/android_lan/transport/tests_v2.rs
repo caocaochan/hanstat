@@ -164,10 +164,12 @@ fn book(dir: &Path, text: &str, format: BookFormat) -> LocalOffer {
             shelf: None,
             saved_items: None,
             audio_files: vec![],
+            analysis: None,
             added_at: 0,
         },
         path,
         audio_paths: BTreeMap::new(),
+        analysis_path: None,
     }
 }
 

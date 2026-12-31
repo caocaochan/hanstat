@@ -213,6 +213,7 @@ fn shelf_only_offer_validates_and_selects() {
         }),
         saved_items: None,
         audio_files: Vec::new(),
+        analysis: None,
         added_at: 0,
     };
     assert!(validate_offers(std::slice::from_ref(&offer)).is_ok());
@@ -375,6 +376,7 @@ fn saved_items_and_sessions_validate() {
                 bytes: 256,
             },
         ],
+        analysis: None,
         added_at: 1_700_000_000_000,
     };
     assert!(validate_offers(std::slice::from_ref(&offer)).is_ok());
@@ -850,6 +852,7 @@ fn pairing_uri_suggestions_receipt_and_vocab_merge() {
         shelf: false,
         saved_items: false,
         audio_files: Vec::new(),
+        analysis: false,
     }];
     let mut receipt = Receipt {
         stored: vec![id('c'), id('c'), id('d')],

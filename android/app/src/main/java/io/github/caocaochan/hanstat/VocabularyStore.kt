@@ -122,13 +122,18 @@ internal data class VocabularyState(
         }
     }
 
-    fun toSnapshotInput(anki: AnkiCardSnapshot, skipHapax: Boolean = false): VocabSnapshotInput = VocabSnapshotInput(
+    fun toSnapshotInput(
+        anki: AnkiCardSnapshot,
+        skipHapax: Boolean = false,
+        syncedAnki: Map<String, AnkiStatusWords> = emptyMap(),
+    ): VocabSnapshotInput = VocabSnapshotInput(
         hsk2025Levels = hsk2025Levels.sorted().map(Int::toByte).toByteArray(),
         hsk2021Levels = hsk2021Levels.sorted().map(Int::toByte).toByteArray(),
         hsk2Levels = hsk2Levels.sorted().map(Int::toByte).toByteArray(),
         tocflLevels = tocflLevels.sorted().map(Int::toByte).toByteArray(),
         perLang = ALL_VOCAB_LANGS.map { code ->
             val cards = anki[code]
+            val synced = syncedAnki[code] ?: AnkiStatusWords()
             LangVocabInput(
                 lang = code,
                 curriculumLevels = levelsForLang(code).sorted().map(Int::toByte).toByteArray(),
@@ -142,6 +147,10 @@ internal data class VocabularyState(
                 ankiLearning = cards.learningWords,
                 ankiYoung = cards.youngWords,
                 ankiMature = cards.matureWords,
+                syncedAnkiNew = synced.newWords,
+                syncedAnkiLearning = synced.learningWords,
+                syncedAnkiYoung = synced.youngWords,
+                syncedAnkiMature = synced.matureWords,
             )
         },
         matchScriptVariants = matchScriptVariants,

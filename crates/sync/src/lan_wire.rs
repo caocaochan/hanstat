@@ -103,6 +103,10 @@ pub fn audio_key(id: &str, path: &str) -> String {
     format!("audio/{id}/{path}")
 }
 
+pub fn analysis_key(id: &str) -> String {
+    format!("analysis/{id}")
+}
+
 /// Tells one version of an offered file from another.
 pub fn asset_stamp(o: &AssetOffer) -> String {
     format!("{}|{}|{}|{}", o.bytes, o.hash, o.revision, o.modified_at)
@@ -465,6 +469,7 @@ mod tests {
             shelf: None,
             saved_items: None,
             audio_files: Vec::new(),
+            analysis: None,
             added_at: 0,
         }
     }
@@ -567,6 +572,7 @@ mod tests {
                     shelf: false,
                     saved_items: false,
                     audio_files: (0..10_000).map(|i| format!("native/{i:090}.mp3")).collect(),
+                    analysis: false,
                 })
                 .collect(),
             ..Default::default()

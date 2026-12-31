@@ -48,6 +48,8 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+#[path = "sync_backend/anki_known.rs"]
+mod anki_known;
 #[path = "sync_backend/dropbox_sync.rs"]
 mod dropbox_sync;
 #[path = "sync_backend/lan_transfer.rs"]
@@ -58,12 +60,16 @@ mod net;
 mod portable;
 #[path = "sync_backend/profile.rs"]
 mod profile;
+#[path = "sync_backend/synced_analysis.rs"]
+mod synced_analysis;
 
+pub use anki_known::*;
 pub use dropbox_sync::*;
 pub use lan_transfer::*;
 pub use net::*;
 pub use portable::*;
 pub use profile::*;
+pub use synced_analysis::*;
 
 #[derive(Default)]
 struct ActiveSyncCtx {

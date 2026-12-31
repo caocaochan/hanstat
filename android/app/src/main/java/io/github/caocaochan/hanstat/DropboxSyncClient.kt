@@ -3,6 +3,7 @@ package io.github.caocaochan.hanstat
 import io.github.caocaochan.hanstat.readerbridge.dropboxApiArgHeader
 import io.github.caocaochan.hanstat.readerbridge.dropboxAuthorizeUrl
 import io.github.caocaochan.hanstat.readerbridge.dropboxBase64urlNoPad
+import io.github.caocaochan.hanstat.readerbridge.dropboxCloudAnalysisPath
 import io.github.caocaochan.hanstat.readerbridge.dropboxCloudAudioPackPath
 import io.github.caocaochan.hanstat.readerbridge.dropboxCloudBookPath
 import io.github.caocaochan.hanstat.readerbridge.dropboxDeviceStatePath
@@ -24,6 +25,7 @@ internal const val DropboxOAuthTokenUrl = "https://api.dropboxapi.com/oauth2/tok
 internal const val DropboxStateVersion = 1
 internal const val DropboxDevicesFolder = "/devices"
 internal const val DropboxBooksFolder = "/books"
+internal const val DropboxAnalysisFolder = "/analysis"
 internal const val DropboxAudioFolder = "/audio"
 internal const val DropboxAssetsFontsFolder = "/assets/fonts"
 internal const val DropboxAssetsVnBgFolder = "/assets/vn-backgrounds"
@@ -37,6 +39,7 @@ internal const val DropboxMaxVnBgBytes = 16L * 1024 * 1024
 internal const val DropboxMaxGoalSoundBytes = 8L * 1024 * 1024
 internal const val DropboxMaxDictBundleBytes = 120L * 1024 * 1024
 internal const val DropboxMaxAudioPackBytes = 100L * 1024 * 1024
+internal const val DropboxMaxAnalysisBytes = 16L * 1024 * 1024
 internal const val DropboxMaxAudioPacksPerBook = 64
 
 internal data class CloudAudioPack(
@@ -92,6 +95,7 @@ internal data class CloudBookState(
     val shelf: LanShelfMeta? = null,
     val savedItems: List<LanSavedItem> = emptyList(),
     val audioPacks: List<CloudAudioPack> = emptyList(),
+    val analysisMetaJson: JSONObject? = null,
     val addedAt: Long = 0L,
 ) {
     fun toOffer(): LanOffer = LanOffer(
@@ -106,6 +110,7 @@ internal data class CloudBookState(
         shelf = shelf,
         savedItems = savedItems.takeIf { it.isNotEmpty() },
         addedAt = addedAt,
+        analysisMetaJson = analysisMetaJson,
     )
 
     fun json(): JSONObject = JSONObject()
@@ -122,6 +127,9 @@ internal data class CloudBookState(
         .apply {
             if (audioPacks.isNotEmpty()) {
                 put("audio_packs", JSONArray(audioPacks.map(CloudAudioPack::json)))
+            }
+            if (analysisMetaJson != null) {
+                put("analysis", analysisMetaJson)
             }
             if (addedAt > 0L) {
                 put("added_at", addedAt)
@@ -177,6 +185,7 @@ internal data class CloudBookState(
                 shelf = shelf,
                 savedItems = savedItems,
                 audioPacks = audioPacks,
+                analysisMetaJson = obj.optJSONObject("analysis"),
                 addedAt = obj.optLong("added_at", 0L).coerceAtLeast(0L),
             )
         }
@@ -341,4 +350,7 @@ internal object DropboxSyncClient {
 
     fun deviceExtraStatePath(deviceId: String): String =
         "$DropboxDevicesFolder/${deviceId}_extra.json"
+
+    fun cloudAnalysisPath(bookId: String, hash: String): String =
+        dropboxCloudAnalysisPath(bookId, hash)
 }

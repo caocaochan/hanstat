@@ -78,6 +78,43 @@ internal fun AnkiSettingsScreen(
         if (offlineLibrary.ankiWaiting.isNotEmpty()) {
             AnkiWaitingCards(offlineLibrary.ankiWaiting, offlineLibrary::refreshAnkiConnection, offlineLibrary::deleteWaitingAnkiCard)
         }
+        val syncedSum = anki.syncedKnown.summary
+        if (syncedSum.totalCount > 0) {
+            val cardShape = RoundedCornerShape(16.dp)
+            SectionHeading("Synced Anki words")
+            if (anki.connection != AnkiConnectionState.Ready) {
+                AnalysisCheckRow(
+                    "Count synced Anki words as known",
+                    "Use Anki word statuses synced from another device for book coverage and reader highlights",
+                    anki.config.enabled,
+                ) { on -> offlineLibrary.updateAnkiConfig { it.copy(enabled = on) } }
+            }
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(cardShape)
+                    .background(p.mantle)
+                    .border(1.dp, p.border.soft(0.6f), cardShape)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                val via = syncedSum.sourceName.takeIf { it.isNotBlank() }?.let { " from $it" }.orEmpty()
+                Text(
+                    "Synced$via across ${syncedSum.langCount} ${if (syncedSum.langCount == 1) "language" else "languages"}",
+                    color = p.muted,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Metric(formatCount(syncedSum.matureCount), "Mature", Modifier.weight(1f), p.green)
+                    Metric(formatCount(syncedSum.youngCount), "Young", Modifier.weight(1f), p.tealText)
+                    Metric(formatCount(syncedSum.learningCount), "Learning", Modifier.weight(1f), p.yellow)
+                    Metric(formatCount(syncedSum.newCount), "New", Modifier.weight(1f), p.accentText)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = offlineLibrary::clearSyncedAnkiKnown) { Text("Clear synced") }
+                }
+            }
+        }
         SectionHeading("AnkiDroid")
         when (anki.connection) {
             AnkiConnectionState.Unavailable -> {

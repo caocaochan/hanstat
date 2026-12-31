@@ -448,6 +448,8 @@ impl ProgressShelf {
                 .iter()
                 .flat_map(|p| p.sections.iter().map(|s| (s.start, s.words)))
                 .collect::<Vec<_>>();
+            let ko_fallback = profile.analyzer
+                == hanstat_reading_core::analysis_quality::AnalyzerKind::KoreanFallback;
             shelf.add(
                 info,
                 lang,
@@ -458,7 +460,14 @@ impl ProgressShelf {
                     sections: &sections,
                     hits: &p.words,
                 }),
-                |w| (matcher.status_of(w, lang).is_known(), names.marks(w)),
+                |w| {
+                    (
+                        matcher
+                            .status_for_analysis(w, lang, ko_fallback)
+                            .is_known(),
+                        names.marks(w),
+                    )
+                },
             );
         }
         authors.save();

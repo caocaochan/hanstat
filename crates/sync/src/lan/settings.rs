@@ -50,6 +50,9 @@ pub struct PortableSettings {
     pub catalogues: Option<CatalogueRegistrySync>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anki_config: Option<AnkiSyncConfig>,
+    /// Synced Anki known/tracked words across devices (quality-ranked per language).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anki_known: Option<AnkiKnownSync>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub popup_settings: Option<PopupSyncSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -109,6 +112,7 @@ impl PortableSettings {
             reader_presets: self.reader_presets.is_some(),
             catalogues: self.catalogues.is_some(),
             anki_settings: self.anki_config.is_some(),
+            anki_known: self.anki_known.is_some(),
             popup_settings: self.popup_settings.is_some(),
             reader_prefs: self.reader_prefs.is_some(),
             reading_speeds: self.reading_speeds.is_some(),
@@ -163,6 +167,7 @@ impl PortableSettings {
                 .as_ref()
                 .is_some_and(CatalogueRegistrySync::any)
             || self.anki_config.is_some()
+            || self.anki_known.as_ref().is_some_and(AnkiKnownSync::any)
             || self.popup_settings.is_some()
             || self.reader_prefs.is_some()
             || self.reading_speeds.is_some()
@@ -226,6 +231,8 @@ pub struct SettingsChoice {
     #[serde(default)]
     pub anki_settings: bool,
     #[serde(default)]
+    pub anki_known: bool,
+    #[serde(default)]
     pub popup_settings: bool,
     #[serde(default)]
     pub reader_prefs: bool,
@@ -276,6 +283,7 @@ impl SettingsChoice {
             reader_presets: self.reader_presets && other.reader_presets,
             catalogues: self.catalogues && other.catalogues,
             anki_settings: self.anki_settings && other.anki_settings,
+            anki_known: self.anki_known && other.anki_known,
             popup_settings: self.popup_settings && other.popup_settings,
             reader_prefs: self.reader_prefs && other.reader_prefs,
             reading_speeds: self.reading_speeds && other.reading_speeds,
@@ -312,6 +320,7 @@ impl SettingsChoice {
             || self.reader_presets
             || self.catalogues
             || self.anki_settings
+            || self.anki_known
             || self.popup_settings
             || self.reader_prefs
             || self.reading_speeds
@@ -346,6 +355,7 @@ impl SettingsChoice {
             + usize::from(self.reader_presets)
             + usize::from(self.catalogues)
             + usize::from(self.anki_settings)
+            + usize::from(self.anki_known)
             + usize::from(self.popup_settings)
             + usize::from(self.reader_prefs)
             + usize::from(self.reading_speeds)
@@ -381,6 +391,7 @@ impl SettingsChoice {
             && (!self.reader_presets || allowed.reader_presets)
             && (!self.catalogues || allowed.catalogues)
             && (!self.anki_settings || allowed.anki_settings)
+            && (!self.anki_known || allowed.anki_known)
             && (!self.popup_settings || allowed.popup_settings)
             && (!self.reader_prefs || allowed.reader_prefs)
             && (!self.reading_speeds || allowed.reading_speeds)
@@ -461,6 +472,10 @@ pub struct PeerSyncPrefs {
     #[serde(default = "default_true")]
     pub anki_settings: bool,
     #[serde(default = "default_true")]
+    pub anki_known: bool,
+    #[serde(default = "default_true")]
+    pub book_analysis: bool,
+    #[serde(default = "default_true")]
     pub popup_settings: bool,
     #[serde(default = "default_true")]
     pub reader_prefs: bool,
@@ -531,6 +546,8 @@ impl Default for PeerSyncPrefs {
             reader_presets: true,
             catalogues: true,
             anki_settings: true,
+            anki_known: true,
+            book_analysis: true,
             popup_settings: true,
             reader_prefs: true,
             reading_speeds: true,
@@ -598,6 +615,7 @@ impl PeerSyncPrefs {
             reader_presets: self.reader_presets,
             catalogues: self.catalogues,
             anki_settings: self.anki_settings,
+            anki_known: self.anki_known,
             popup_settings: self.popup_settings,
             reader_prefs: self.reader_prefs,
             reading_speeds: self.reading_speeds,
@@ -678,6 +696,10 @@ impl PeerSyncPrefs {
         }
         if from_version < 5 {
             self.reader_presets = true;
+        }
+        if from_version < 6 {
+            self.anki_known = true;
+            self.book_analysis = true;
         }
     }
 }
@@ -963,6 +985,9 @@ pub fn validate_settings(settings: &PortableSettings) -> Result<(), &'static str
     {
         return Err("Too many user dictionary overrides in this transfer.");
     }
+    if let Some(ak) = &settings.anki_known {
+        validate_anki_known(ak)?;
+    }
     if settings.updated_at.len() > MAX_UPDATED_AT_KEYS
         || settings
             .updated_at
@@ -1241,6 +1266,9 @@ pub fn sanitize_settings(settings: &mut PortableSettings) {
         for words in ud.entries.values_mut() {
             words.retain(|w, m| !w.trim().is_empty() && w.len() <= 128 && m.at > 0);
         }
+    }
+    if let Some(ak) = &mut settings.anki_known {
+        sanitize_anki_known(ak);
     }
     settings
         .updated_at

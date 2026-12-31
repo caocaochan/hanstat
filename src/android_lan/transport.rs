@@ -100,6 +100,8 @@ pub struct LocalOffer {
     pub path: PathBuf,
     /// Relative audio path (`native/0.mp3`, `<16hex>.opus`, etc.) -> source file on disk.
     pub audio_paths: BTreeMap<String, PathBuf>,
+    /// Optional zstd-compressed portable book analysis file on disk.
+    pub analysis_path: Option<PathBuf>,
 }
 
 pub struct AppliedTransfer {
@@ -115,6 +117,7 @@ pub struct AppliedTransfer {
     pub sessions: Vec<SyncSession>,
     pub tombstones: SyncTombstones,
     pub audio_files_stored: u32,
+    pub analyses: BTreeMap<String, Vec<u8>>,
     pub assets_stored: Vec<lan::AssetOffer>,
     pub review_items: u32,
     pub review_media: u32,
@@ -1031,7 +1034,12 @@ fn run_exchange(
                 .iter()
                 .filter(|a| pick.audio_files.contains(&a.path))
                 .map(|a| a.bytes);
-            file + audio.sum::<u64>()
+            let analysis = offer
+                .analysis
+                .as_ref()
+                .filter(|_| pick.analysis)
+                .map_or(0, |a| a.bytes);
+            file + analysis + audio.sum::<u64>()
         })
         .chain(upload_assets.iter().map(|a| a.bytes))
         .sum();
@@ -1069,6 +1077,7 @@ fn run_exchange(
     let mut shelf_meta = BTreeMap::new();
     let mut saved_items = BTreeMap::new();
     let mut audio_files_stored: u32 = 0;
+    let mut analyses: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     for (pick, offer) in plan.upload.iter().zip(&uploads) {
         if pick.file {
             let key = wire::book_key(&offer.id);
@@ -1100,6 +1109,24 @@ fn run_exchange(
             match stored {
                 Ok(()) => audio_files_stored = audio_files_stored.saturating_add(1),
                 Err(error) => errors.push(format!("{}: audio {rel_path}: {error}", offer.title)),
+            }
+        }
+        if pick.analysis
+            && let Some(meta) = &offer.analysis
+        {
+            let key = wire::analysis_key(&offer.id);
+            let got = receive(stream, &key, &meta.hash, &offer.title, meta.bytes)?
+                .and_then(|path| {
+                    let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+                    let _ = std::fs::remove_file(&path);
+                    Ok(bytes)
+                });
+            transfer_done(&partial, &key, &got);
+            match got {
+                Ok(bytes) => {
+                    analyses.insert(offer.id.clone(), bytes);
+                }
+                Err(error) => errors.push(format!("{}: analysis: {error}", offer.title)),
             }
         }
         let received_options = offer.options.filter(|_| pick.options);
@@ -1248,6 +1275,11 @@ fn run_exchange(
             .anki_settings
             .then_some(proposal.upload_settings.anki_config)
             .flatten(),
+        anki_known: plan
+            .upload_settings
+            .anki_known
+            .then_some(proposal.upload_settings.anki_known)
+            .flatten(),
         popup_settings: plan
             .upload_settings
             .popup_settings
@@ -1336,6 +1368,7 @@ fn run_exchange(
         sessions: incoming_sessions,
         tombstones: proposal.tombstones,
         audio_files_stored,
+        analyses,
         assets_stored,
         review_items,
         review_media,
@@ -1404,6 +1437,7 @@ fn leave_out_too_large(
                 shelf: false,
                 saved_items: pick.saved_items,
                 audio_files: Vec::new(),
+                analysis: false,
             };
         } else {
             need += bytes;
@@ -1511,6 +1545,29 @@ fn collect_outgoing(
                 }
             }
         });
+        if pick.analysis {
+            let sent = offer
+                .analysis
+                .as_ref()
+                .zip(book.analysis_path.as_ref())
+                .map(|(meta, path)| open(path, meta.bytes).map(|fh| (meta.bytes, path.clone(), fh)));
+            match sent {
+                Some(Ok((bytes, path, fh))) => out.push(Outgoing {
+                    key: wire::analysis_key(&offer.id),
+                    name: offer.title.clone(),
+                    path,
+                    bytes,
+                    open: fh,
+                }),
+                Some(Err(e)) => {
+                    errors.push(format!("{}: analysis: {e}", offer.title));
+                    pick.analysis = false;
+                }
+                None => {
+                    pick.analysis = false;
+                }
+            }
+        }
     }
     plan.download.retain(lan::Choice::selected);
     let mut kept = Vec::new();
@@ -2244,6 +2301,7 @@ mod tests {
                 path: "native/0.mp3".into(),
                 bytes: desktop_audio_bytes.len() as u64,
             }],
+            analysis: None,
             added_at: 0,
         };
 
@@ -2255,6 +2313,7 @@ mod tests {
                     "native/0.mp3".to_owned(),
                     desktop_audio_mp3.clone(),
                 )]),
+                analysis_path: None,
             }],
             settings: desktop_settings.clone(),
             sessions: desktop_sessions.clone(),
@@ -2333,6 +2392,7 @@ mod tests {
                     shelf: true,
                     saved_items: true,
                     audio_files: vec!["native/0.mp3".into()],
+                    analysis: false,
                 }],
                 upload: vec![Offer {
                     id: phone_id_copy.clone(),
@@ -2374,6 +2434,7 @@ mod tests {
                         path: "native/0.mp3".into(),
                         bytes: phone_audio_bytes.len() as u64,
                     }],
+                    analysis: None,
                     added_at: 0,
                 }],
                 download_settings: SettingsChoice {
@@ -2503,6 +2564,7 @@ mod tests {
                             shelf: true,
                             saved_items: true,
                             audio_files: vec!["native/0.mp3".into()],
+                            analysis: false,
                         }],
                         download_settings: proposal.download_settings,
                         upload_settings: SettingsChoice {

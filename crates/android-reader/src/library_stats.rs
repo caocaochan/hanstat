@@ -3,7 +3,6 @@
 //! the shelf's profiles, with what is a name or known judged by the
 //! [`VocabMatcher`].
 
-use crate::library::load_profile_words;
 use crate::vocab::VocabMatcher;
 use hanstat_reading_core::chars::{is_han, is_hangul_syllable};
 use hanstat_reading_core::lang::Lang;
@@ -94,19 +93,23 @@ pub fn library_stats(
     };
     let mut c = Collector::new(lang, counted, fold);
     for p in &paths {
-        let Some((counts, names)) = load_profile_words(Path::new(p)) else {
+        let Some(prof) = crate::library::load_profile(Path::new(p)) else {
             continue;
         };
-        let names = matcher.book_names(names.iter().map(String::as_str), lang);
+        let names = matcher.book_names(prof.names.iter().map(String::as_str), lang);
+        let ko_fallback = prof.analyzer
+            == hanstat_reading_core::analysis_quality::AnalyzerKind::KoreanFallback;
         c.add_book(
-            counts
+            prof.words
                 .iter()
                 .filter(|(_, n)| !(matcher.skip_hapax && *n <= 1))
                 .map(|(w, n)| {
                     let k = key(w);
                     libstats::Word {
                         name: names.marks(w),
-                        known: matcher.status_of(w, lang).is_known(),
+                        known: matcher
+                            .status_for_analysis(w, lang, ko_fallback)
+                            .is_known(),
                         key: k,
                         shown: w,
                         count: *n,

@@ -352,6 +352,7 @@ impl Cursor<'_> {
 /// Downloads the segmenter's model if missing.
 pub struct Analysed {
     pub book: crate::extract::Book,
+    pub prep: crate::analyze::Prepared,
     pub report: Report,
     /// The user dictionary plus the recommended discovered words.
     pub names: Vec<String>,
@@ -453,6 +454,7 @@ pub fn analyse_file_ext(
     Ok(Analysed {
         file_id: crate::history::file_id(path).ok(),
         book,
+        prep,
         report,
         names,
         positions,

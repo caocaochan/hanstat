@@ -40,6 +40,7 @@ pub const OAUTH_SCOPES: &str =
 pub const STATE_VERSION: u32 = 1;
 pub const DEVICES_FOLDER: &str = "/devices";
 pub const BOOKS_FOLDER: &str = "/books";
+pub const ANALYSIS_FOLDER: &str = "/analysis";
 pub const AUDIO_FOLDER: &str = "/audio";
 pub const VOICES_FOLDER: &str = "/voices";
 pub const REVIEW_FOLDER: &str = "/review-v1";
@@ -118,6 +119,9 @@ pub struct CloudBookState {
     /// Immutable audio packs uploaded to `/audio/<id>/<hash>.zip`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub audio_packs: Vec<CloudAudioPack>,
+    /// Portable book analysis uploaded to `/analysis/<id>/<hash>.zst`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub analysis: Option<crate::analysis::AnalysisMeta>,
     /// Unix milliseconds when this book was imported/re-imported by the user (0 = legacy/unknown).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub added_at: u64,
@@ -181,12 +185,17 @@ pub struct DeviceExtraState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vocabulary: Option<lan::VocabularyConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anki_known: Option<lan::AnkiKnownSync>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comics: Option<serde_json::Value>,
 }
 
 impl DeviceExtraState {
     pub fn is_empty(&self) -> bool {
-        self.saved_words.is_none() && self.vocabulary.is_none() && self.comics.is_none()
+        self.saved_words.is_none()
+            && self.vocabulary.is_none()
+            && self.anki_known.is_none()
+            && self.comics.is_none()
     }
 }
 
@@ -239,6 +248,7 @@ pub fn read_device_state(
                 let settings = &mut state.settings;
                 settings.saved_words = settings.saved_words.take().or(extra.saved_words);
                 settings.vocabulary = settings.vocabulary.take().or(extra.vocabulary);
+                settings.anki_known = settings.anki_known.take().or(extra.anki_known);
                 settings.comics = settings.comics.take().or(extra.comics);
             }
             Err(_) => notes.push("Its words could not be read.".to_owned()),
@@ -297,6 +307,8 @@ pub fn sanitize_device_state(state: &mut DeviceCloudState) {
                 && p.files.iter().all(|f| lan::is_valid_audio_rel_path(f))
         });
         book.audio_packs.truncate(MAX_AUDIO_PACKS_PER_BOOK);
+        book.analysis
+            .take_if(|a| !crate::analysis::is_valid_analysis_meta(a));
     }
     if state.books.len() > lan::MAX_BOOKS {
         // Keep the most recently updated/added books deterministically.
@@ -364,6 +376,11 @@ pub fn cloud_book_path(book_id: &str, format: BookFormat) -> String {
 /// Remote Dropbox path for an immutable audio pack ZIP.
 pub fn cloud_audio_pack_path(book_id: &str, pack_hash: &str) -> String {
     format!("{AUDIO_FOLDER}/{book_id}/{pack_hash}.zip")
+}
+
+/// Remote Dropbox path for a portable book analysis blob.
+pub fn cloud_analysis_path(book_id: &str, hash: &str) -> String {
+    format!("{ANALYSIS_FOLDER}/{book_id}/{hash}.zst")
 }
 
 pub fn is_audio_pack_hash(s: &str) -> bool {
@@ -711,6 +728,10 @@ pub fn validate_device_state(state: &DeviceCloudState) -> Result<(), &'static st
                     || p.files.len() > lan::MAX_AUDIO_FILES_PER_BOOK
                     || p.files.iter().any(|f| !lan::is_valid_audio_rel_path(f))
             })
+            || book
+                .analysis
+                .as_ref()
+                .is_some_and(|a| !crate::analysis::is_valid_analysis_meta(a))
         {
             return Err("Invalid book record in Dropbox state file.");
         }
@@ -781,6 +802,7 @@ mod tests {
                     bytes: 4096,
                     files: vec!["native/0.mp3".into(), "native/0.json".into()],
                 }],
+                analysis: None,
                 added_at: 1_700_000_000_000,
             },
         );
@@ -835,6 +857,7 @@ mod tests {
                 shelf: Some(shelf),
                 saved_items: Vec::new(),
                 audio_packs: Vec::new(),
+                analysis: None,
                 added_at: 0,
             };
             state.books.insert(n.repeat(64), book);
@@ -1006,6 +1029,7 @@ mod tests {
                         updated_at: 100,
                     }],
                     audio_packs: Vec::new(),
+                    analysis: None,
                     added_at: 100,
                 },
             )]),

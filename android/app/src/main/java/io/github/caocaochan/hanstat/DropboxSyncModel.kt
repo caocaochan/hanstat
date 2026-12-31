@@ -591,10 +591,19 @@ internal class DropboxSyncModel(
         val audioListed = audioFiles != null
         val cloudAudio = audioFiles.orEmpty().associateBy { it.path.lowercase() }
         val cloudAudioPaths = cloudAudio.keys.toHashSet()
+        val analysisFiles = if (prefs.bookAnalysis) {
+            dropbox.each(warnings, "Book analyses were not synced") { dropbox.list(DropboxAnalysisFolder, true) }
+        } else {
+            emptyList()
+        }
+        val cloudAnalyses = analysisFiles.orEmpty().associateBy { it.path.lowercase() }
+        val cloudAnalysisPaths = cloudAnalyses.keys.toHashSet()
         var booksDownloaded = 0
         var booksUploaded = 0
         var audioDownloaded = 0
         var audioUploaded = 0
+        var analysesDownloaded = 0
+        var analysesUploaded = 0
         var placesUpdated = 0
         var sessionsMerged = 0
         var savedMerged = 0
@@ -793,6 +802,24 @@ internal class DropboxSyncModel(
                         savedMerged++
                     }
                 }
+
+                if (prefs.bookAnalysis && book.analysisMetaJson != null) {
+                    val incomingMeta = book.analysisMetaJson
+                    val curMeta = library.readSyncedAnalysisMeta(bookId)
+                    if (io.github.caocaochan.hanstat.readerbridge.syncAnalysisMetaBeats(incomingMeta.toString(), curMeta?.toString())) {
+                        val hash = incomingMeta.optString("hash", "")
+                        val remotePath = DropboxSyncClient.cloudAnalysisPath(bookId, hash)
+                        val file = cloudAnalyses[remotePath.lowercase()]
+                        if (file != null && file.bytes in 1uL..DropboxMaxAnalysisBytes.toULong()) {
+                            val title = localBooks.getValue(bookId).title
+                            val imported = dropbox.each(warnings, "The analysis of “$title” was not downloaded") {
+                                val bytes = dropbox.get(file.path, DropboxMaxAnalysisBytes.toULong())
+                                library.importSyncedAnalysisBytes(bookId, bytes)
+                            }
+                            if (imported == true) analysesDownloaded++
+                        }
+                    }
+                }
             }
 
             if (prefs.sessions && remote.sessions.isNotEmpty()) {
@@ -830,6 +857,7 @@ internal class DropboxSyncModel(
                 readerPresets = desired.readerPresets && remote.settings.readerPresetsJson != null,
                 catalogues = desired.catalogues && remote.settings.cataloguesJson != null,
                 ankiSettings = desired.ankiSettings && remote.settings.ankiConfigJson != null,
+                ankiKnown = desired.ankiKnown && remote.settings.ankiKnownJson != null,
                 popupSettings = desired.popupSettings && remote.settings.popupSettingsJson != null,
                 readerPrefs = desired.readerPrefs && remote.settings.readerPrefsJson != null,
                 readingSpeeds = desired.readingSpeeds && remote.settings.readingSpeedsJson != null,
@@ -1056,6 +1084,28 @@ internal class DropboxSyncModel(
                 !audioListed -> before?.audioPacks.orEmpty()
                 else -> mergedAudioPacks[book.id]?.values?.toList().orEmpty().take(DropboxMaxAudioPacksPerBook)
             }
+            val analysisMeta = if (prefs.bookAnalysis) {
+                val localMeta = library.readSyncedAnalysisMeta(book.id)
+                if (localMeta != null) {
+                    val hash = localMeta.optString("hash", "")
+                    val remotePath = DropboxSyncClient.cloudAnalysisPath(book.id, hash)
+                    val lower = remotePath.lowercase()
+                    val ready = if (lower in cloudAnalysisPaths) {
+                        true
+                    } else {
+                        val f = library.syncedAnalysisFile(book.id)
+                        if (f.isFile && f.length() in 1L..DropboxMaxAnalysisBytes) {
+                            dropbox.each(warnings, "The analysis of “${book.title}” was not uploaded") {
+                                dropbox.put(remotePath, f.readBytes())
+                                cloudAnalysisPaths.add(lower)
+                                analysesUploaded++
+                                true
+                            } == true
+                        } else false
+                    }
+                    if (ready) localMeta else null
+                } else null
+            } else null
             val filename = book.filename.filterNot { it.isISOControl() || it in "/\\:" }.take(60).ifBlank { "Book" }
             exportedBooks[book.id] = CloudBookState(
                 id = book.id,
@@ -1070,6 +1120,7 @@ internal class DropboxSyncModel(
                 shelf = shelf,
                 savedItems = savedItems,
                 audioPacks = audioPacks,
+                analysisMetaJson = analysisMeta,
                 addedAt = latestTombstones.addedAt(book.id),
             )
         }
@@ -1093,11 +1144,19 @@ internal class DropboxSyncModel(
         var uploadBytes = uploadPayload.toByteArray(Charsets.UTF_8)
         val extraObj = JSONObject()
         if (uploadBytes.size > DropboxStateSidecarThresholdBytes) {
-            stateToUpload.settings.savedWordsJson?.let { sw ->
-                extraObj.put("saved_words", sw)
-                stateToUpload = stateToUpload.copy(settings = stateToUpload.settings.copy(savedWordsJson = null))
+            stateToUpload.settings.ankiKnownJson?.let { ak ->
+                extraObj.put("anki_known", ak)
+                stateToUpload = stateToUpload.copy(settings = stateToUpload.settings.copy(ankiKnownJson = null))
                 uploadPayload = DropboxSyncClient.sanitizeAndValidateDeviceState(stateToUpload.json().toString())
                 uploadBytes = uploadPayload.toByteArray(Charsets.UTF_8)
+            }
+            if (uploadBytes.size > DropboxStateSidecarThresholdBytes) {
+                stateToUpload.settings.savedWordsJson?.let { sw ->
+                    extraObj.put("saved_words", sw)
+                    stateToUpload = stateToUpload.copy(settings = stateToUpload.settings.copy(savedWordsJson = null))
+                    uploadPayload = DropboxSyncClient.sanitizeAndValidateDeviceState(stateToUpload.json().toString())
+                    uploadBytes = uploadPayload.toByteArray(Charsets.UTF_8)
+                }
             }
             val vocabForSidecar = stateToUpload.settings.vocabulary
             if (uploadBytes.size > DropboxStateSidecarThresholdBytes && vocabForSidecar != null) {
@@ -1148,6 +1207,7 @@ internal class DropboxSyncModel(
             part(savedMerged, "book’s notes", "books’ notes")
             part(reviewSyncedItems, "review update", "review updates")
             part(reviewSyncedMedia, "card media file", "card media files")
+            part(analysesDownloaded + analysesUploaded, "book analysis", "book analyses")
             if (settingsApplied) add("settings")
         }
         val summary = when {

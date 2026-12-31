@@ -445,52 +445,58 @@ impl YeduApp {
                 .spawn(async move {
                     let mut anki_words: Vec<String> = Vec::new();
                     let (anki_settings, _) = hanstat::anki::Settings::load();
-                    if anki_settings.enabled
-                        && let Some(col_path) = &anki_settings.collection
-                        && col_path.is_file()
-                    {
-                        if !(lang.is_zh() && fold)
-                            && let Some(k) = cached_knowledge.as_ref()
+                    if anki_settings.enabled {
+                        if let Some(col_path) = &anki_settings.collection
+                            && col_path.is_file()
                         {
-                            anki_words = k
-                                .words
-                                .iter()
-                                .filter(|(_, st)| **st >= hanstat::anki::Status::Young)
-                                .map(|(w, _)| w.clone())
-                                .collect();
-                        } else if let Ok(col) = hanstat::anki::Collection::open(col_path) {
-                            let seg_words =
-                                crate::stats_engine::user_words_for(lang, &known_snapshot);
-                            let seg_kind = if lang.is_ko() {
-                                hanstat::segment::SegmenterKind::Kiwi
-                            } else if lang.is_ja() {
-                                hanstat::segment::SegmenterKind::Sudachi
-                            } else if lang.is_latin() {
-                                hanstat::segment::SegmenterKind::European
-                            } else if hanstat::segment::model_for(
-                                hanstat::segment::SegmenterKind::Ltp,
-                            )
-                            .is_some_and(|m| m.is_cached())
+                            if !(lang.is_zh() && fold)
+                                && let Some(k) = cached_knowledge.as_ref()
                             {
-                                hanstat::segment::SegmenterKind::Ltp
-                            } else {
-                                hanstat::segment::SegmenterKind::Jieba
-                            };
-                            let seg =
-                                hanstat::anki::SegConfig::for_lang(seg_kind, lang, &seg_words);
-                            // Keep original Traditional/Simplified spelling from Anki notes
-                            // when exporting, then deduplicate against known.json via `fold`.
-                            let mut export_anki = anki_settings.clone();
-                            export_anki.match_across_scripts = false;
-                            col.sort_sources(&mut export_anki);
-                            if let Ok(ak) = col.knowledge(&export_anki, &seg) {
-                                anki_words = ak
+                                anki_words = k
                                     .words
                                     .iter()
                                     .filter(|(_, st)| **st >= hanstat::anki::Status::Young)
                                     .map(|(w, _)| w.clone())
                                     .collect();
+                            } else if let Ok(col) = hanstat::anki::Collection::open(col_path) {
+                                let seg_words =
+                                    crate::stats_engine::user_words_for(lang, &known_snapshot);
+                                let seg_kind = if lang.is_ko() {
+                                    hanstat::segment::SegmenterKind::Kiwi
+                                } else if lang.is_ja() {
+                                    hanstat::segment::SegmenterKind::Sudachi
+                                } else if lang.is_latin() {
+                                    hanstat::segment::SegmenterKind::European
+                                } else if hanstat::segment::model_for(
+                                    hanstat::segment::SegmenterKind::Ltp,
+                                )
+                                .is_some_and(|m| m.is_cached())
+                                {
+                                    hanstat::segment::SegmenterKind::Ltp
+                                } else {
+                                    hanstat::segment::SegmenterKind::Jieba
+                                };
+                                let seg =
+                                    hanstat::anki::SegConfig::for_lang(seg_kind, lang, &seg_words);
+                                // Keep original Traditional/Simplified spelling from Anki notes
+                                // when exporting, then deduplicate against known.json via `fold`.
+                                let mut export_anki = anki_settings.clone();
+                                export_anki.match_across_scripts = false;
+                                col.sort_sources(&mut export_anki);
+                                if let Ok(ak) = col.knowledge(&export_anki, &seg) {
+                                    anki_words = ak
+                                        .words
+                                        .iter()
+                                        .filter(|(_, st)| **st >= hanstat::anki::Status::Young)
+                                        .map(|(w, _)| w.clone())
+                                        .collect();
+                                }
                             }
+                        } else if let Some(synced) =
+                            crate::sync_backend::synced_anki_for_lang(lang)
+                        {
+                            anki_words.extend(synced.mature);
+                            anki_words.extend(synced.young);
                         }
                         anki_words.sort_unstable();
                     }

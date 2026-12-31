@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod anki_words;
 mod clean;
 mod columns;
 mod features;
@@ -19,6 +20,7 @@ mod settings;
 mod tombstones;
 mod vocabulary;
 
+pub use anki_words::*;
 pub use clean::*;
 pub use columns::*;
 pub use features::*;
