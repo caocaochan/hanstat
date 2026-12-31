@@ -9,6 +9,8 @@ import android.graphics.BlendMode
 import android.graphics.BlendModeColorFilter
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Rect
@@ -529,6 +531,18 @@ internal class NativePageView(context: Context) : View(context) {
     private val einkDashedEffect = DashPathEffect(floatArrayOf(6.0f * density, 3.5f * density), 0f)
     private val einkLongDashEffect = DashPathEffect(floatArrayOf(10.0f * density, 4.5f * density), 0f)
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val invertBitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+        colorFilter = ColorMatrixColorFilter(
+            ColorMatrix(
+                floatArrayOf(
+                    -1f, 0f, 0f, 0f, 255f,
+                    0f, -1f, 0f, 0f, 255f,
+                    0f, 0f, -1f, 0f, 255f,
+                    0f, 0f, 0f, 1f, 0f,
+                ),
+            ),
+        )
+    }
     private val spoilerPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private var spoilerTintArgb = 0
     private val tmpRect = RectF()
@@ -1425,8 +1439,9 @@ internal class NativePageView(context: Context) : View(context) {
                 }
                 if (!line.vertical) {
                     if (line.runs != null || line.italic || line.alpha < 1f || line.letterSpacing != 0f ||
-                        line.colorArgb != null || line.underline || line.strike || line.emphasis.isNotEmpty() ||
-                        line.valign != 0 || line.family != 0 || line.smallCaps
+                        line.colorArgb != null || line.underline || line.overline || line.strike ||
+                        line.emphasis.isNotEmpty() || line.valign != 0 || line.family != 0 ||
+                        line.smallCaps || line.syntheticSmallCaps
                     ) {
                         applyLineLook(line)
                         textPaint.textAlign = Paint.Align.LEFT
@@ -1509,11 +1524,27 @@ internal class NativePageView(context: Context) : View(context) {
             textPaint.letterSpacing = 0f
         }
 
-        // 4. Illustrations (direct Bitmap blits).
+        // 3b. Drop caps (floated / ::first-letter initials).
+        if (page.dropCaps.isNotEmpty()) {
+            textPaint.textAlign = Paint.Align.LEFT
+            textPaint.letterSpacing = 0f
+            textPaint.fontFeatureSettings = null
+            for (dc in page.dropCaps) {
+                if (dc.baseline < minY || dc.baseline - dc.fontSize > maxY) continue
+                textPaint.textSize = dc.fontSize
+                applyBoldStroke(textPaint, dc.fontSize)
+                textPaint.typeface = NativeReaderLayoutEngine.typefaceFor(font, dc.bold, dc.italic, language, dc.family)
+                textPaint.color = resolveBookTextColor(dc.colorArgb, muted = false, alpha = dc.alpha)
+                canvas.drawText(dc.text, dc.x, dc.baseline, textPaint)
+            }
+        }
+
+        // 4. Illustrations (direct Bitmap blits, with optional dark-mode inversion).
         for (img in page.images) {
             if (img.dest.bottom < minY || img.dest.top > maxY) continue
             if (!img.bitmap.isRecycled) {
-                canvas.drawBitmap(img.bitmap, null, img.dest, bitmapPaint)
+                val p = if (img.filterInvert && darkTheme && !einkSettings.grayscaleImages) invertBitmapPaint else bitmapPaint
+                canvas.drawBitmap(img.bitmap, null, img.dest, p)
             }
         }
     }
@@ -2271,6 +2302,7 @@ internal class NativePageView(context: Context) : View(context) {
         inkColor: Int,
         underline: Boolean,
         underlineWavy: Boolean,
+        overline: Boolean,
         strike: Boolean,
         emphasis: String,
         emphasisColorArgb: Int?,
@@ -2303,6 +2335,13 @@ internal class NativePageView(context: Context) : View(context) {
             } else {
                 canvas.drawLine(left, uy, right, uy, rulePaint)
             }
+            rulePaint.strokeWidth = 1f * density
+        }
+        if (overline) {
+            rulePaint.color = inkColor
+            rulePaint.strokeWidth = maxOf(1f * density, fontSize * 0.06f)
+            val oy = baseline - fontSize * 0.88f
+            canvas.drawLine(line.x + line.charOffsets[start], oy, line.x + line.charOffsets[end], oy, rulePaint)
             rulePaint.strokeWidth = 1f * density
         }
         if (strike) {
@@ -2343,6 +2382,34 @@ internal class NativePageView(context: Context) : View(context) {
         }
     }
 
+    private fun drawHorizontalSyntheticSmallCaps(
+        canvas: Canvas,
+        line: NativeTextLine,
+        rangeStart: Int,
+        rangeEnd: Int,
+        baselineY: Float,
+    ) {
+        val origSize = textPaint.textSize
+        val smallSize = origSize * 0.78f
+        var i = rangeStart
+        while (i < rangeEnd) {
+            val isLower = line.text[i] in 'a'..'z'
+            var j = i + 1
+            while (j < rangeEnd && (line.text[j] in 'a'..'z') == isLower) j++
+            if (isLower) {
+                textPaint.textSize = smallSize
+                applyBoldStroke(textPaint, smallSize)
+                val upper = line.text.substring(i, j).uppercase(Locale.ROOT)
+                canvas.drawText(upper, line.x + line.charOffsets[i], baselineY, textPaint)
+                textPaint.textSize = origSize
+                applyBoldStroke(textPaint, origSize)
+            } else {
+                line.drawHorizontalRange(canvas, textPaint, i, j, baselineY)
+            }
+            i = j
+        }
+    }
+
     private fun drawHorizontalWithDecorations(canvas: Canvas, line: NativeTextLine, visEnd: Int) {
         if (visEnd <= 0) return
         val yShift = when (line.valign) {
@@ -2350,7 +2417,12 @@ internal class NativePageView(context: Context) : View(context) {
             2 -> line.fontSize * 0.22f
             else -> 0f
         }
-        if (yShift == 0f) {
+        if (line.syntheticSmallCaps) {
+            drawHorizontalSyntheticSmallCaps(canvas, line, 0, visEnd, line.baseline + yShift)
+            if (line.hyphenated && visEnd == line.text.length) {
+                canvas.drawText("-", line.x + line.charOffsets[visEnd], line.baseline + yShift, textPaint)
+            }
+        } else if (yShift == 0f) {
             line.drawHorizontalRange(canvas, textPaint, 0, visEnd, line.baseline)
             if (line.hyphenated && visEnd == line.text.length) {
                 canvas.drawText("-", line.x + line.charOffsets[visEnd], line.baseline, textPaint)
@@ -2364,10 +2436,10 @@ internal class NativePageView(context: Context) : View(context) {
             }
             canvas.restore()
         }
-        if (line.underline || line.strike || line.emphasis.isNotEmpty()) {
+        if (line.underline || line.overline || line.strike || line.emphasis.isNotEmpty()) {
             drawHorizontalDecorations(
                 canvas, line, 0, visEnd, line.baseline + yShift, line.fontSize, textPaint.color,
-                line.underline, line.underlineWavy, line.strike, line.emphasis, line.emphasisColorArgb, line.emphasisUnder,
+                line.underline, line.underlineWavy, line.overline, line.strike, line.emphasis, line.emphasisColorArgb, line.emphasisUnder,
             )
         }
     }
@@ -2379,7 +2451,7 @@ internal class NativePageView(context: Context) : View(context) {
         textPaint.typeface = NativeReaderLayoutEngine.typefaceFor(font, line.bold, line.italic, language, line.family)
         textPaint.color = resolveBookTextColor(line.colorArgb, line.muted, line.alpha)
         textPaint.letterSpacing = if (line.vertical) 0f else line.letterSpacing
-        textPaint.fontFeatureSettings = if (!line.vertical && line.smallCaps) "'smcp' 1" else null
+        textPaint.fontFeatureSettings = if (!line.vertical && line.smallCaps && !line.syntheticSmallCaps) "'smcp' 1" else null
     }
 
     /** A line with inline runs in other looks (the book's `<b>`, `<span style>`), each drawn in its own. */
@@ -2409,19 +2481,23 @@ internal class NativePageView(context: Context) : View(context) {
                 resolveBookTextColor(run.colorArgb, line.muted, run.alpha)
             }
             textPaint.letterSpacing = run.letterSpacing
-            textPaint.fontFeatureSettings = if (run.smallCaps) "'smcp' 1" else null
+            textPaint.fontFeatureSettings = if (run.smallCaps && !run.syntheticSmallCaps) "'smcp' 1" else null
             val yShift = when (run.valign) {
                 1 -> -line.fontSize * 0.32f
                 2 -> line.fontSize * 0.22f
                 else -> 0f
             }
-            line.drawHorizontalRange(canvas, textPaint, run.start, runEnd, line.baseline + yShift)
-            if (run.underline || run.strike || run.emphasis.isNotEmpty()) {
+            if (run.syntheticSmallCaps) {
+                drawHorizontalSyntheticSmallCaps(canvas, line, run.start, runEnd, line.baseline + yShift)
+            } else {
+                line.drawHorizontalRange(canvas, textPaint, run.start, runEnd, line.baseline + yShift)
+            }
+            if (run.underline || run.overline || run.strike || run.emphasis.isNotEmpty()) {
                 val adjL = run.underline && ri > 0 && runList[ri - 1].underline && runList[ri - 1].end == run.start
                 val adjR = run.underline && runEnd == run.end && ri + 1 < runList.size && runList[ri + 1].underline && runList[ri + 1].start == run.end
                 drawHorizontalDecorations(
                     canvas, line, run.start, runEnd, line.baseline + yShift, run.fontSize, textPaint.color,
-                    run.underline, run.underlineWavy, run.strike, run.emphasis, run.emphasisColorArgb, run.emphasisUnder,
+                    run.underline, run.underlineWavy, run.overline, run.strike, run.emphasis, run.emphasisColorArgb, run.emphasisUnder,
                     adjUnderlineLeft = adjL, adjUnderlineRight = adjR,
                 )
             }

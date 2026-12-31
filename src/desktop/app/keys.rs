@@ -160,6 +160,9 @@ impl YeduApp {
             } else if self.reader_context_menu.is_some() {
                 self.reader_context_menu = None;
                 cx.notify();
+            } else if self.reader_footnote.is_some() {
+                self.reader_footnote = None;
+                cx.notify();
             } else if self.reader_translation.is_some() {
                 self.dismiss_reader_translation();
                 cx.notify();

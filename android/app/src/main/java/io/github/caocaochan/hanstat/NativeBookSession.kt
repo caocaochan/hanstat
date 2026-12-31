@@ -14,9 +14,10 @@ import kotlinx.coroutines.sync.withLock
 
 private fun io.github.caocaochan.hanstat.readerbridge.TextLook.toLayout(): TextStyleLook =
     if (scale == 1f && !bold && !italic && opacity == 1f && letterSpacing == 0f &&
-        color == null && background == null && !underline && !underlineWavy && !strike &&
+        color == null && background == null && !underline && !underlineWavy && !overline && !strike &&
         emphasis.isEmpty() && emphasisColor == null && emphasisUnder == 0.toByte() && !emphasisLeft &&
-        valign == 0.toUByte() && family == 0.toUByte() && !combine && !smallCaps
+        valign == 0.toUByte() && family == 0.toUByte() && !combine && !smallCaps &&
+        textTransform == 0.toUByte()
     ) {
         TextStyleLook.Plain
     } else {
@@ -30,6 +31,7 @@ private fun io.github.caocaochan.hanstat.readerbridge.TextLook.toLayout(): TextS
             background = background?.toInt(),
             underline = underline,
             underlineWavy = underlineWavy,
+            overline = overline,
             strike = strike,
             emphasis = emphasis,
             emphasisColor = emphasisColor?.toInt(),
@@ -39,6 +41,7 @@ private fun io.github.caocaochan.hanstat.readerbridge.TextLook.toLayout(): TextS
             family = family.toInt(),
             combine = combine,
             smallCaps = smallCaps,
+            textTransform = textTransform.toInt(),
         )
     }
 
@@ -53,6 +56,11 @@ internal data class ChapterIllustration(
     val heightPct: Float = 0f,
     val maxWidthPct: Float = 0f,
     val floatSide: Int = 0,
+    val align: TextAlign = TextAlign.CENTER,
+    val spaceBefore: Float = 0f,
+    val spaceBeforePct: Float = 0f,
+    val keepGroup: Int = 0,
+    val filterInvert: Boolean = false,
 )
 
 /** How the book's CSS sets a run of text (Rust `TextLook`). */
@@ -70,6 +78,7 @@ internal data class TextStyleLook(
     val background: Int? = null,
     val underline: Boolean = false,
     val underlineWavy: Boolean = false,
+    val overline: Boolean = false,
     val strike: Boolean = false,
     /** CSS `text-emphasis` code ("" none, "\u0001" auto filled, "\u0002" auto open, else literal). */
     val emphasis: String = "",
@@ -79,12 +88,14 @@ internal data class TextStyleLook(
     val emphasisLeft: Boolean = false,
     /** CSS `vertical-align`: 0 baseline, 1 super, 2 sub. */
     val valign: Int = 0,
-    /** CSS `font-family` slot: 0 default, 1 serif, 2 sans, 3 kai. */
+    /** CSS `font-family` slot: 0 default, 1 serif, 2 sans, 3 kai, 4 mono, 5 cursive. */
     val family: Int = 0,
     /** CSS `text-combine-upright` (tate-chu-yoko in vertical mode). */
     val combine: Boolean = false,
     /** CSS `font-variant: small-caps` / `font-variant-caps: small-caps`. */
     val smallCaps: Boolean = false,
+    /** CSS `text-transform`: 0 none, 1 uppercase, 2 lowercase, 3 capitalize, 4 full-width. */
+    val textTransform: Int = 0,
 ) {
     companion object {
         val Plain = TextStyleLook()
@@ -97,8 +108,10 @@ internal data class StyledSpan(val start: Int, val end: Int, val look: TextStyle
 internal data class ParagraphLayout(
     val heading: Boolean = false,
     val align: TextAlign = TextAlign.START,
+    val justify: Boolean = true,
     val indent: Boolean = true,
     val indentEm: Float = 0f,
+    val indentPct: Float = 0f,
     val ownIndent: Boolean = false,
     /** CSS `word-break`: 0 = auto/unset, 1 = keep-all (Words), 2 = break-all (Syllables). */
     val wordBreak: Int = 0,
@@ -113,9 +126,11 @@ internal data class ParagraphLayout(
     val spaceBeforePct: Float = 0f,
     /** A text paragraph: the reader's paragraph spacing follows it. */
     val readerGap: Boolean = true,
-    /** Side margins of the enclosing blocks, multiples of the text size. */
+    /** Side margins of the enclosing blocks, multiples of the text size and page width. */
     val insetStart: Float = 0f,
     val insetEnd: Float = 0f,
+    val insetStartPct: Float = 0f,
+    val insetEndPct: Float = 0f,
     /** An author's note: shown, but its letters never count toward reading stats. */
     val uncounted: Boolean = false,
     val breakAfter: Boolean = false,
@@ -129,6 +144,12 @@ internal data class ParagraphLayout(
     val padTop: Float = 0f,
     val padBottom: Float = 0f,
     val listItem: Boolean = false,
+    val listDepth: Int = 0,
+    val boxId: Int = 0,
+    val keepGroup: Int = 0,
+    val dropCapChars: Int = 0,
+    val dropCapLines: Int = 0,
+    val lang: String? = null,
 )
 
 /** An internal EPUB `<a href>` chapter or footnote link. */
@@ -137,6 +158,7 @@ internal data class ReaderLink(
     val end: Int,
     val spine: Int,
     val fragment: String?,
+    val footnote: Boolean = false,
 )
 
 /** A horizontal rule (Rust `ReaderRule`); sizes in multiples of the text size. */
@@ -150,6 +172,38 @@ internal data class RuleLayout(
     val spaceBeforePct: Float = 0f,
     val insetStart: Float = 0f,
     val insetEnd: Float = 0f,
+    val insetStartPct: Float = 0f,
+    val insetEndPct: Float = 0f,
+)
+
+internal data class TableCellLayout(
+    val text: String,
+    val utf16Start: Int,
+    val utf16End: Int,
+    val colspan: Int,
+    val isHeader: Boolean,
+    val align: TextAlign,
+    val look: TextStyleLook,
+    val background: Int? = null,
+    val borderColor: Int? = null,
+)
+
+internal data class TableRowLayout(
+    val cells: List<TableCellLayout>,
+    val isHeaderRow: Boolean,
+)
+
+internal data class TableLayout(
+    val offset: Int,
+    val endOffset: Int,
+    val rows: List<TableRowLayout>,
+    val spaceBefore: Float = 0f,
+    val spaceBeforePct: Float = 0f,
+    val insetStart: Float = 0f,
+    val insetEnd: Float = 0f,
+    val insetStartPct: Float = 0f,
+    val insetEndPct: Float = 0f,
+    val borderColor: Int? = null,
 )
 
 internal data class ContentsPoint(val entryIndex: Int, val utf16Offset: Int)
@@ -164,6 +218,7 @@ internal class ImportedChapter(
     val paragraphStyles: Map<Int, ParagraphLayout> = emptyMap(),
     val spoilerRanges: List<IntRange> = emptyList(),
     val links: List<ReaderLink> = emptyList(),
+    val tables: List<TableLayout> = emptyList(),
     /** The book's own text while [raw] shows the other script (same offsets); lookups read it. */
     val original: String = raw,
 ) {
@@ -364,6 +419,11 @@ internal class NativeBookSession(val reader: ReaderBook, private val cachePrefix
                             heightPct = img.heightPct,
                             maxWidthPct = img.maxWidthPct,
                             floatSide = img.floatSide.toInt(),
+                            align = img.align,
+                            spaceBefore = img.spaceBefore,
+                            spaceBeforePct = img.spaceBeforePct,
+                            keepGroup = img.keepGroup.toInt(),
+                            filterInvert = img.filterInvert,
                         ),
                     )
                 }
@@ -380,8 +440,10 @@ internal class NativeBookSession(val reader: ReaderBook, private val cachePrefix
                         ParagraphLayout(
                             heading = style.heading,
                             align = style.align,
+                            justify = style.justify,
                             indent = style.indent,
                             indentEm = style.indentEm,
+                            indentPct = style.indentPct,
                             ownIndent = style.ownIndent,
                             wordBreak = style.wordBreak.toInt(),
                             quote = style.quote,
@@ -396,6 +458,8 @@ internal class NativeBookSession(val reader: ReaderBook, private val cachePrefix
                             readerGap = style.readerGap,
                             insetStart = style.insetStart,
                             insetEnd = style.insetEnd,
+                            insetStartPct = style.insetStartPct,
+                            insetEndPct = style.insetEndPct,
                             uncounted = style.uncounted,
                             breakAfter = style.breakAfter,
                             background = style.background?.toInt(),
@@ -408,6 +472,12 @@ internal class NativeBookSession(val reader: ReaderBook, private val cachePrefix
                             padTop = style.padTop,
                             padBottom = style.padBottom,
                             listItem = style.listItem,
+                            listDepth = style.listDepth.toInt(),
+                            boxId = style.boxId.toInt(),
+                            keepGroup = style.keepGroup.toInt(),
+                            dropCapChars = style.dropCapChars.toInt(),
+                            dropCapLines = style.dropCapLines.toInt(),
+                            lang = style.lang,
                         ),
                     )
                 }
@@ -424,16 +494,49 @@ internal class NativeBookSession(val reader: ReaderBook, private val cachePrefix
                 spaceBeforePct = it.spaceBeforePct,
                 insetStart = it.insetStart,
                 insetEnd = it.insetEnd,
+                insetStartPct = it.insetStartPct,
+                insetEndPct = it.insetEndPct,
+            )
+        }
+        val tables = chapter.tables.map { tbl ->
+            TableLayout(
+                offset = tbl.offset.toInt(),
+                endOffset = tbl.endOffset.toInt(),
+                rows = tbl.rows.map { row ->
+                    TableRowLayout(
+                        cells = row.cells.map { c ->
+                            TableCellLayout(
+                                text = c.text,
+                                utf16Start = c.utf16Start.toInt(),
+                                utf16End = c.utf16End.toInt(),
+                                colspan = c.colspan.toInt().coerceAtLeast(1),
+                                isHeader = c.isHeader,
+                                align = c.align,
+                                look = c.look.toLayout(),
+                                background = c.background?.toInt(),
+                                borderColor = c.borderColor?.toInt(),
+                            )
+                        },
+                        isHeaderRow = row.cells.isNotEmpty() && row.cells.all { it.isHeader },
+                    )
+                },
+                spaceBefore = tbl.spaceBefore,
+                spaceBeforePct = tbl.spaceBeforePct,
+                insetStart = tbl.insetStart,
+                insetEnd = tbl.insetEnd,
+                insetStartPct = tbl.insetStartPct,
+                insetEndPct = tbl.insetEndPct,
+                borderColor = tbl.borderColor?.toInt(),
             )
         }
         val spoilers = chapter.spoilerRanges.map { it.start.toInt() until it.end.toInt() }
         val links = chapter.links.map {
-            ReaderLink(it.start.toInt(), it.end.toInt(), it.spine.toInt(), it.fragment)
+            ReaderLink(it.start.toInt(), it.end.toInt(), it.spine.toInt(), it.fragment, it.footnote)
         }
         return ReaderChapter(
             shownLabel(title), paragraphs, readings,
             source = ImportedChapter(
-                starts, chapter.text, image, mixedImages, rules, paragraphStyles, spoilers, links,
+                starts, chapter.text, image, mixedImages, rules, paragraphStyles, spoilers, links, tables,
                 original = chapter.original ?: chapter.text,
             ),
         )

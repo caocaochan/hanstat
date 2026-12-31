@@ -43,13 +43,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.ripple
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.BottomSheetDefaults
@@ -59,6 +62,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.Surface
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -1186,7 +1190,8 @@ internal fun ReaderScreen(
         pendingContents = null
         contentsError = null
     }
-    val followLink: (ReaderLink) -> Unit = { link ->
+    var activeFootnote by remember { mutableStateOf<Triple<String, ReaderLink, Boolean>?>(null) }
+    val jumpToLink: (ReaderLink) -> Unit = { link ->
         val targetSpine = link.spine.coerceIn(0, book.chapters.lastIndex)
         val origin = visible
         val frag = link.fragment
@@ -1203,6 +1208,25 @@ internal fun ReaderScreen(
                 savedPreviewLabel = "Linked passage"
                 peek = ReaderPosition(targetSpine, off)
             }
+        }
+    }
+    val followLink: (ReaderLink) -> Unit = { link ->
+        val isLinear = link.spine in book.chapters.indices
+        if (link.footnote || !isLinear) {
+            lookupScope.launch {
+                val noteText = withContext(Dispatchers.IO) {
+                    runCatching {
+                        native?.reader?.footnoteText(link.spine.toUInt(), link.fragment.orEmpty())
+                    }.getOrNull()
+                }
+                if (!noteText.isNullOrBlank()) {
+                    activeFootnote = Triple(noteText, link, isLinear)
+                } else if (isLinear) {
+                    jumpToLink(link)
+                }
+            }
+        } else {
+            jumpToLink(link)
         }
     }
     LaunchedEffect(native, pendingContents) {
@@ -1892,8 +1916,12 @@ internal fun ReaderScreen(
             label = "Reader status bar fade",
         )
     }
-    BackHandler(enabled = fullscreen || peek != null) {
-        if (fullscreen) onFullscreen(false) else clearPeek()
+    BackHandler(enabled = activeFootnote != null || fullscreen || peek != null) {
+        when {
+            activeFootnote != null -> activeFootnote = null
+            fullscreen -> onFullscreen(false)
+            else -> clearPeek()
+        }
     }
     val dismissPanel = {
         pendingContents = null
@@ -2784,6 +2812,61 @@ internal fun ReaderScreen(
                 .align(Alignment.BottomEnd)
                 .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Bottom + WindowInsetsSides.End)),
         )
+        activeFootnote?.let { (noteText, noteLink, canJump) ->
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = pagePalette.base,
+                border = androidx.compose.foundation.BorderStroke(1.dp, pagePalette.border),
+                shadowElevation = if (BuildConfig.EREADER_BUILD) 0.dp else 8.dp,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 16.dp, vertical = 20.dp)
+                    .widthIn(max = 520.dp)
+                    .fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.navigationBars),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            "Note",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = pagePalette.muted,
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (canJump) {
+                                TextButton(
+                                    onClick = {
+                                        activeFootnote = null
+                                        jumpToLink(noteLink)
+                                    },
+                                ) {
+                                    Text("Go to note", color = pagePalette.accent)
+                                }
+                            }
+                            GlyphButton(Glyph.Close, "Close") { activeFootnote = null }
+                        }
+                    }
+                    Text(
+                        text = noteText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = pagePalette.text,
+                        modifier = Modifier
+                            .heightIn(max = 260.dp)
+                            .verticalScroll(rememberScrollState()),
+                    )
+                }
+            }
+        }
     }
 
     val activePanel = panel ?: return@ReaderChrome

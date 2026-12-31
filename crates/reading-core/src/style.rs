@@ -61,6 +61,10 @@ pub enum Len {
     /// Of the containing block's width (or the page height, for heights of
     /// replaced elements).
     Pct(f32),
+    /// Viewport width percentage (`vw`).
+    Vw(f32),
+    /// Viewport height percentage (`vh`).
+    Vh(f32),
 }
 
 impl Len {
@@ -68,7 +72,7 @@ impl Len {
         match self {
             Len::Auto => None,
             Len::Base(v) => Some(v * base_px),
-            Len::Pct(p) => Some(p / 100.0 * of),
+            Len::Pct(p) | Len::Vw(p) | Len::Vh(p) => Some(p / 100.0 * of),
         }
     }
     pub fn px(self, base_px: f32, of: f32) -> f32 {
@@ -85,6 +89,20 @@ pub enum Family {
     /// Kai (楷) or FangSong (仿宋): the calligraphic faces books use for
     /// letters, quotations and epigraphs.
     Kai,
+    /// Monospace (`monospace`, `Courier`, `Consolas`, `<code>`, `<pre>`).
+    Mono,
+    /// Cursive / handwritten / script faces (`cursive`).
+    Cursive,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum TextTransform {
+    #[default]
+    None,
+    Uppercase,
+    Lowercase,
+    Capitalize,
+    FullWidth,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -93,7 +111,37 @@ pub enum Display {
     Inline,
     Block,
     ListItem,
+    Table,
+    TableRowGroup,
+    TableRow,
+    TableCell,
     None,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum LineBreak {
+    #[default]
+    Auto,
+    Loose,
+    Normal,
+    Strict,
+    Anywhere,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum TextOrientation {
+    #[default]
+    Mixed,
+    Upright,
+    Sideways,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum RubyPosition {
+    #[default]
+    Over,
+    Under,
+    InterCharacter,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -195,7 +243,14 @@ pub enum Float {
 pub enum ListStyle {
     #[default]
     Disc,
+    Circle,
+    Square,
     Decimal,
+    DecimalLeadingZero,
+    LowerAlpha,
+    UpperAlpha,
+    LowerRoman,
+    UpperRoman,
     None,
 }
 
@@ -211,6 +266,7 @@ pub struct Style {
     pub weight: u16,
     pub italic: bool,
     pub small_caps: bool,
+    pub text_transform: TextTransform,
     /// `None`: the theme's text colour.
     pub color: Option<Color32>,
     /// `None`: normal; else a factor of the font size.
@@ -218,6 +274,10 @@ pub struct Style {
     /// A line height given as a length (base units), instead of a factor.
     pub line_height_abs: Option<f32>,
     pub align: Align,
+    /// Whether `text-align` was explicitly set by an author rule on this element or an ancestor.
+    pub align_explicit: bool,
+    /// Optional `text-align-last` / `-epub-text-align-last`.
+    pub align_last: Option<Align>,
     pub indent: Option<Len>,
     pub emphasis: Emphasis,
     pub emphasis_color: Option<Color32>,
@@ -230,21 +290,30 @@ pub struct Style {
     pub white_space: WhiteSpace,
     /// `None`: not set, so the reader picks the default line-breaking mode.
     pub word_break: Option<WordBreak>,
+    pub line_break: LineBreak,
     /// CSS `hyphens` (`none`, `manual`, `auto`).
     pub hyphens: Option<Hyphens>,
     pub hidden: bool,
     pub writing: Writing,
+    pub text_orientation: TextOrientation,
+    pub ruby_position: RubyPosition,
     pub list_style: ListStyle,
     /// `text-combine-upright` (tate-chu-yoko): in vertical text, a short
     /// run of digits or letters set side by side in one character's cell.
     pub combine: bool,
+    /// `quotes: none`: suppresses automatic `<q>` quotation marks.
+    pub quotes_none: bool,
     // Not inherited (text-decoration propagates to inline descendants).
     pub underline: bool,
     /// `text-decoration-style: wavy` (CLREQ §5.2 书名号甲式).
     pub underline_wavy: bool,
+    pub overline: bool,
     pub strike: bool,
     pub display: Display,
     pub margin: Sides<Len>,
+    /// True when an author declaration (not UA sheet) set `margin-top` or `margin-bottom`.
+    pub margin_top_author: bool,
+    pub margin_bottom_author: bool,
     pub padding: Sides<Len>,
     pub border: Sides<Border>,
     pub width: Len,
@@ -253,10 +322,13 @@ pub struct Style {
     pub max_width: Len,
     pub max_height: Len,
     pub background: Option<Color32>,
+    /// Resolved ZIP path of CSS `background-image: url(...)`.
+    pub background_image: Option<String>,
     pub valign: VAlign,
     pub float: Float,
     pub break_before: bool,
     pub break_after: bool,
+    pub break_inside_avoid: bool,
     /// `display: inline-block` (or `inline-flex`, `inline-table`): an inline
     /// box with its own background and border. Laid out as such only in a
     /// dictionary popup; in a book it is plain inline text, as before.
@@ -266,6 +338,8 @@ pub struct Style {
     /// `opacity`, multiplied down through the element's descendants (CSS
     /// composites the whole subtree; this fades each part the same).
     pub opacity: f32,
+    /// Hint that a monochrome/transparent image should invert on dark themes.
+    pub filter_invert: bool,
 }
 
 impl Default for Style {
@@ -276,10 +350,13 @@ impl Default for Style {
             weight: 400,
             italic: false,
             small_caps: false,
+            text_transform: TextTransform::None,
             color: None,
             line_height: None,
             line_height_abs: None,
             align: Align::Start,
+            align_explicit: false,
+            align_last: None,
             indent: None,
             emphasis: Emphasis::None,
             emphasis_color: None,
@@ -288,16 +365,23 @@ impl Default for Style {
             letter_spacing: 0.0,
             white_space: WhiteSpace::Normal,
             word_break: None,
+            line_break: LineBreak::Auto,
             hyphens: None,
             hidden: false,
             writing: Writing::Horizontal,
+            text_orientation: TextOrientation::Mixed,
+            ruby_position: RubyPosition::Over,
             list_style: ListStyle::Disc,
             combine: false,
+            quotes_none: false,
             underline: false,
             underline_wavy: false,
+            overline: false,
             strike: false,
             display: Display::Inline,
             margin: [Len::Base(0.0); 4],
+            margin_top_author: false,
+            margin_bottom_author: false,
             padding: [Len::Base(0.0); 4],
             border: [Border::default(); 4],
             width: Len::Auto,
@@ -306,13 +390,16 @@ impl Default for Style {
             max_width: Len::Auto,
             max_height: Len::Auto,
             background: None,
+            background_image: None,
             valign: VAlign::Baseline,
             float: Float::None,
             break_before: false,
             break_after: false,
+            break_inside_avoid: false,
             inline_block: false,
             radius: 0.0,
             opacity: 1.0,
+            filter_invert: false,
         }
     }
 }
@@ -326,10 +413,13 @@ impl Style {
             weight: self.weight,
             italic: self.italic,
             small_caps: self.small_caps,
+            text_transform: self.text_transform,
             color: self.color,
             line_height: self.line_height,
             line_height_abs: self.line_height_abs,
             align: self.align,
+            align_explicit: false,
+            align_last: self.align_last,
             indent: self.indent,
             emphasis: self.emphasis.clone(),
             emphasis_color: self.emphasis_color,
@@ -338,13 +428,18 @@ impl Style {
             letter_spacing: self.letter_spacing,
             white_space: self.white_space,
             word_break: self.word_break,
+            line_break: self.line_break,
             hyphens: self.hyphens,
             hidden: self.hidden,
             writing: self.writing,
+            text_orientation: self.text_orientation,
+            ruby_position: self.ruby_position,
             list_style: self.list_style,
             combine: self.combine,
+            quotes_none: self.quotes_none,
             underline: self.underline,
             underline_wavy: self.underline_wavy,
+            overline: self.overline,
             strike: self.strike,
             opacity: self.opacity,
             ..Style::default()
@@ -357,8 +452,12 @@ impl Style {
 pub const UA_SHEET: &str = r#"
 address, article, aside, blockquote, body, center, dd, details, dialog, dir, div, dl, dt,
 fieldset, figcaption, figure, footer, form, h1, h2, h3, h4, h5, h6, header, hgroup, hr,
-html, legend, main, menu, nav, ol, p, pre, section, summary, ul, table, caption, thead,
-tbody, tfoot, tr, td, th, svg { display: block }
+html, legend, main, menu, nav, ol, p, pre, section, summary, ul, caption, svg { display: block }
+table { display: table }
+thead, tbody, tfoot { display: table-row-group }
+tr { display: table-row }
+td, th { display: table-cell; padding: 0.15em 0.4em }
+colgroup, col { display: none }
 li { display: list-item }
 head, script, style, title, meta, link, template, rp, noscript { display: none }
 p, dl, figure { margin: 1em 0 }
@@ -371,6 +470,7 @@ h5 { font-size: 0.83em; margin: 1.67em 0; font-weight: bold }
 h6 { font-size: 0.67em; margin: 2.33em 0; font-weight: bold }
 b, strong, th { font-weight: bold }
 i, em, cite, var, dfn, address { font-style: italic }
+code, kbd, samp, tt, pre { font-family: monospace }
 u, ins { text-decoration: underline }
 s, strike, del { text-decoration: line-through }
 sup { vertical-align: super; font-size: smaller }
@@ -384,7 +484,6 @@ ul, ol, menu, dir { margin: 1em 0; padding-left: 2.5em }
 ol { list-style-type: decimal }
 dd { margin-left: 2.5em }
 a[href] { color: #268bd2 }
-td, th { padding: 0.1em 0.3em }
 "#;
 
 /// Apply the declarations matched for an element, in cascade order, to
@@ -392,8 +491,21 @@ td, th { padding: 0.1em 0.3em }
 /// parent's computed style, `root_font` the root element's font size (rem).
 /// `replaced`: an image, whose width and height are not turned for vertical text.
 pub fn apply(style: &mut Style, parent: &Style, root_font: f32, decls: &[&Decl], replaced: bool) {
+    let tagged: Vec<(&Decl, bool)> = decls.iter().map(|&d| (d, true)).collect();
+    apply_with_origin(style, parent, root_font, &tagged, replaced);
+}
+
+/// Like [`apply`], with an `is_author` flag per declaration (`false` for UA
+/// sheet rules, `true` for author stylesheets, inline styles, and hints).
+pub fn apply_with_origin(
+    style: &mut Style,
+    parent: &Style,
+    root_font: f32,
+    decls: &[(&Decl, bool)],
+    replaced: bool,
+) {
     // Writing mode first: it decides how physical sides are turned.
-    for d in decls {
+    for &(d, _) in decls {
         if matches!(
             d.name.as_str(),
             "writing-mode" | "-epub-writing-mode" | "-webkit-writing-mode"
@@ -413,7 +525,7 @@ pub fn apply(style: &mut Style, parent: &Style, root_font: f32, decls: &[&Decl],
         }
     }
     // Font size next: em lengths in the other declarations depend on it.
-    for d in decls {
+    for &(d, _) in decls {
         if d.name == "font-size" {
             if let Some(f) = font_size(&d.value, parent.font, root_font) {
                 style.font = f;
@@ -429,9 +541,9 @@ pub fn apply(style: &mut Style, parent: &Style, root_font: f32, decls: &[&Decl],
         }
     }
     let em = style.font;
-    for d in decls {
+    for &(d, is_author) in decls {
         let name = turn(&d.name, style.writing, replaced);
-        set(style, parent, &name, &d.value, em, root_font);
+        set(style, parent, &name, &d.value, em, root_font, is_author);
     }
 }
 
@@ -502,7 +614,15 @@ fn side_index(s: &str) -> Option<usize> {
     })
 }
 
-fn set(style: &mut Style, parent: &Style, name: &str, value: &str, em: f32, rem: f32) {
+fn set(
+    style: &mut Style,
+    parent: &Style,
+    name: &str,
+    value: &str,
+    em: f32,
+    rem: f32,
+    is_author: bool,
+) {
     let v = value.trim();
     let lower = v.to_ascii_lowercase();
     if lower == "inherit" {
@@ -520,6 +640,16 @@ fn set(style: &mut Style, parent: &Style, name: &str, value: &str, em: f32, rem:
         "font-style" => style.italic = matches!(lower.as_str(), "italic" | "oblique"),
         "font-variant" | "font-variant-caps" => {
             style.small_caps = lower.contains("small-caps");
+        }
+        "text-transform" | "-epub-text-transform" => {
+            style.text_transform = match lower.as_str() {
+                "uppercase" => TextTransform::Uppercase,
+                "lowercase" => TextTransform::Lowercase,
+                "capitalize" => TextTransform::Capitalize,
+                "full-width" | "-epub-fullwidth" => TextTransform::FullWidth,
+                "none" => TextTransform::None,
+                _ => style.text_transform,
+            };
         }
         "font" => font_shorthand(style, v, parent.weight),
         "hyphens" | "-webkit-hyphens" | "-epub-hyphens" | "adobe-hyphenate" => {
@@ -539,20 +669,70 @@ fn set(style: &mut Style, parent: &Style, name: &str, value: &str, em: f32, rem:
         }
         "line-height" => line_height(style, &lower, em, rem),
         "text-align" => {
-            style.align = match lower.as_str() {
-                "center" | "-webkit-center" => Align::Center,
-                "right" | "end" => Align::End,
-                "justify" => Align::Justify,
-                "left" | "start" => Align::Start,
-                _ => style.align,
+            let parsed = match lower.as_str() {
+                "center" | "-webkit-center" => Some(Align::Center),
+                "right" | "end" => Some(Align::End),
+                "justify" => Some(Align::Justify),
+                "left" | "start" => Some(Align::Start),
+                _ => None,
+            };
+            if let Some(a) = parsed {
+                style.align = a;
+                if is_author {
+                    style.align_explicit = true;
+                }
             }
         }
-        "word-break" => {
+        "text-align-last" | "-epub-text-align-last" => {
+            style.align_last = match lower.as_str() {
+                "center" => Some(Align::Center),
+                "right" | "end" => Some(Align::End),
+                "justify" => Some(Align::Justify),
+                "left" | "start" => Some(Align::Start),
+                "auto" => None,
+                _ => style.align_last,
+            };
+        }
+        "word-break" | "-epub-word-break" => {
             style.word_break = match lower.as_str() {
                 "keep-all" => Some(WordBreak::KeepAll),
                 "break-all" => Some(WordBreak::BreakAll),
                 "normal" | "break-word" => Some(WordBreak::Normal),
                 _ => style.word_break,
+            }
+        }
+        "line-break" | "-epub-line-break" => {
+            style.line_break = match lower.as_str() {
+                "loose" => LineBreak::Loose,
+                "normal" => LineBreak::Normal,
+                "strict" => LineBreak::Strict,
+                "anywhere" => LineBreak::Anywhere,
+                "auto" => LineBreak::Auto,
+                _ => style.line_break,
+            }
+        }
+        "text-orientation" | "-epub-text-orientation" | "-webkit-text-orientation" => {
+            style.text_orientation = match lower.as_str() {
+                "upright" => TextOrientation::Upright,
+                "sideways" | "sideways-right" => TextOrientation::Sideways,
+                "mixed" => TextOrientation::Mixed,
+                _ => style.text_orientation,
+            }
+        }
+        "ruby-position" | "-epub-ruby-position" | "-webkit-ruby-position" => {
+            style.ruby_position = match lower.as_str() {
+                "under" | "after" | "left" => RubyPosition::Under,
+                "inter-character" => RubyPosition::InterCharacter,
+                "over" | "before" | "right" => RubyPosition::Over,
+                _ => style.ruby_position,
+            }
+        }
+        "quotes" => {
+            style.quotes_none = lower == "none";
+        }
+        "filter" => {
+            if lower.contains("invert(") {
+                style.filter_invert = true;
             }
         }
         "text-indent" => {
@@ -593,14 +773,23 @@ fn set(style: &mut Style, parent: &Style, name: &str, value: &str, em: f32, rem:
         "list-style-type" | "list-style" => {
             if lower.contains("none") {
                 style.list_style = ListStyle::None;
-            } else if lower.contains("decimal")
-                || lower.contains("roman")
-                || lower.contains("alpha")
-                || lower.contains("cjk")
-            {
+            } else if lower.contains("decimal-leading-zero") {
+                style.list_style = ListStyle::DecimalLeadingZero;
+            } else if lower.contains("lower-roman") {
+                style.list_style = ListStyle::LowerRoman;
+            } else if lower.contains("upper-roman") {
+                style.list_style = ListStyle::UpperRoman;
+            } else if lower.contains("lower-alpha") || lower.contains("lower-latin") {
+                style.list_style = ListStyle::LowerAlpha;
+            } else if lower.contains("upper-alpha") || lower.contains("upper-latin") {
+                style.list_style = ListStyle::UpperAlpha;
+            } else if lower.contains("decimal") || lower.contains("cjk") {
                 style.list_style = ListStyle::Decimal;
-            } else if lower.contains("disc") || lower.contains("circle") || lower.contains("square")
-            {
+            } else if lower.contains("circle") {
+                style.list_style = ListStyle::Circle;
+            } else if lower.contains("square") {
+                style.list_style = ListStyle::Square;
+            } else if lower.contains("disc") {
                 style.list_style = ListStyle::Disc;
             }
         }
@@ -608,10 +797,14 @@ fn set(style: &mut Style, parent: &Style, name: &str, value: &str, em: f32, rem:
             if lower.contains("none") {
                 style.underline = false;
                 style.underline_wavy = false;
+                style.overline = false;
                 style.strike = false;
             }
             if lower.contains("underline") {
                 style.underline = true;
+            }
+            if lower.contains("overline") {
+                style.overline = true;
             }
             if lower.contains("wavy") {
                 style.underline_wavy = true;
@@ -657,10 +850,16 @@ fn set(style: &mut Style, parent: &Style, name: &str, value: &str, em: f32, rem:
         }
         "display" => {
             style.display = match lower.as_str() {
-                "none" => Display::None,
+                "none" | "table-column" | "table-column-group" => Display::None,
                 "inline" | "inline-block" | "inline-flex" | "inline-table" | "contents"
                 | "ruby" | "ruby-base" | "ruby-text" => Display::Inline,
                 "list-item" => Display::ListItem,
+                "table" => Display::Table,
+                "table-row-group" | "table-header-group" | "table-footer-group" => {
+                    Display::TableRowGroup
+                }
+                "table-row" => Display::TableRow,
+                "table-cell" => Display::TableCell,
                 _ => Display::Block,
             };
             style.inline_block = matches!(
@@ -691,6 +890,10 @@ fn set(style: &mut Style, parent: &Style, name: &str, value: &str, em: f32, rem:
                 let s = turn_sides(s, style.writing);
                 if name == "margin" {
                     style.margin = s;
+                    if is_author {
+                        style.margin_top_author = true;
+                        style.margin_bottom_author = true;
+                    }
                 } else {
                     style.padding = s;
                 }
@@ -721,13 +924,17 @@ fn set(style: &mut Style, parent: &Style, name: &str, value: &str, em: f32, rem:
                 _ => None,
             };
             if let Some((start, end)) = pair {
-                let target = if name == "margin-block" {
-                    &mut style.margin
+                if name == "margin-block" {
+                    style.margin[0] = start;
+                    style.margin[2] = end;
+                    if is_author {
+                        style.margin_top_author = true;
+                        style.margin_bottom_author = true;
+                    }
                 } else {
-                    &mut style.padding
-                };
-                target[0] = start;
-                target[2] = end;
+                    style.padding[0] = start;
+                    style.padding[2] = end;
+                }
             }
         }
         "width" => style.width = len(&lower).unwrap_or(Len::Auto),
@@ -735,7 +942,21 @@ fn set(style: &mut Style, parent: &Style, name: &str, value: &str, em: f32, rem:
         "height" => style.height = len(&lower).unwrap_or(Len::Auto),
         "max-width" => style.max_width = len(&lower).unwrap_or(Len::Auto),
         "max-height" => style.max_height = len(&lower).unwrap_or(Len::Auto),
+        "background-image" => {
+            if lower == "none" {
+                style.background_image = None;
+            } else if let Some(url) = extract_url(v) {
+                style.background_image = Some(url);
+            }
+        }
         "background-color" | "background" => {
+            if name == "background" {
+                if let Some(url) = extract_url(v) {
+                    style.background_image = Some(url);
+                } else if lower == "none" {
+                    style.background_image = None;
+                }
+            }
             if let Some(c) = color_mix(&lower, style.color) {
                 style.background = c;
             } else if let Some(c) = split_ws_top(&lower).into_iter().find_map(color) {
@@ -748,9 +969,16 @@ fn set(style: &mut Style, parent: &Style, name: &str, value: &str, em: f32, rem:
         }
         "vertical-align" => {
             style.valign = match lower.as_str() {
-                "super" | "top" | "text-top" => VAlign::Super,
-                "sub" => VAlign::Sub,
-                _ => VAlign::Baseline,
+                "super" | "sup" | "top" | "text-top" => VAlign::Super,
+                "sub" | "bottom" | "text-bottom" => VAlign::Sub,
+                "baseline" | "middle" | "center" => VAlign::Baseline,
+                _ => match len(&lower) {
+                    Some(Len::Base(v)) if v > 0.02 => VAlign::Super,
+                    Some(Len::Base(v)) if v < -0.02 => VAlign::Sub,
+                    Some(Len::Pct(p)) if p > 5.0 => VAlign::Super,
+                    Some(Len::Pct(p)) if p < -5.0 => VAlign::Sub,
+                    _ => VAlign::Baseline,
+                },
             }
         }
         "float" => {
@@ -771,6 +999,9 @@ fn set(style: &mut Style, parent: &Style, name: &str, value: &str, em: f32, rem:
                 lower.as_str(),
                 "always" | "page" | "left" | "right" | "recto" | "verso"
             )
+        }
+        "page-break-inside" | "break-inside" => {
+            style.break_inside_avoid = matches!(lower.as_str(), "avoid" | "avoid-page");
         }
         "border" => {
             let b = border(&lower, em, rem, style.color);
@@ -804,6 +1035,13 @@ fn set(style: &mut Style, parent: &Style, name: &str, value: &str, em: f32, rem:
                     if let (Some(i), Some(l)) = (side_index(s), len(&lower)) {
                         if parts[0] == "margin" {
                             style.margin[i] = l;
+                            if is_author {
+                                if i == 0 {
+                                    style.margin_top_author = true;
+                                } else if i == 2 {
+                                    style.margin_bottom_author = true;
+                                }
+                            }
                         } else {
                             style.padding[i] = l;
                         }
@@ -832,6 +1070,13 @@ fn set(style: &mut Style, parent: &Style, name: &str, value: &str, em: f32, rem:
                     if let (Some(i), Some(l)) = (i, len(&lower)) {
                         if parts[0] == "margin" {
                             style.margin[i] = l;
+                            if is_author {
+                                if i == 0 {
+                                    style.margin_top_author = true;
+                                } else if i == 2 {
+                                    style.margin_bottom_author = true;
+                                }
+                            }
                         } else {
                             style.padding[i] = l;
                         }
@@ -884,8 +1129,12 @@ fn inherit_one(style: &mut Style, parent: &Style, name: &str) {
         "font-style" => style.italic = parent.italic,
         "font-variant" | "font-variant-caps" => style.small_caps = parent.small_caps,
         "hyphens" | "-webkit-hyphens" | "-epub-hyphens" => style.hyphens = parent.hyphens,
+        "text-transform" => style.text_transform = parent.text_transform,
         "font-family" => style.family = parent.family,
-        "text-align" => style.align = parent.align,
+        "text-align" => {
+            style.align = parent.align;
+            style.align_explicit = parent.align_explicit;
+        }
         "text-indent" => style.indent = parent.indent,
         "text-emphasis" => {
             style.emphasis = parent.emphasis.clone();
@@ -1157,6 +1406,19 @@ fn line_height(style: &mut Style, v: &str, em: f32, rem: f32) {
     }
 }
 
+/// Extract a resolved URL from `url("...")` inside a CSS declaration value.
+fn extract_url(v: &str) -> Option<String> {
+    let lower = v.to_ascii_lowercase();
+    let idx = lower.find("url(")?;
+    let rest = &v[idx + 4..];
+    let end = rest.find(')')?;
+    let raw = rest[..end].trim().trim_matches(['"', '\'']).trim();
+    if raw.is_empty() || raw.starts_with("data:") || raw.contains("://") {
+        return None;
+    }
+    Some(raw.to_owned())
+}
+
 /// The generic family a `font-family` list asks for, from its first
 /// recognisable name.
 fn family(v: &str) -> Option<Family> {
@@ -1165,13 +1427,37 @@ fn family(v: &str) -> Option<Family> {
         if n.is_empty() {
             continue;
         }
-        if n == "monospace" || n.starts_with("sans-serif") {
+        const MONO: &[&str] = &[
+            "monospace",
+            "monospaced",
+            "courier",
+            "consolas",
+            "menlo",
+            "monaco",
+            "typewriter",
+            "inconsolata",
+            "fira code",
+            "jetbrains mono",
+            "source code",
+            "dejavu sans mono",
+            "liberation mono",
+            "lucide console",
+            "andale mono",
+        ];
+        if MONO.iter().any(|k| n.contains(k)) {
+            return Some(Family::Mono);
+        }
+        if n.starts_with("sans-serif") {
             return Some(Family::Sans);
         }
         // Before the others: "STKaiti", "FangSong" would match "song".
         const KAI: &[&str] = &["kai", "楷", "fangsong", "仿宋", "fang song"];
         if KAI.iter().any(|k| n.contains(k)) {
             return Some(Family::Kai);
+        }
+        const CURSIVE: &[&str] = &["cursive", "script", "handwrit", "snell", "zapfino", "brush"];
+        if CURSIVE.iter().any(|k| n.contains(k)) {
+            return Some(Family::Cursive);
         }
         const SANS: &[&str] = &[
             "sans",
@@ -1192,7 +1478,7 @@ fn family(v: &str) -> Option<Family> {
             "等线",
         ];
         const SERIF: &[&str] = &[
-            "serif", "ming", "明", "song", "宋", "mincho", "times", "georgia", "cursive", "fantasy",
+            "serif", "ming", "明", "song", "宋", "mincho", "times", "georgia", "fantasy",
         ];
         if SANS.iter().any(|k| n.contains(k)) {
             return Some(Family::Sans);
@@ -1222,6 +1508,7 @@ fn font_size(v: &str, parent: f32, root: f32) -> Option<f32> {
             return match length(&v, parent, root)? {
                 Len::Base(b) => Some(b.clamp(0.3, 6.0)),
                 Len::Pct(p) => Some((parent * p / 100.0).clamp(0.3, 6.0)),
+                Len::Vw(p) | Len::Vh(p) => Some((p / 4.0).clamp(0.5, 4.0)),
                 Len::Auto => None,
             };
         }
@@ -1335,7 +1622,8 @@ fn length(v: &str, em: f32, rem: f32) -> Option<Len> {
         "rem" => Len::Base(n * rem),
         "ex" | "ch" => Len::Base(n * em * 0.5),
         "%" => Len::Pct(n),
-        "vw" | "vh" | "vmin" | "vmax" => Len::Pct(n),
+        "vw" | "vmin" | "vmax" => Len::Vw(n),
+        "vh" => Len::Vh(n),
         "" => Len::Base(n / 16.0),
         _ => return None,
     })

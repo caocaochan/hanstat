@@ -122,10 +122,12 @@ pub struct StyledTextSpan {
     pub background: Option<Hsla>,
     pub underline: bool,
     pub underline_wavy: bool,
+    pub overline: bool,
     pub strike: bool,
     pub italic: bool,
     pub bold: bool,
     pub small_caps: bool,
+    pub text_transform: u8,
     pub opacity: f32,
     /// 0 = baseline, 1 = super, 2 = sub.
     pub valign: u8,
@@ -339,7 +341,7 @@ impl TypesetParagraph {
         let fs = f32::from(self.font_size);
         let rule_h = (fs * 0.065).clamp(1.0, 2.0);
         for (si, span) in spans.iter().enumerate() {
-            if !span.underline && !span.strike {
+            if !span.underline && !span.overline && !span.strike {
                 continue;
             }
             let Some(vis) = clip(&span.bytes) else {
@@ -390,6 +392,14 @@ impl TypesetParagraph {
                         let ul = Bounds::new(point(px(x0), px(base_y)), size(px(w), px(rule_h)));
                         window.paint_quad(gpui::fill(ul, stroke));
                     }
+                }
+                if span.overline {
+                    let over_y = f32::from(rect.origin.y) + (fs * 0.08).max(1.0);
+                    let ol = Bounds::new(
+                        point(rect.origin.x, px(over_y)),
+                        size(rect.size.width, px(rule_h)),
+                    );
+                    window.paint_quad(gpui::fill(ol, stroke));
                 }
                 if span.strike {
                     let mid_y = rect.origin.y + rect.size.height * 0.52;
@@ -635,12 +645,13 @@ pub fn typeset_lines_cached(
             if sp.valign != 0 {
                 sp.bytes.hash(&mut h);
             }
-            if sp.italic || sp.bold || sp.small_caps || sp.font_family.is_some() {
+            if sp.italic || sp.bold || sp.small_caps || sp.text_transform != 0 || sp.font_family.is_some() {
                 sp.bytes.start.hash(&mut h);
                 sp.bytes.end.hash(&mut h);
                 sp.italic.hash(&mut h);
                 sp.bold.hash(&mut h);
                 sp.small_caps.hash(&mut h);
+                sp.text_transform.hash(&mut h);
                 if let Some(fam) = &sp.font_family {
                     fam.as_ref().hash(&mut h);
                 }
@@ -846,7 +857,56 @@ fn typeset_paragraph(
         };
     }
 
-    let measured_text = measurement_text(text);
+/// Apply CSS `text-transform` spans to the measurement string while preserving
+/// exact UTF-8 byte lengths so source offsets, lookup, and selection stay aligned.
+fn measurement_text_with_transforms(text: &SharedString, spans: &[StyledTextSpan]) -> SharedString {
+    let base = measurement_text(text);
+    if !spans.iter().any(|s| s.text_transform != 0) {
+        return base;
+    }
+    let mut bytes = base.as_bytes().to_vec();
+    let s_str = base.as_ref();
+    for sp in spans {
+        if sp.text_transform == 0 {
+            continue;
+        }
+        let a = sp.bytes.start.min(s_str.len());
+        let b = sp.bytes.end.min(s_str.len());
+        if a >= b || !s_str.is_char_boundary(a) || !s_str.is_char_boundary(b) {
+            continue;
+        }
+        let slice = &s_str[a..b];
+        let mut new_word = true;
+        for (rel, ch) in slice.char_indices() {
+            let transformed = match sp.text_transform {
+                1 => ch.to_uppercase().next().filter(|_| ch.to_uppercase().count() == 1),
+                2 => ch.to_lowercase().next().filter(|_| ch.to_lowercase().count() == 1),
+                3 => {
+                    if ch.is_whitespace() || matches!(ch, '-' | '—' | '–' | '/' | '(' | '“' | '‘' | '"') {
+                        new_word = true;
+                        None
+                    } else if new_word {
+                        new_word = false;
+                        ch.to_uppercase().next().filter(|_| ch.to_uppercase().count() == 1)
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+            if let Some(tc) = transformed
+                && tc.len_utf8() == ch.len_utf8()
+            {
+                let mut enc = [0u8; 4];
+                let enc_s = tc.encode_utf8(&mut enc);
+                bytes[a + rel..a + rel + ch.len_utf8()].copy_from_slice(enc_s.as_bytes());
+            }
+        }
+    }
+    String::from_utf8(bytes).map(SharedString::from).unwrap_or(base)
+}
+
+    let measured_text = measurement_text_with_transforms(text, spans);
     let runs = build_text_runs(measured_text.as_ref(), &font, spans);
     let shaped = window
         .text_system()

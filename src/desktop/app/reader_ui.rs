@@ -173,6 +173,7 @@ impl YeduApp {
         self.chapter_audio = Arc::default();
         self.vn_backlog_open = false;
         self.reader_context_menu = None;
+        self.reader_footnote = None;
         self.dismiss_reader_translation();
         self.close_all_popups();
     }
@@ -640,6 +641,34 @@ impl YeduApp {
         }
     }
 
+    /// Open an EPUB footnote/endnote popup, falling back to navigation if no
+    /// text could be extracted and the target is a linear chapter.
+    pub fn open_epub_footnote(
+        &mut self,
+        target_spine: usize,
+        fragment: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let info = self.store.open_book.as_ref().map(|b| {
+            let text = b.footnote_text(target_spine, fragment);
+            let can_jump = b.chapters.iter().any(|c| c.spine_idx == target_spine);
+            (text, can_jump)
+        });
+        if let Some((Some(text), can_jump)) = info {
+            self.reader_footnote = Some(crate::app::ReaderFootnote {
+                text,
+                spine: target_spine,
+                fragment: fragment.map(str::to_owned),
+                can_jump,
+            });
+            cx.notify();
+            return;
+        }
+        if let Some((_, true)) = info {
+            self.jump_to_epub_link(Some(target_spine), fragment, None, cx);
+        }
+    }
+
     /// Follow an EPUB `<a href>` internal link (optional `#fragment` anchor), pushing onto the 16-entry back stack.
     pub fn jump_to_epub_link(
         &mut self,
@@ -656,6 +685,23 @@ impl YeduApp {
         let Some(target_spine) = target_spine else {
             return;
         };
+        // Non-linear spine documents (e.g. endnotes with linear="no") are not in `chapters`:
+        // show their content in the footnote card instead of clamping to the last linear chapter.
+        if let Some(b) = &self.store.open_book
+            && !b.chapters.iter().any(|c| c.spine_idx == target_spine)
+        {
+            if let Some(text) = b.footnote_text(target_spine, fragment) {
+                self.reader_footnote = Some(crate::app::ReaderFootnote {
+                    text,
+                    spine: target_spine,
+                    fragment: fragment.map(str::to_owned),
+                    can_jump: false,
+                });
+                cx.notify();
+            }
+            return;
+        }
+        self.reader_footnote = None;
         if let Some(snap) = self.current_reader_peek_snapshot() {
             self.push_reader_back_stack(snap);
         }
@@ -1130,19 +1176,31 @@ impl YeduApp {
         self.jump_to_search_hit(next, cx);
     }
 
-    /// Decode missing embedded images for chapter `ch_idx` on a background thread
-    /// so opening books and turning to illustrated chapters never block the UI thread.
+    /// Decode missing embedded images (and inline `<svg>` graphics) for chapter `ch_idx`
+    /// on a background thread so opening books and turning to illustrated chapters never block the UI thread.
     pub fn ensure_chapter_images_async(&mut self, ch_idx: usize, cx: &mut Context<Self>) {
-        let Some((book_id, epub, paths)) = self.store.open_book.as_ref().and_then(|b| {
-            b.missing_chapter_image_paths(ch_idx)
-                .map(|(epub, paths)| (b.id.clone(), epub, paths))
-        }) else {
+        let Some(book) = self.store.open_book.as_ref() else {
             return;
         };
+        let missing_imgs = book.missing_chapter_image_paths(ch_idx);
+        let missing_svgs = book.missing_chapter_inline_svgs(ch_idx);
+        if missing_imgs.is_none() && missing_svgs.is_none() {
+            return;
+        }
+        let book_id = book.id.clone();
         cx.spawn(async move |this, cx| {
             let decoded = cx
                 .background_executor()
-                .spawn(async move { crate::store::decode_chapter_images_blocking(&epub, &paths) })
+                .spawn(async move {
+                    let mut out = Vec::new();
+                    if let Some((epub, paths)) = missing_imgs {
+                        out.extend(crate::store::decode_chapter_images_blocking(&epub, &paths));
+                    }
+                    if let Some(svgs) = missing_svgs {
+                        out.extend(crate::store::decode_inline_svgs_blocking(&svgs));
+                    }
+                    out
+                })
                 .await;
             if decoded.is_empty() {
                 return;

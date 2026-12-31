@@ -262,6 +262,7 @@ pub enum ChapterBlock {
         fit_page: bool,
     },
     Rule,
+    Table(usize),
 }
 
 pub type DecodedImageMap = HashMap<String, (Arc<RenderImage>, f32, f32)>;
@@ -453,13 +454,35 @@ impl OpenBook {
             .blocks
             .iter()
             .filter_map(|b| match b {
-                ChapterBlock::Image { path, .. } if !self.images.contains_key(path) => {
+                ChapterBlock::Image { path, .. }
+                    if !path.starts_with("__inline_svg__/") && !self.images.contains_key(path) =>
+                {
                     Some(path.clone())
                 }
                 _ => None,
             })
             .collect();
         (!paths.is_empty()).then_some((epub, paths))
+    }
+
+    /// Collect missing inline vector `<svg>` sources for chapter `ch_idx`.
+    pub fn missing_chapter_inline_svgs(&self, ch_idx: usize) -> Option<HashMap<String, String>> {
+        let ch = self.chapters.get(ch_idx)?;
+        let mut out = HashMap::new();
+        for (k, xml) in &ch.inline_svgs {
+            if !self.images.contains_key(k) {
+                out.insert(k.clone(), xml.clone());
+            }
+        }
+        (!out.is_empty()).then_some(out)
+    }
+
+    /// Extract plain text for a footnote/endnote target `(spine_idx, fragment)` from any
+    /// linear or non-linear spine document.
+    pub fn footnote_text(&self, spine_idx: usize, fragment: Option<&str>) -> Option<String> {
+        let epub = self.epub.as_ref()?;
+        let path = epub.document_path(spine_idx)?;
+        epub.extract_footnote_text(path, fragment.unwrap_or(""))
     }
 
     /// Insert asynchronously decoded chapter images into a bounded 32-entry LRU cache
@@ -560,27 +583,45 @@ impl OpenBook {
         self.chapter_prefix_chars = Arc::new(Self::build_chapter_prefix_chars(chapters_mut));
     }
 
-    /// Lazily decode an embedded EPUB chapter image to a GPUI BGRA `RenderImage`.
+    /// Lazily decode an embedded EPUB chapter image (and inline `<svg>`s) to GPUI BGRA `RenderImage`s.
     pub fn ensure_chapter_images(&mut self, ch_idx: usize) {
-        let Some((epub, paths)) = self.missing_chapter_image_paths(ch_idx) else {
-            return;
-        };
-        let decoded = decode_chapter_images_blocking(&epub, &paths);
-        self.insert_decoded_images(decoded);
+        if let Some((epub, paths)) = self.missing_chapter_image_paths(ch_idx) {
+            let decoded = decode_chapter_images_blocking(&epub, &paths);
+            self.insert_decoded_images(decoded);
+        }
+        if let Some(svgs) = self.missing_chapter_inline_svgs(ch_idx) {
+            let decoded = decode_inline_svgs_blocking(&svgs);
+            self.insert_decoded_images(decoded);
+        }
     }
 }
 
-/// Decode a batch of embedded EPUB images off the UI thread.
+/// Decode a batch of embedded EPUB images off the UI thread (including `.svg` rasterization).
 pub fn decode_chapter_images_blocking(
     epub: &Epub,
     paths: &[String],
 ) -> Vec<(String, Arc<RenderImage>, f32, f32)> {
     let mut out = Vec::with_capacity(paths.len());
     for p in paths {
-        if let Some(bytes) = epub.read(p)
+        if let Some(bytes) = epub.read_image(p)
             && let Some((img, w, h)) = decode_chapter_image(&bytes)
         {
             out.push((p.clone(), img, w, h));
+        }
+    }
+    out
+}
+
+/// Rasterize and decode inline vector `<svg>` elements collected in a chapter.
+pub fn decode_inline_svgs_blocking(
+    svgs: &HashMap<String, String>,
+) -> Vec<(String, Arc<RenderImage>, f32, f32)> {
+    let mut out = Vec::with_capacity(svgs.len());
+    for (k, xml) in svgs {
+        if let Some(png) = hanstat_reading_core::epub::rasterize_svg_to_png(xml, 960)
+            && let Some((img, w, h)) = decode_chapter_image(&png)
+        {
+            out.push((k.clone(), img, w, h));
         }
     }
     out
@@ -635,6 +676,10 @@ pub struct ChapterView {
     pub image_meta: HashMap<usize, hanstat_reading_core::chapter::ReaderImage>,
     /// Rich EPUB CSS metadata for `ChapterBlock::Rule` entries, keyed by block index.
     pub rule_meta: HashMap<usize, hanstat_reading_core::chapter::ReaderRule>,
+    /// Structured HTML / CSS tables referenced by `ChapterBlock::Table(idx)`.
+    pub tables: Vec<hanstat_reading_core::chapter::ReaderTable>,
+    /// Inline vector `<svg>` markup keyed by `"__inline_svg__/N.svg"`.
+    pub inline_svgs: HashMap<String, String>,
 }
 
 impl ChapterView {
@@ -817,7 +862,7 @@ impl ChapterView {
                         prev_is_body_para = true;
                     }
                 }
-                ChapterBlock::Heading { .. } | ChapterBlock::Rule => {
+                ChapterBlock::Heading { .. } | ChapterBlock::Rule | ChapterBlock::Table(_) => {
                     prev_is_body_para = false;
                 }
                 ChapterBlock::Image { .. } => {}
@@ -877,7 +922,7 @@ impl ChapterView {
                         prev_is_body_para = true;
                     }
                 }
-                ChapterBlock::Heading { .. } | ChapterBlock::Rule => {
+                ChapterBlock::Heading { .. } | ChapterBlock::Rule | ChapterBlock::Table(_) => {
                     prev_is_body_para = false;
                 }
                 ChapterBlock::Image { .. } => {}
@@ -1995,7 +2040,7 @@ pub fn load_open_book_blocking(
         }
         if need_cover
             && let Some(cover_path) = &epub.cover
-            && let Some(bytes) = epub.read(cover_path)
+            && let Some(bytes) = epub.read_image(cover_path)
         {
             cover_asset = match hanstat::covers::store().chosen(&id) {
                 Some(chosen) => chosen.and_then(|c| decode_cover_bytes(&c)),
@@ -2341,12 +2386,13 @@ pub fn build_epub_chapter_view(
 ) -> ChapterView {
     let ch_dom = tree::build(epub, spine_path, sheets);
     let offsets = hanstat_reading_core::position::ChapterOffsets::new(&ch_dom.chars);
+    let all_paths = epub.all_document_paths();
     let details =
-        hanstat_reading_core::chapter::ChapterDetails::build(&ch_dom, &offsets, &epub.spine);
+        hanstat_reading_core::chapter::ChapterDetails::build(&ch_dom, &offsets, &all_paths);
     let mut flat = Flatten {
         styles: &ch_dom.styles,
         links: &ch_dom.links,
-        spine_paths: &epub.spine,
+        spine_paths: &all_paths,
         blocks: Vec::new(),
         paras: Vec::new(),
         para_src: Vec::new(),
@@ -2355,6 +2401,8 @@ pub fn build_epub_chapter_view(
         anchors: HashMap::new(),
         pending_anchors: Vec::new(),
         break_next: false,
+        table_count: 0,
+        leading_heading_img: false,
     };
     flat.block(&ch_dom.root, false, false, true, (0.0, 0.0));
     let Flatten {
@@ -2364,6 +2412,7 @@ pub fn build_epub_chapter_view(
         mut layout,
         page_breaks,
         anchors,
+        leading_heading_img,
         ..
     } = flat;
     let blocks = flat_blocks;
@@ -2397,8 +2446,22 @@ pub fn build_epub_chapter_view(
             l.pad_top = dpara.pad_top;
             l.pad_bottom = dpara.pad_bottom;
             l.list_item = dpara.list_item;
+            l.list_depth = dpara.list_depth;
             l.quote = dpara.quote;
-            if dpara.quote && l.start_em < 1.0 {
+            l.start_pct = dpara.inset_start_pct;
+            l.end_pct = dpara.inset_end_pct;
+            l.indent_pct = dpara.indent_pct;
+            if dpara.own_indent && !l.own_indent {
+                l.indent_em = dpara.indent_em;
+                l.own_indent = true;
+            }
+            l.justify = dpara.justify;
+            l.box_id = dpara.box_id;
+            l.keep_group = dpara.keep_group;
+            l.drop_cap_chars = dpara.drop_cap_chars;
+            l.drop_cap_lines = dpara.drop_cap_lines;
+            l.lang = dpara.lang.clone();
+            if dpara.quote && l.start_em < 1.0 && l.start_pct < 0.04 {
                 l.start_em = 1.0;
             }
         }
@@ -2454,10 +2517,11 @@ pub fn build_epub_chapter_view(
         ChapterBlock::Heading { text, .. } if !text.trim().is_empty() => Some(text.trim()),
         _ => None,
     });
-    let has_leading_heading = blocks
-        .iter()
-        .take_while(|b| !matches!(b, ChapterBlock::Paragraph { .. }))
-        .any(|b| matches!(b, ChapterBlock::Heading { text, .. } if !text.trim().is_empty()));
+    let has_leading_heading = leading_heading_img
+        || blocks
+            .iter()
+            .take_while(|b| !matches!(b, ChapterBlock::Paragraph { .. }))
+            .any(|b| matches!(b, ChapterBlock::Heading { text, .. } if !text.trim().is_empty()));
     let has_paragraph = blocks
         .iter()
         .any(|b| matches!(b, ChapterBlock::Paragraph { .. }));
@@ -2479,6 +2543,8 @@ pub fn build_epub_chapter_view(
         }
     });
 
+    let counted = ch_dom.counted_sources(lang);
+    let chars = ch_dom.chars;
     let mut view = ChapterView {
         spine_idx,
         spine_href: Some(spine_path.to_owned()),
@@ -2495,9 +2561,11 @@ pub fn build_epub_chapter_view(
         para_utf16_starts,
         image_meta,
         rule_meta,
+        tables: details.tables,
+        inline_svgs: ch_dom.inline_svgs,
         ..Default::default()
     };
-    view.index_text(&ch_dom.chars, ch_dom.counted_sources(lang));
+    view.index_text(&chars, counted);
     view
 }
 
@@ -2579,6 +2647,7 @@ pub struct ParaLink {
     pub bytes: std::ops::Range<usize>,
     pub spine: usize,
     pub fragment: Option<String>,
+    pub footnote: bool,
 }
 
 /// Inline EPUB CSS styling over a byte range of a paragraph.
@@ -2589,10 +2658,12 @@ pub struct InlineCssSpan {
     pub background: Option<hanstat_reading_core::style::Color32>,
     pub underline: bool,
     pub underline_wavy: bool,
+    pub overline: bool,
     pub strike: bool,
     pub italic: bool,
     pub bold: bool,
     pub small_caps: bool,
+    pub text_transform: u8,
     pub opacity: f32,
     /// 0 = baseline, 1 = super, 2 = sub.
     pub valign: u8,
@@ -2600,7 +2671,7 @@ pub struct InlineCssSpan {
     pub scale: f32,
     /// CSS `letter-spacing` in em of this run's font size.
     pub letter_spacing: f32,
-    /// CSS `font-family`: 0 = default, 1 = serif, 2 = sans, 3 = kai.
+    /// CSS `font-family`: 0 = default, 1 = serif, 2 = sans, 3 = kai, 4 = mono, 5 = cursive.
     pub family: u8,
 }
 
@@ -2620,11 +2691,18 @@ pub struct ParaLayout {
     pub start_em: f32,
     /// `margin-inline-end` (字上げ).
     pub end_em: f32,
+    /// Percentage side margins/padding as a fraction of page width.
+    pub start_pct: f32,
+    pub end_pct: f32,
     /// First-line indent, from the start margin: negative hangs (折り返して).
     pub indent_em: f32,
+    /// Percentage first-line indent as a fraction of containing width.
+    pub indent_pct: f32,
     /// The book gave the indent (CSS `text-indent` or leading U+3000).
     pub own_indent: bool,
     pub align: ParaAlign,
+    /// Whether this paragraph is eligible for full justification.
+    pub justify: bool,
     /// CSS `word-break` (`keep-all` / `break-all`), KLREQ §7.1.1.
     pub word_break: Option<hanstat_reading_core::style::WordBreak>,
     /// CSS `hyphens` (`none` / `manual` / `auto`), CSS Text 4 §6.3.1.
@@ -2648,7 +2726,13 @@ pub struct ParaLayout {
     pub pad_top: f32,
     pub pad_bottom: f32,
     pub list_item: bool,
+    pub list_depth: u8,
     pub quote: bool,
+    pub box_id: u32,
+    pub keep_group: u32,
+    pub drop_cap_chars: u8,
+    pub drop_cap_lines: u8,
+    pub lang: Option<String>,
 }
 
 impl Default for ParaLayout {
@@ -2661,9 +2745,13 @@ impl Default for ParaLayout {
             tcy: Vec::new(),
             start_em: 0.0,
             end_em: 0.0,
+            start_pct: 0.0,
+            end_pct: 0.0,
             indent_em: 0.0,
+            indent_pct: 0.0,
             own_indent: false,
             align: ParaAlign::Start,
+            justify: true,
             word_break: None,
             hyphens: None,
             block_color: None,
@@ -2683,7 +2771,13 @@ impl Default for ParaLayout {
             pad_top: 0.0,
             pad_bottom: 0.0,
             list_item: false,
+            list_depth: 0,
             quote: false,
+            box_id: 0,
+            keep_group: 0,
+            drop_cap_chars: 0,
+            drop_cap_lines: 0,
+            lang: None,
         }
     }
 }
@@ -2709,6 +2803,9 @@ struct Flatten<'a> {
     pending_anchors: Vec<String>,
     /// The next block starts a new page.
     break_next: bool,
+    table_count: usize,
+    /// True if a leading `<h1>`–`<h6>` before any paragraph contained an image (e.g. chapter graphic).
+    leading_heading_img: bool,
 }
 
 /// Inline start and end insets (margin + padding) of a block, in em.
@@ -2748,6 +2845,9 @@ impl Flatten<'_> {
         root: bool,
         margins: (f32, f32),
     ) {
+        if block.is_footnote {
+            return;
+        }
         if let Some(id) = block.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             self.pending_anchors.push(id.to_owned());
         }
@@ -2761,7 +2861,17 @@ impl Flatten<'_> {
         match &block.kind {
             BlockKind::Rule => {
                 self.mark_break();
-                self.blocks.push(ChapterBlock::Rule);
+                if let Some(s) = &st
+                    && !s.border.iter().any(|b| b.visible())
+                    && let Some(bg_img) = &s.background_image
+                {
+                    self.blocks.push(ChapterBlock::Image {
+                        path: bg_img.clone(),
+                        fit_page: false,
+                    });
+                } else {
+                    self.blocks.push(ChapterBlock::Rule);
+                }
                 return;
             }
             BlockKind::Image(img) => {
@@ -2772,7 +2882,31 @@ impl Flatten<'_> {
                 });
                 return;
             }
-            BlockKind::Flow => {}
+            BlockKind::Table(_) => {
+                self.mark_break();
+                let idx = self.table_count;
+                self.table_count += 1;
+                self.blocks.push(ChapterBlock::Table(idx));
+                return;
+            }
+            BlockKind::Flow => {
+                if block.children.is_empty()
+                    && let Some(s) = &st
+                {
+                    if let Some(bg_img) = &s.background_image {
+                        self.mark_break();
+                        self.blocks.push(ChapterBlock::Image {
+                            path: bg_img.clone(),
+                            fit_page: false,
+                        });
+                        return;
+                    } else if s.border[0].visible() || s.border[2].visible() {
+                        self.mark_break();
+                        self.blocks.push(ChapterBlock::Rule);
+                        return;
+                    }
+                }
+            }
         }
 
         let margins = match (&st, root) {
@@ -2783,6 +2917,7 @@ impl Flatten<'_> {
             _ => margins,
         };
         let mut pending = Pending::default();
+        let before_blocks = self.blocks.len();
         for child in &block.children {
             match child {
                 Child::Block(sub) => {
@@ -2807,6 +2942,14 @@ impl Flatten<'_> {
             uncounted,
             spoiler,
         );
+        if block.heading
+            && self.paras.is_empty()
+            && self.blocks[before_blocks..]
+                .iter()
+                .any(|b| matches!(b, ChapterBlock::Image { .. }))
+        {
+            self.leading_heading_img = true;
+        }
         if !root && st.as_ref().is_some_and(|s| s.break_after) {
             self.break_next = true;
         }
@@ -2979,6 +3122,7 @@ impl Flatten<'_> {
                         && let Some(hanstat_reading_core::tree::LinkTarget::Chapter {
                             path,
                             fragment,
+                            footnote,
                         }) = self.links.get(link_id as usize)
                         && let Some(target_spine) = self.spine_paths.iter().position(|s| s == path)
                     {
@@ -2987,7 +3131,8 @@ impl Flatten<'_> {
                             Some(last)
                                 if last.bytes.end == start
                                     && last.spine == target_spine
-                                    && last.fragment == *fragment =>
+                                    && last.fragment == *fragment
+                                    && last.footnote == *footnote =>
                             {
                                 last.bytes.end = end;
                             }
@@ -2995,6 +3140,7 @@ impl Flatten<'_> {
                                 bytes: start..end,
                                 spine: target_spine,
                                 fragment: fragment.clone(),
+                                footnote: *footnote,
                             }),
                         }
                     }
@@ -3058,14 +3204,26 @@ impl Flatten<'_> {
                             hanstat_reading_core::style::Family::Serif => 1,
                             hanstat_reading_core::style::Family::Sans => 2,
                             hanstat_reading_core::style::Family::Kai => 3,
+                            hanstat_reading_core::style::Family::Mono => 4,
+                            hanstat_reading_core::style::Family::Cursive => 5,
                         };
+                        let text_transform = match st.text_transform {
+                            hanstat_reading_core::style::TextTransform::None => 0,
+                            hanstat_reading_core::style::TextTransform::Uppercase => 1,
+                            hanstat_reading_core::style::TextTransform::Lowercase => 2,
+                            hanstat_reading_core::style::TextTransform::Capitalize => 3,
+                            hanstat_reading_core::style::TextTransform::FullWidth => 4,
+                        };
+                        let italic = st.italic || st.family == hanstat_reading_core::style::Family::Cursive;
                         if st.color.is_some()
                             || bg.is_some()
                             || st.underline
+                            || st.overline
                             || st.strike
-                            || st.italic
+                            || italic
                             || bold
                             || st.small_caps
+                            || text_transform != 0
                             || valign != 0
                             || op < 0.999
                             || (scale - 1.0).abs() > 0.02
@@ -3080,11 +3238,13 @@ impl Flatten<'_> {
                                         && last.background == bg
                                         && last.underline == st.underline
                                         && last.underline_wavy == st.underline_wavy
+                                        && last.overline == st.overline
                                         && !st.underline
                                         && last.strike == st.strike
-                                        && last.italic == st.italic
+                                        && last.italic == italic
                                         && last.bold == bold
                                         && last.small_caps == st.small_caps
+                                        && last.text_transform == text_transform
                                         && last.valign == valign
                                         && (last.opacity - op).abs() < 0.005
                                         && (last.scale - scale).abs() < 0.005
@@ -3099,10 +3259,12 @@ impl Flatten<'_> {
                                     background: bg,
                                     underline: st.underline,
                                     underline_wavy: st.underline_wavy,
+                                    overline: st.overline,
                                     strike: st.strike,
-                                    italic: st.italic,
+                                    italic,
                                     bold,
                                     small_caps: st.small_caps,
+                                    text_transform,
                                     opacity: op,
                                     valign,
                                     scale,
@@ -3158,13 +3320,25 @@ impl Flatten<'_> {
                             hanstat_reading_core::style::Family::Serif => 1,
                             hanstat_reading_core::style::Family::Sans => 2,
                             hanstat_reading_core::style::Family::Kai => 3,
+                            hanstat_reading_core::style::Family::Mono => 4,
+                            hanstat_reading_core::style::Family::Cursive => 5,
                         };
+                        let text_transform = match st.text_transform {
+                            hanstat_reading_core::style::TextTransform::None => 0,
+                            hanstat_reading_core::style::TextTransform::Uppercase => 1,
+                            hanstat_reading_core::style::TextTransform::Lowercase => 2,
+                            hanstat_reading_core::style::TextTransform::Capitalize => 3,
+                            hanstat_reading_core::style::TextTransform::FullWidth => 4,
+                        };
+                        let italic = st.italic || st.family == hanstat_reading_core::style::Family::Cursive;
                         if bg.is_some()
                             || st.underline
+                            || st.overline
                             || st.strike
-                            || st.italic
+                            || italic
                             || bold
                             || st.small_caps
+                            || text_transform != 0
                             || valign != 0
                             || op < 0.999
                             || (scale - 1.0).abs() > 0.02
@@ -3177,10 +3351,12 @@ impl Flatten<'_> {
                                 background: bg,
                                 underline: st.underline,
                                 underline_wavy: st.underline_wavy,
+                                overline: st.overline,
                                 strike: st.strike,
-                                italic: st.italic,
+                                italic,
                                 bold,
                                 small_caps: st.small_caps,
+                                text_transform,
                                 opacity: op,
                                 valign,
                                 scale,

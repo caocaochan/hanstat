@@ -60,10 +60,28 @@ pub enum Child {
 }
 
 #[derive(Clone, Debug)]
+pub struct TableCell {
+    pub block: Block,
+    pub colspan: u16,
+    pub is_header: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct TableRow {
+    pub cells: Vec<TableCell>,
+}
+
+#[derive(Clone, Debug)]
+pub struct TableData {
+    pub rows: Vec<TableRow>,
+}
+
+#[derive(Clone, Debug)]
 pub enum BlockKind {
     Flow,
     Image(Img),
     Rule,
+    Table(TableData),
 }
 
 #[derive(Clone, Debug)]
@@ -80,6 +98,13 @@ pub struct Block {
     /// Text shown but left out of every count ([`uncounted`]): reading
     /// stats, chapter lengths, time left.
     pub uncounted: bool,
+    /// Per-element `lang` / `xml:lang` attribute when specified on this element.
+    pub lang: Option<String>,
+    /// EPUB 3 `<aside epub:type="footnote">` / `role="doc-footnote"`: hidden from inline
+    /// reading flow and displayed via footnote popup when referenced.
+    pub is_footnote: bool,
+    /// List nesting depth (`0` outside lists, `1+` inside `<ul>`/`<ol>`).
+    pub list_depth: u8,
 }
 
 /// The attribute that marks an element's text as not the book's own (a web
@@ -100,6 +125,9 @@ pub enum LinkTarget {
     Chapter {
         path: String,
         fragment: Option<String>,
+        /// True for EPUB 3 `epub:type="noteref"` / `role="doc-noteref"` or superscript
+        /// footnote references pointing to a fragment anchor.
+        footnote: bool,
     },
     /// A dictionary popup's cross-reference: look this up.
     Lookup(String),
@@ -136,6 +164,10 @@ pub struct Chapter {
     pub korean_sentences: Option<Vec<std::ops::Range<u32>>>,
     /// The book's language: what [`Chapter::counts`].
     pub lang: Lang,
+    /// Inline vector `<svg>` elements keyed by synthetic path `"__inline_svg__/N.svg"`.
+    pub inline_svgs: HashMap<String, String>,
+    /// Embedded `@font-face` rules declared by the chapter's stylesheets.
+    pub font_faces: Vec<super::css::FontFaceRule>,
 }
 
 impl Chapter {
@@ -267,7 +299,7 @@ impl Chapter {
         let end = (source + 48).min(self.chars.len());
         let excerpt: String = self.chars[start..end]
             .iter()
-            .map(|&ch| if ch == '\0' { ' ' } else { ch })
+            .map(|&ch| if ch == '\0' || ch == '\n' { ' ' } else { ch })
             .collect();
         Some(excerpt.trim().to_owned())
     }
@@ -431,8 +463,13 @@ pub fn build(epub: &Epub, path: &str, sheets: &mut SheetCache) -> Chapter {
         match e.value().name() {
             "link" => {
                 let rel = e.value().attr("rel").unwrap_or("").to_ascii_lowercase();
+                let media_ok = e
+                    .value()
+                    .attr("media")
+                    .is_none_or(super::css::media_ok);
                 if rel.split_whitespace().any(|r| r == "stylesheet")
                     && !rel.contains("alternate")
+                    && media_ok
                     && let Some(href) = e.value().attr("href")
                 {
                     linked.push(epub::resolve(base, href));
@@ -498,6 +535,8 @@ pub fn build_doc(doc: &scraper::Html, ua: &RuleSet, author: &RuleSet, source: So
         cands: Vec::new(),
         root_font: 1.0,
         uncounted: 0,
+        list_depth: 0,
+        inline_svgs: HashMap::new(),
     };
     let html = doc.root_element();
     let top = match &b.source {
@@ -520,6 +559,9 @@ pub fn build_doc(doc: &scraper::Html, ua: &RuleSet, author: &RuleSet, source: So
         heading: false,
         paragraph: false,
         uncounted: false,
+        lang: None,
+        is_footnote: false,
+        list_depth: 0,
     };
     if let Some(body) = html
         .children()
@@ -529,10 +571,12 @@ pub fn build_doc(doc: &scraper::Html, ua: &RuleSet, author: &RuleSet, source: So
         let mut body_style = b.compute(&body, &root_style);
         drop_page_ink(&mut body_style, &b.source);
         let mut block = b.block(&body, body_style);
-        // The body's margins are the reader's.
+        // The body's margins are the reader's; a global `body { text-align: left }` reset
+        // should not force every normal prose paragraph ragged-left.
         let st = &mut b.styles[block.style as usize];
         st.margin = [Len::Base(0.0); 4];
         st.padding = [Len::Base(0.0); 4];
+        st.align_explicit = false;
         block.id = None;
         root.children.push(Child::Block(block));
     }
@@ -570,6 +614,8 @@ pub fn build_doc(doc: &scraper::Html, ua: &RuleSet, author: &RuleSet, source: So
         uncounted_ranges,
         korean_sentences: None,
         lang,
+        inline_svgs: b.inline_svgs,
+        font_faces: author.font_faces.clone(),
     }
 }
 
@@ -715,6 +761,24 @@ struct Inside {
 
 /// Number the text runs in layout order and collect their characters, with
 /// `'\0'` between blocks and inline groups and at forced breaks.
+fn record_hidden_anchors(block: &Block, at: u32, source_anchors: &mut HashMap<String, u32>) {
+    if let Some(id) = &block.id {
+        source_anchors.entry(id.clone()).or_insert(at);
+    }
+    for c in &block.children {
+        match c {
+            Child::Block(b) => record_hidden_anchors(b, at, source_anchors),
+            Child::Inline(items) => {
+                for it in items {
+                    if let Inline::Anchor(id) = it {
+                        source_anchors.entry(id.clone()).or_insert(at);
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn index_text(
     block: &mut Block,
     chars: &mut Vec<char>,
@@ -731,6 +795,27 @@ fn index_text(
     if let Some(id) = &block.id {
         source_anchors.entry(id.clone()).or_insert(start);
     }
+    if block.is_footnote {
+        record_hidden_anchors(block, start, source_anchors);
+        return;
+    }
+    if let BlockKind::Table(table) = &mut block.kind {
+        for row in &mut table.rows {
+            for cell in &mut row.cells {
+                index_text(
+                    &mut cell.block,
+                    chars,
+                    here,
+                    spoiler_ranges,
+                    uncounted_ranges,
+                    source_anchors,
+                );
+                if chars.last().is_some_and(|c| *c != '\0') {
+                    chars.push('\0');
+                }
+            }
+        }
+    }
     for c in &mut block.children {
         match c {
             Child::Block(b) => index_text(
@@ -742,13 +827,27 @@ fn index_text(
                 source_anchors,
             ),
             Child::Inline(items) => {
+                let has_text = items.iter().any(|it| {
+                    matches!(it, Inline::Text { text, .. } if !text.is_empty())
+                });
+                let mut seen_text = false;
                 for it in items.iter_mut() {
                     match it {
                         Inline::Text { text, src, .. } => {
                             *src = chars.len() as u32;
                             chars.extend(text.chars());
+                            if !text.is_empty() {
+                                seen_text = true;
+                            }
                         }
-                        Inline::Break => chars.push('\0'),
+                        Inline::Break => {
+                            // Keep `<br/>` as a soft line break (`'\n'`) inside the same
+                            // paragraph; skip leading breaks before text so paragraph start
+                            // offsets stay aligned, while preserving standalone `<p><br/></p>`.
+                            if seen_text || !has_text {
+                                chars.push('\n');
+                            }
+                        }
                         Inline::Anchor(id) => {
                             source_anchors
                                 .entry(id.clone())
@@ -795,6 +894,10 @@ struct Builder<'a> {
     root_font: f32,
     /// [`uncounted`] elements open around the text being built.
     uncounted: u32,
+    /// Current `<ul>`/`<ol>` nesting depth.
+    list_depth: u8,
+    /// Inline vector `<svg>` elements collected from this chapter.
+    inline_svgs: HashMap<String, String>,
 }
 
 /// Inline content being collected, with CSS white-space processing across
@@ -1007,11 +1110,44 @@ impl Builder<'_> {
         }
         // Normal declarations by origin, specificity and order; then !important.
         matched.sort_by_key(|(imp, origin, spec, order, _)| (*imp, *origin, *spec, *order));
-        let decls: Vec<&Decl> = matched.iter().map(|m| m.4).collect();
+        let decls: Vec<(&Decl, bool)> = matched.iter().map(|m| (m.4, m.1 >= 1)).collect();
         let mut s = parent.inherit();
         let replaced = matches!(value.name(), "img" | "svg" | "image");
-        style::apply(&mut s, parent, self.root_font, &decls, replaced);
+        style::apply_with_origin(&mut s, parent, self.root_font, &decls, replaced);
         s
+    }
+
+    fn compute_pseudo(
+        &self,
+        el: &scraper::ElementRef,
+        parent: &Style,
+        rules: &[super::css::PseudoRule],
+    ) -> Option<(Style, Option<String>)> {
+        let mut matched: Vec<(bool, u32, u32, &Decl)> = Vec::new();
+        for r in rules {
+            if r.selector.matches(el) {
+                for d in r.decls.iter() {
+                    matched.push((d.important, r.specificity, r.order, d));
+                }
+            }
+        }
+        if matched.is_empty() {
+            return None;
+        }
+        matched.sort_by_key(|(imp, spec, order, _)| (*imp, *spec, *order));
+        let mut content = None;
+        let decls: Vec<(&Decl, bool)> = matched
+            .iter()
+            .map(|m| {
+                if m.3.name == "content" {
+                    content = super::css::parse_css_content_string(&m.3.value);
+                }
+                (m.3, true)
+            })
+            .collect();
+        let mut s = parent.inherit();
+        style::apply_with_origin(&mut s, parent, self.root_font, &decls, false);
+        Some((s, content))
     }
 
     fn link(&mut self, el: &scraper::ElementRef) -> Option<u32> {
@@ -1024,14 +1160,30 @@ impl Builder<'_> {
                 if href.contains("://") || href.starts_with("mailto:") {
                     return None;
                 }
+                let frag = epub::fragment(href);
                 let path = if href.starts_with('#') {
                     path.clone()
                 } else {
                     epub::resolve(base, href)
                 };
+                let is_noteref_attr = el.value().attrs().any(|(k, v)| {
+                    (k.contains("type") && v.split_whitespace().any(|t| t == "noteref"))
+                        || (k == "role" && v.split_whitespace().any(|t| t == "doc-noteref"))
+                });
+                let is_fn_class = el.value().classes().any(|c| {
+                    let cl = c.to_ascii_lowercase();
+                    cl.contains("footnote") || cl.contains("endnote") || cl.contains("noteref")
+                });
+                let inside_sup = el.ancestors().skip(1).take(2).any(|a| {
+                    a.value()
+                        .as_element()
+                        .is_some_and(|ae| ae.name() == "sup")
+                });
+                let footnote = frag.is_some() && (is_noteref_attr || is_fn_class || inside_sup);
                 LinkTarget::Chapter {
                     path,
-                    fragment: epub::fragment(href),
+                    fragment: frag,
+                    footnote,
                 }
             }
             Source::Popup { .. } => LinkTarget::Lookup(lookup_query(href)?),
@@ -1046,6 +1198,10 @@ impl Builder<'_> {
         if let Some(id) = &id {
             self.anchors
                 .push((id.clone(), self.text_len, self.han_seen));
+        }
+        let is_list_container = matches!(el.value().name(), "ul" | "ol" | "menu" | "dir");
+        if is_list_container {
+            self.list_depth = self.list_depth.saturating_add(1);
         }
         let list = style.display == Display::ListItem;
         let marker_style = style.list_style;
@@ -1067,6 +1223,21 @@ impl Builder<'_> {
         };
         let heading = matches!(el.value().name(), "h1" | "h2" | "h3" | "h4" | "h5" | "h6");
         let not_counted = uncounted(el.value());
+        let elem_lang = el
+            .value()
+            .attr("xml:lang")
+            .or_else(|| el.value().attr("lang"))
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        let is_footnote = el.value().name() == "aside"
+            && el.value().attrs().any(|(k, v)| {
+                (k.contains("type")
+                    && v.split_whitespace()
+                        .any(|t| t == "footnote" || t == "rearnote"))
+                    || (k == "role"
+                        && v.split_whitespace()
+                            .any(|t| t == "doc-footnote" || t == "doc-endnote"))
+            });
         let mut block = Block {
             style: sid,
             kind: BlockKind::Flow,
@@ -1076,6 +1247,9 @@ impl Builder<'_> {
             heading,
             paragraph: el.value().name() == "p",
             uncounted: not_counted,
+            lang: elem_lang,
+            is_footnote,
+            list_depth: self.list_depth,
         };
         self.uncounted += not_counted as u32;
         let mut run = Run::default();
@@ -1092,18 +1266,32 @@ impl Builder<'_> {
             link = Some(l);
         }
         if list && marker_style != ListStyle::None {
-            let marker = match marker_style {
-                ListStyle::Decimal => {
-                    let n = el
-                        .prev_siblings()
-                        .filter_map(scraper::ElementRef::wrap)
-                        .filter(|e| e.value().name() == "li")
-                        .count()
-                        + 1;
-                    format!("{n}. ")
+            let parent_ol = el
+                .parent()
+                .and_then(scraper::ElementRef::wrap)
+                .filter(|p| p.value().name() == "ol");
+            let eff_style = if let Some(ol) = parent_ol {
+                match ol.value().attr("type") {
+                    Some("a") => ListStyle::LowerAlpha,
+                    Some("A") => ListStyle::UpperAlpha,
+                    Some("i") => ListStyle::LowerRoman,
+                    Some("I") => ListStyle::UpperRoman,
+                    Some("1") => ListStyle::Decimal,
+                    _ => marker_style,
                 }
-                _ => "• ".to_owned(),
+            } else {
+                marker_style
             };
+            let start_num = parent_ol
+                .and_then(|ol| ol.value().attr("start"))
+                .and_then(|s| s.trim().parse::<usize>().ok())
+                .unwrap_or(1);
+            let idx = el
+                .prev_siblings()
+                .filter_map(scraper::ElementRef::wrap)
+                .filter(|e| e.value().name() == "li")
+                .count();
+            let marker = format_list_marker(eff_style, start_num + idx);
             run.items.push(Inline::Text {
                 text: marker,
                 style: sid,
@@ -1113,10 +1301,114 @@ impl Builder<'_> {
             run.last = Some(' ');
             run.marker = run.items.len();
         }
+        // Static `::before` content (e.g. decorative rules, quotation marks).
+        if let Some((before_st, Some(text))) = self.compute_pseudo(el, &style, &self.author.before)
+            && !text.is_empty()
+        {
+            let bsid = self.push(before_st);
+            run.text(&text, bsid, style.white_space, link);
+        }
         self.children(el, &style, sid, &mut block, &mut run, link);
+        // Static `::after` content.
+        if let Some((after_st, Some(text))) = self.compute_pseudo(el, &style, &self.author.after)
+            && !text.is_empty()
+        {
+            let asid = self.push(after_st);
+            run.text(&text, asid, style.white_space, link);
+        }
         self.flush(&mut block, &mut run);
+        // Apply `::first-letter` rule to the first typographic letter of this block.
+        if let Some((fl_style, _)) = self.compute_pseudo(el, &style, &self.author.first_letter) {
+            let fl_sid = self.push(fl_style);
+            apply_first_letter(&mut block.children, fl_sid);
+        }
         self.uncounted -= not_counted as u32;
+        if is_list_container {
+            self.list_depth = self.list_depth.saturating_sub(1);
+        }
         block
+    }
+
+    /// Build a structured `BlockKind::Table` from an HTML `<table>` / `display: table`.
+    fn table_block(&mut self, el: &scraper::ElementRef, style: Style) -> Block {
+        let id = el.value().id().map(str::to_owned);
+        if let Some(id) = &id {
+            self.anchors
+                .push((id.clone(), self.text_len, self.han_seen));
+        }
+        let sid = self.push(style.clone());
+        let mut rows = Vec::new();
+        self.collect_table_rows(el, &style, &mut rows);
+        Block {
+            style: sid,
+            kind: BlockKind::Table(TableData { rows }),
+            children: Vec::new(),
+            id,
+            spoiler: None,
+            heading: false,
+            paragraph: false,
+            uncounted: uncounted(el.value()),
+            lang: None,
+            is_footnote: false,
+            list_depth: self.list_depth,
+        }
+    }
+
+    fn collect_table_rows(
+        &mut self,
+        el: &scraper::ElementRef,
+        parent: &Style,
+        rows: &mut Vec<TableRow>,
+    ) {
+        for node in el.children() {
+            let Some(c) = scraper::ElementRef::wrap(node) else {
+                continue;
+            };
+            let cname = c.value().name();
+            if matches!(cname, "colgroup" | "col" | "caption") {
+                continue;
+            }
+            let cst = self.compute(&c, parent);
+            if cst.display == Display::None {
+                continue;
+            }
+            if cname == "tr" || cst.display == Display::TableRow {
+                let mut cells = Vec::new();
+                for cell_node in c.children() {
+                    let Some(cell_el) = scraper::ElementRef::wrap(cell_node) else {
+                        continue;
+                    };
+                    let cell_st = self.compute(&cell_el, &cst);
+                    if cell_st.display == Display::None {
+                        continue;
+                    }
+                    let is_cell = matches!(cell_el.value().name(), "td" | "th")
+                        || cell_st.display == Display::TableCell;
+                    if is_cell {
+                        let colspan = cell_el
+                            .value()
+                            .attr("colspan")
+                            .and_then(|s| s.trim().parse::<u16>().ok())
+                            .unwrap_or(1)
+                            .clamp(1, 16);
+                        let is_header = cell_el.value().name() == "th";
+                        let blk = self.block(&cell_el, cell_st);
+                        cells.push(TableCell {
+                            block: blk,
+                            colspan,
+                            is_header,
+                        });
+                    }
+                }
+                if !cells.is_empty() {
+                    rows.push(TableRow { cells });
+                }
+            } else if matches!(cname, "thead" | "tbody" | "tfoot")
+                || cst.display == Display::TableRowGroup
+            {
+                self.collect_table_rows(&c, &cst, rows);
+            }
+        }
     }
 
     fn flush(&mut self, block: &mut Block, run: &mut Run) {
@@ -1192,6 +1484,9 @@ impl Builder<'_> {
                             heading: false,
                             paragraph: false,
                             uncounted: false,
+                            lang: None,
+                            is_footnote: false,
+                            list_depth: self.list_depth,
                         }));
                     } else {
                         run.atomic(Inline::Image {
@@ -1222,7 +1517,58 @@ impl Builder<'_> {
                         heading: false,
                         paragraph: false,
                         uncounted: false,
+                        lang: None,
+                        is_footnote: false,
+                        list_depth: self.list_depth,
                     }));
+                    return;
+                }
+                // Inline vector SVG (EPUB 3.3 Core Media Type): serialize and rasterize via resvg.
+                let has_vector = el.descendants().filter_map(scraper::ElementRef::wrap).any(|e| {
+                    matches!(
+                        e.value().name(),
+                        "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" | "text"
+                    )
+                });
+                if has_vector {
+                    let key = format!("__inline_svg__/{}.svg", self.inline_svgs.len());
+                    let raw_svg = el.html();
+                    self.inline_svgs.insert(key.clone(), raw_svg);
+                    let num = |a: &str| {
+                        el.value()
+                            .attr(a)
+                            .and_then(|x| x.trim_end_matches("px").parse::<f32>().ok())
+                    };
+                    let img = Img {
+                        path: key,
+                        attr_w: num("width"),
+                        attr_h: num("height"),
+                        fit_page: false,
+                    };
+                    let block_level = style.display != Display::Inline;
+                    let sid = self.push(style);
+                    if block_level {
+                        self.flush(block, run);
+                        block.children.push(Child::Block(Block {
+                            style: sid,
+                            kind: BlockKind::Image(img),
+                            children: Vec::new(),
+                            id: el.value().id().map(str::to_owned),
+                            spoiler: None,
+                            heading: false,
+                            paragraph: false,
+                            uncounted: false,
+                            lang: None,
+                            is_footnote: false,
+                            list_depth: self.list_depth,
+                        }));
+                    } else {
+                        run.atomic(Inline::Image {
+                            img,
+                            style: sid,
+                            link,
+                        });
+                    }
                 }
                 return;
             }
@@ -1238,7 +1584,32 @@ impl Builder<'_> {
                     heading: false,
                     paragraph: false,
                     uncounted: false,
+                    lang: None,
+                    is_footnote: false,
+                    list_depth: self.list_depth,
                 }));
+                return;
+            }
+            "q" => {
+                let sid = self.push(style.clone());
+                let (open_q, close_q) = if style.quotes_none {
+                    ("", "")
+                } else {
+                    match self.lang() {
+                        Lang::Fr => ("«\u{202F}", "\u{202F}»"),
+                        Lang::De => ("„", "“"),
+                        Lang::Ja => ("「", "」"),
+                        Lang::Zh => ("“", "”"),
+                        _ => ("“", "”"),
+                    }
+                };
+                if !open_q.is_empty() {
+                    run.text(open_q, sid, style.white_space, link);
+                }
+                self.children(el, &style, sid, block, run, link);
+                if !close_q.is_empty() {
+                    run.text(close_q, sid, style.white_space, link);
+                }
                 return;
             }
             "ruby" => {
@@ -1338,6 +1709,9 @@ impl Builder<'_> {
                 heading: false,
                 paragraph: false,
                 uncounted: false,
+                lang: None,
+                is_footnote: false,
+                list_depth: self.list_depth,
             };
             self.children(el, &style, sid, &mut scratch, &mut inner, link);
             // Content only; any blocks inside are flattened into the line.
@@ -1356,7 +1730,20 @@ impl Builder<'_> {
             });
             return;
         }
-        let is_block = matches!(style.display, Display::Block | Display::ListItem);
+        if name == "table" || style.display == Display::Table {
+            self.flush(block, run);
+            let tbl = self.table_block(el, style);
+            block.children.push(Child::Block(tbl));
+            return;
+        }
+        let is_block = matches!(
+            style.display,
+            Display::Block
+                | Display::ListItem
+                | Display::TableRowGroup
+                | Display::TableRow
+                | Display::TableCell
+        );
         if is_block {
             if run.marker > 0 && run.items.len() == run.marker {
                 self.lead = std::mem::take(&mut run.items);
@@ -1374,7 +1761,21 @@ impl Builder<'_> {
             }
             let link = self.link(el).or(link);
             let sid = self.push(style.clone());
+            if let Some((before_st, Some(text))) =
+                self.compute_pseudo(el, &style, &self.author.before)
+                && !text.is_empty()
+            {
+                let bsid = self.push(before_st);
+                run.text(&text, bsid, style.white_space, link);
+            }
             self.children(el, &style, sid, block, run, link);
+            if let Some((after_st, Some(text))) =
+                self.compute_pseudo(el, &style, &self.author.after)
+                && !text.is_empty()
+            {
+                let asid = self.push(after_st);
+                run.text(&text, asid, style.white_space, link);
+            }
         }
     }
 
@@ -1408,6 +1809,9 @@ impl Builder<'_> {
             heading: false,
             paragraph: false,
             uncounted: false,
+            lang: None,
+            is_footnote: false,
+            list_depth: self.list_depth,
         };
         let mut inner = Run::default();
         let mut has_summary = false;
@@ -1479,6 +1883,135 @@ impl Builder<'_> {
             fit_page,
         })
     }
+}
+
+/// Format an HTML list item marker according to CSS `list-style-type`.
+fn format_list_marker(style: ListStyle, n: usize) -> String {
+    match style {
+        ListStyle::None => String::new(),
+        ListStyle::Disc => "• ".to_owned(),
+        ListStyle::Circle => "◦ ".to_owned(),
+        ListStyle::Square => "▪ ".to_owned(),
+        ListStyle::Decimal => format!("{n}. "),
+        ListStyle::DecimalLeadingZero => format!("{n:02}. "),
+        ListStyle::LowerAlpha => format!("{}. ", to_alpha(n, false)),
+        ListStyle::UpperAlpha => format!("{}. ", to_alpha(n, true)),
+        ListStyle::LowerRoman => format!("{}. ", to_roman(n, false)),
+        ListStyle::UpperRoman => format!("{}. ", to_roman(n, true)),
+    }
+}
+
+fn to_alpha(mut n: usize, upper: bool) -> String {
+    if n == 0 {
+        return "0".to_owned();
+    }
+    let mut chars = Vec::new();
+    while n > 0 {
+        n -= 1;
+        let base = if upper { b'A' } else { b'a' };
+        chars.push((base + (n % 26) as u8) as char);
+        n /= 26;
+    }
+    chars.reverse();
+    chars.into_iter().collect()
+}
+
+fn to_roman(mut n: usize, upper: bool) -> String {
+    if n == 0 || n >= 4000 {
+        return n.to_string();
+    }
+    const TABLE: &[(usize, &str)] = &[
+        (1000, "M"),
+        (900, "CM"),
+        (500, "D"),
+        (400, "CD"),
+        (100, "C"),
+        (90, "XC"),
+        (50, "L"),
+        (40, "XL"),
+        (10, "X"),
+        (9, "IX"),
+        (5, "V"),
+        (4, "IV"),
+        (1, "I"),
+    ];
+    let mut out = String::new();
+    for &(val, sym) in TABLE {
+        while n >= val {
+            out.push_str(sym);
+            n -= val;
+        }
+    }
+    if upper {
+        out
+    } else {
+        out.to_ascii_lowercase()
+    }
+}
+
+/// Split the first typographic letter (plus any leading opening quote/bracket per
+/// CSS Pseudo-Elements 4) of a block's first text run into its own styled run.
+fn apply_first_letter(children: &mut [Child], fl_sid: StyleId) {
+    let Some(Child::Inline(items)) = children.first_mut() else {
+        return;
+    };
+    let Some(pos) = items
+        .iter()
+        .position(|it| matches!(it, Inline::Text { text, .. } if !text.trim().is_empty()))
+    else {
+        return;
+    };
+    let Inline::Text {
+        text,
+        style,
+        link,
+        src,
+    } = &items[pos]
+    else {
+        return;
+    };
+    let mut split_at = None;
+    let mut saw_letter = false;
+    for (idx, ch) in text.char_indices() {
+        if !saw_letter {
+            if ch.is_whitespace() || matches!(ch, '“' | '‘' | '«' | '„' | '"' | '\'' | '(' | '[' | '「' | '『') {
+                continue;
+            }
+            saw_letter = true;
+            split_at = Some(idx + ch.len_utf8());
+        } else {
+            break;
+        }
+    }
+    let Some(end) = split_at else {
+        return;
+    };
+    if end >= text.len() {
+        if let Inline::Text { style: s, .. } = &mut items[pos] {
+            *s = fl_sid;
+        }
+        return;
+    }
+    let head = text[..end].to_owned();
+    let tail = text[end..].to_owned();
+    let orig_style = *style;
+    let orig_link = *link;
+    let orig_src = *src;
+    items[pos] = Inline::Text {
+        text: head,
+        style: fl_sid,
+        link: orig_link,
+        src: orig_src,
+    };
+    items.insert(
+        pos + 1,
+        Inline::Text {
+            text: tail,
+            style: orig_style,
+            link: orig_link,
+            src: orig_src,
+        },
+    );
 }
 
 #[cfg(test)]

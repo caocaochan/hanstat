@@ -121,6 +121,13 @@ fn text_chapter_index(name: &str) -> Option<usize> {
         .checked_sub(1)
 }
 
+/// OCF font obfuscation algorithm declared in `META-INF/encryption.xml`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FontObfuscation {
+    Idpf,
+    Adobe,
+}
+
 pub struct Epub {
     files: Files,
     /// Lower-cased name → name in the archive (some books get the case wrong).
@@ -135,6 +142,11 @@ pub struct Epub {
     pub text_encoding: Option<&'static str>,
     /// Content documents in reading order (ZIP paths), linear ones only.
     pub spine: Vec<String>,
+    /// Non-linear spine documents (`linear="no"`): skipped during sequential paging
+    /// but still addressable via internal hyperlinks and footnote popups (EPUB RS 3.3 §3.3.4).
+    pub non_linear: Vec<String>,
+    /// EPUB 3 `<nav epub:type="landmarks">` / EPUB 2 `<guide>` entries (type → `(spine, fragment)`).
+    pub landmarks: HashMap<String, (usize, Option<String>)>,
     pub toc: Vec<TocEntry>,
     /// Imported from DuChinese (`urn:hanstat:duchinese:…`).
     pub duchinese: bool,
@@ -147,6 +159,10 @@ pub struct Epub {
     pub lang: Lang,
     /// EPUB 3 media overlay document keyed by its spine document.
     pub overlays: HashMap<String, String>,
+    /// Package unique identifier (for IDPF/Adobe OCF font deobfuscation).
+    unique_id: Option<String>,
+    /// Lower-cased ZIP path → font obfuscation algorithm (`META-INF/encryption.xml`).
+    obfuscated_fonts: HashMap<String, FontObfuscation>,
     entry_limit: Option<u64>,
 }
 
@@ -240,6 +256,8 @@ impl Epub {
             cover: None,
             text_encoding: None,
             spine: Vec::new(),
+            non_linear: Vec::new(),
+            landmarks: HashMap::new(),
             toc: Vec::new(),
             duchinese: false,
             duchinese_course: None,
@@ -247,10 +265,157 @@ impl Epub {
             duru: false,
             lang: Lang::Zh,
             overlays: HashMap::new(),
+            unique_id: None,
+            obfuscated_fonts: HashMap::new(),
             entry_limit,
         };
         epub.read_package(language)?;
+        epub.read_encryption();
         Ok(epub)
+    }
+
+    /// Read an image file from the archive, rasterizing `.svg` Core Media Type
+    /// resources to PNG bytes so both Android and Desktop can decode them uniformly.
+    pub fn read_image(&self, name: &str) -> Option<Vec<u8>> {
+        let raw = self.read(name)?;
+        if name.to_ascii_lowercase().ends_with(".svg") {
+            let text = extract::epub::decode_markup(&raw).0;
+            rasterize_svg_to_png(&text, 1280)
+        } else {
+            Some(raw)
+        }
+    }
+
+    /// Read an embedded font file (`@font-face`), applying OCF 3.3 IDPF or Adobe
+    /// deobfuscation if declared in `META-INF/encryption.xml`.
+    pub fn read_font(&self, name: &str) -> Option<Vec<u8>> {
+        let mut bytes = self.read(name)?;
+        let Some(&algo) = self.obfuscated_fonts.get(&name.to_lowercase()) else {
+            return Some(bytes);
+        };
+        let uid = self.unique_id.as_deref()?;
+        match algo {
+            FontObfuscation::Idpf => {
+                use sha1::{Digest, Sha1};
+                let cleaned: String = uid.chars().filter(|c| !c.is_whitespace()).collect();
+                let key = Sha1::digest(cleaned.as_bytes());
+                let limit = bytes.len().min(1040);
+                for (i, b) in bytes[..limit].iter_mut().enumerate() {
+                    *b ^= key[i % key.len()];
+                }
+            }
+            FontObfuscation::Adobe => {
+                // Adobe mangling strips `urn:uuid:` and non-hex chars into a 16-byte key.
+                let hex: String = uid
+                    .trim()
+                    .trim_start_matches("urn:uuid:")
+                    .chars()
+                    .filter(|c| c.is_ascii_hexdigit())
+                    .collect();
+                if hex.len() >= 32 {
+                    let mut key = [0u8; 16];
+                    for i in 0..16 {
+                        if let Ok(v) = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16) {
+                            key[i] = v;
+                        }
+                    }
+                    let limit = bytes.len().min(1024);
+                    for (i, b) in bytes[..limit].iter_mut().enumerate() {
+                        *b ^= key[i % 16];
+                    }
+                }
+            }
+        }
+        Some(bytes)
+    }
+
+    /// Extract plain-text footnote content for a target `(zip_path, fragment_id)` —
+    /// works for both linear chapters and `linear="no"` endnotes/footnotes files.
+    pub fn extract_footnote_text(&self, path: &str, fragment: &str) -> Option<String> {
+        let html = self.read_text(path)?;
+        let doc = scraper::Html::parse_document(&extract::html::expand_self_closing(&html));
+        let target = doc
+            .tree
+            .root()
+            .descendants()
+            .filter_map(scraper::ElementRef::wrap)
+            .find(|e| e.value().id() == Some(fragment))?;
+        // If the anchor is an empty `<a id="fn1"/>` or small inline marker inside a
+        // `<p>`, `<li>`, `<aside>`, or `<div>`, use that enclosing block's text.
+        let container = if matches!(target.value().name(), "a" | "span" | "sup") {
+            let own_text: String = target.text().collect();
+            if own_text.trim().len() < 12 {
+                target
+                    .ancestors()
+                    .filter_map(scraper::ElementRef::wrap)
+                    .find(|a| matches!(a.value().name(), "aside" | "li" | "p" | "div" | "dd"))
+                    .unwrap_or(target)
+            } else {
+                target
+            }
+        } else {
+            target
+        };
+        let mut out = String::new();
+        for t in container.text() {
+            let trimmed = t.trim();
+            if !trimmed.is_empty() {
+                if !out.is_empty() {
+                    out.push(' ');
+                }
+                out.push_str(trimmed);
+            }
+        }
+        let cleaned = extract::html::collapse(&out);
+        (!cleaned.is_empty()).then_some(cleaned)
+    }
+
+    /// Look up the spine index for a document path, including `linear="no"` documents
+    /// (which are indexed at `spine.len() + non_linear_idx`).
+    pub fn document_path(&self, index: usize) -> Option<&str> {
+        self.spine
+            .get(index)
+            .or_else(|| self.non_linear.get(index.checked_sub(self.spine.len())?))
+            .map(String::as_str)
+    }
+
+    /// All document paths (linear spine followed by non-linear spine) for link resolution.
+    pub fn all_document_paths(&self) -> Vec<String> {
+        let mut all = self.spine.clone();
+        all.extend(self.non_linear.iter().cloned());
+        all
+    }
+
+    fn read_encryption(&mut self) {
+        let Some(enc) = self.read_text("META-INF/encryption.xml") else {
+            return;
+        };
+        let Ok(doc) = roxmltree::Document::parse_with_options(&enc, xml_opts()) else {
+            return;
+        };
+        for ed in doc
+            .descendants()
+            .filter(|n| n.tag_name().name() == "EncryptedData")
+        {
+            let algo = ed
+                .descendants()
+                .find(|n| n.tag_name().name() == "EncryptionMethod")
+                .and_then(|n| n.attribute("Algorithm"))
+                .and_then(|a| match a {
+                    "http://www.idpf.org/2008/embedding" => Some(FontObfuscation::Idpf),
+                    "http://ns.adobe.com/pdf/enc#RC" => Some(FontObfuscation::Adobe),
+                    _ => None,
+                });
+            let uri = ed
+                .descendants()
+                .find(|n| n.tag_name().name() == "CipherReference")
+                .and_then(|n| n.attribute("URI"));
+            if let (Some(algo), Some(uri)) = (algo, uri) {
+                let decoded = percent_encoding::percent_decode_str(uri).decode_utf8_lossy();
+                self.obfuscated_fonts
+                    .insert(decoded.trim_start_matches('/').to_lowercase(), algo);
+            }
+        }
     }
 
     /// A file of the archive by its full path.
@@ -392,6 +557,8 @@ impl Epub {
             cover: None,
             text_encoding: Some(decoded_as.name()),
             spine,
+            non_linear: Vec::new(),
+            landmarks: HashMap::new(),
             toc,
             duchinese: false,
             duchinese_course: None,
@@ -399,6 +566,8 @@ impl Epub {
             duru: false,
             lang,
             overlays: HashMap::new(),
+            unique_id: None,
+            obfuscated_fonts: HashMap::new(),
             entry_limit: None,
         })
     }
@@ -408,6 +577,14 @@ impl Epub {
             let real = self.names.get(&name.to_lowercase())?;
             let chapter = tb.chapters.get(text_chapter_index(real)?)?;
             return Some(chapter_xhtml(&tb.title, chapter));
+        }
+        // EPUB 3.3 Core Media Type: standalone SVG spine documents wrap cleanly as an image page.
+        if name.to_ascii_lowercase().ends_with(".svg") {
+            let base = dir_of(name);
+            let rel = name.strip_prefix(base).unwrap_or(name);
+            return Some(format!(
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><body><svg viewBox=\"0 0 100 100\"><image href=\"{rel}\"/></svg></body></html>"
+            ));
         }
         self.read(name).map(|b| extract::epub::decode_markup(&b).0)
     }
@@ -453,22 +630,35 @@ impl Epub {
             .take(12)
             .map(str::to_owned)
             .collect();
+        let uid_attr = doc
+            .root_element()
+            .attribute("unique-identifier")
+            .map(str::to_owned);
         for identifier in doc
             .descendants()
             .filter(|n| {
                 n.tag_name().name() == "identifier"
                     && n.ancestors().any(|a| a.tag_name().name() == "metadata")
             })
-            .filter_map(|n| n.text().map(str::trim))
         {
-            if let Some(parsed) = parse_duchinese_urn(identifier) {
+            let Some(text) = identifier.text().map(str::trim) else {
+                continue;
+            };
+            if self.unique_id.is_none()
+                || uid_attr
+                    .as_deref()
+                    .is_some_and(|want| identifier.attribute("id") == Some(want))
+            {
+                self.unique_id = Some(text.to_owned());
+            }
+            if let Some(parsed) = parse_duchinese_urn(text) {
                 self.duchinese = true;
                 self.duchinese_course = Some(parsed);
             } else {
-                self.duchinese |= identifier.starts_with(DUCHINESE_ID_PREFIX);
+                self.duchinese |= text.starts_with(DUCHINESE_ID_PREFIX);
             }
-            self.slow_chinese |= identifier.starts_with(SLOW_CHINESE_ID_PREFIX);
-            self.duru |= identifier.contains("두루책방") || identifier.contains("see-art.org");
+            self.slow_chinese |= text.starts_with(SLOW_CHINESE_ID_PREFIX);
+            self.duru |= text.contains("두루책방") || text.contains("see-art.org");
         }
         for meta_text in doc
             .descendants()
@@ -526,13 +716,31 @@ impl Epub {
             .descendants()
             .filter(|n| n.tag_name().name() == "itemref")
         {
-            if n.attribute("linear") == Some("no") {
+            let Some((path, mt, _)) = n.attribute("idref").and_then(|id| manifest.get(id)) else {
+                continue;
+            };
+            let is_content = mt.contains("html") || *mt == "image/svg+xml" || mt.is_empty();
+            if !is_content {
                 continue;
             }
-            if let Some((path, mt, _)) = n.attribute("idref").and_then(|id| manifest.get(id))
-                && (mt.contains("html") || mt.is_empty())
+            if n.attribute("linear") == Some("no") {
+                if !self.non_linear.contains(path) {
+                    self.non_linear.push(path.clone());
+                }
+                continue;
+            }
+            self.spine.push(path.clone());
+        }
+        // Also keep any other HTML documents from the manifest (e.g. unspined footnotes)
+        // in `non_linear` so internal hyperlinks can still resolve them, excluding the nav doc.
+        for (path, mt, props) in manifest.values() {
+            let is_nav = props.split_whitespace().any(|p| p == "nav");
+            if mt.contains("html")
+                && !is_nav
+                && !self.spine.contains(path)
+                && !self.non_linear.contains(path)
             {
-                self.spine.push(path.clone());
+                self.non_linear.push(path.clone());
             }
         }
         if self.spine.is_empty() {
@@ -571,7 +779,26 @@ impl Epub {
         if let Some(nav) = nav
             && let Some(text) = self.read_text(&nav)
         {
-            toc = nav_toc(&text, dir_of(&nav), &index);
+            let nav_base = dir_of(&nav);
+            toc = nav_toc(&text, nav_base, &index);
+            self.landmarks = nav_landmarks(&text, nav_base, &index);
+        }
+        if self.landmarks.is_empty() {
+            for r in doc
+                .descendants()
+                .filter(|n| n.tag_name().name() == "reference" && n.ancestors().any(|a| a.tag_name().name() == "guide"))
+            {
+                if let (Some(kind), Some(href)) = (r.attribute("type"), r.attribute("href")) {
+                    let resolved = resolve(base, href);
+                    if let Some(&sp) = index.get(resolved.as_str()) {
+                        let key = match kind.to_ascii_lowercase().as_str() {
+                            "text" | "start" => "bodymatter".to_owned(),
+                            other => other.to_owned(),
+                        };
+                        self.landmarks.entry(key).or_insert((sp, fragment(href)));
+                    }
+                }
+            }
         }
         if toc.is_empty() {
             let ncx = spine_node
@@ -761,6 +988,72 @@ pub fn fragment(href: &str) -> Option<String> {
             .decode_utf8_lossy()
             .into_owned()
     })
+}
+
+/// Rasterize an SVG XML document (inline `<svg>` or standalone `.svg` file)
+/// to PNG bytes bounded to `max_dim` on its longest side.
+pub fn rasterize_svg_to_png(svg_xml: &str, max_dim: u32) -> Option<Vec<u8>> {
+    let opt = resvg::usvg::Options::default();
+    let tree = resvg::usvg::Tree::from_str(svg_xml, &opt).ok()?;
+    let sz = tree.size();
+    let w = sz.width();
+    let h = sz.height();
+    if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
+        return None;
+    }
+    let scale = (max_dim as f32 / w.max(h)).clamp(0.1, 4.0);
+    let pw = (w * scale).round().clamp(1.0, max_dim as f32) as u32;
+    let ph = (h * scale).round().clamp(1.0, max_dim as f32) as u32;
+    let mut pixmap = tiny_skia::Pixmap::new(pw, ph)?;
+    let transform = tiny_skia::Transform::from_scale(pw as f32 / w, ph as f32 / h);
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
+    pixmap.encode_png().ok()
+}
+
+/// EPUB 3 navigation document: `<nav epub:type="landmarks">`.
+fn nav_landmarks(
+    text: &str,
+    base: &str,
+    index: &HashMap<&str, usize>,
+) -> HashMap<String, (usize, Option<String>)> {
+    let doc = scraper::Html::parse_document(&extract::html::expand_self_closing(text));
+    let mut out = HashMap::new();
+    let Some(nav) = doc
+        .tree
+        .root()
+        .descendants()
+        .filter_map(scraper::ElementRef::wrap)
+        .find(|e| {
+            e.value().name() == "nav"
+                && e.value()
+                    .attrs()
+                    .any(|(k, v)| k.contains("type") && v.split_whitespace().any(|t| t == "landmarks"))
+        })
+    else {
+        return out;
+    };
+    for a in nav
+        .descendants()
+        .filter_map(scraper::ElementRef::wrap)
+        .filter(|e| e.value().name() == "a")
+    {
+        let Some(href) = a.value().attr("href") else {
+            continue;
+        };
+        let resolved = resolve(base, href);
+        let Some(&sp) = index.get(resolved.as_str()) else {
+            continue;
+        };
+        for (k, v) in a.value().attrs() {
+            if k.contains("type") {
+                for tok in v.split_whitespace() {
+                    out.entry(tok.to_ascii_lowercase())
+                        .or_insert((sp, fragment(href)));
+                }
+            }
+        }
+    }
+    out
 }
 
 /// EPUB 3 navigation document: the `toc` nav's nested lists.

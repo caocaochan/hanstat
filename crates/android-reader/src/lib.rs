@@ -234,6 +234,8 @@ pub struct BookInfo {
     pub text_encoding: Option<String>,
     pub chapter_count: u32,
     pub contents: Vec<ContentsEntry>,
+    /// Spine index of the EPUB 3 `bodymatter` / EPUB 2 `start` landmark, if declared.
+    pub bodymatter_spine: Option<u32>,
 }
 
 #[derive(uniffi::Record)]
@@ -268,6 +270,15 @@ pub struct ReaderImage {
     pub max_width_pct: f32,
     /// CSS float: 0 = none, 1 = left, 2 = right.
     pub float_side: u8,
+    /// Enclosing block's horizontal alignment (`text-align`).
+    pub align: TextAlign,
+    /// Vertical space before this standalone image (base units & % of width).
+    pub space_before: f32,
+    pub space_before_pct: f32,
+    /// Keep-together group ID (`break-inside: avoid` / `<figure>`), 0 = none.
+    pub keep_group: u32,
+    /// Hint to invert dark-on-transparent line-art images on dark themes.
+    pub filter_invert: bool,
 }
 
 /// How the book's CSS sets a run of text (the desktop reader draws the same).
@@ -288,6 +299,8 @@ pub struct TextLook {
     pub underline: bool,
     /// `text-decoration-style: wavy` (CLREQ §5.2 书名号甲式).
     pub underline_wavy: bool,
+    /// `text-decoration: overline`.
+    pub overline: bool,
     pub strike: bool,
     /// CSS `text-emphasis`: "" = none, "\u{0001}" = auto filled, "\u{0002}" = auto open, else mark.
     pub emphasis: String,
@@ -299,12 +312,14 @@ pub struct TextLook {
     pub emphasis_left: bool,
     /// CSS `vertical-align`: 0 = baseline, 1 = super, 2 = sub.
     pub valign: u8,
-    /// CSS `font-family` slot: 0 = default, 1 = serif, 2 = sans, 3 = kai.
+    /// CSS `font-family` slot: 0 = default, 1 = serif, 2 = sans, 3 = kai, 4 = mono, 5 = cursive.
     pub family: u8,
     /// CSS `text-combine-upright` (tate-chu-yoko in vertical text).
     pub combine: bool,
     /// CSS `font-variant: small-caps` / `font-variant-caps: small-caps`.
     pub small_caps: bool,
+    /// CSS `text-transform`: 0 = none, 1 = uppercase, 2 = lowercase, 3 = capitalize, 4 = full-width.
+    pub text_transform: u8,
 }
 
 impl Default for TextLook {
@@ -326,6 +341,7 @@ impl TextLook {
             background: l.background,
             underline: l.underline,
             underline_wavy: l.underline_wavy,
+            overline: l.overline,
             strike: l.strike,
             emphasis: l.emphasis.clone(),
             emphasis_color: l.emphasis_color,
@@ -335,6 +351,7 @@ impl TextLook {
             family: l.family,
             combine: l.combine,
             small_caps: l.small_caps,
+            text_transform: l.text_transform,
         };
         to_core(self).same(&to_core(other))
     }
@@ -362,6 +379,7 @@ impl From<hanstat_reading_core::chapter::TextLook> for TextLook {
             background: l.background,
             underline: l.underline,
             underline_wavy: l.underline_wavy,
+            overline: l.overline,
             strike: l.strike,
             emphasis: l.emphasis,
             emphasis_color: l.emphasis_color,
@@ -371,6 +389,7 @@ impl From<hanstat_reading_core::chapter::TextLook> for TextLook {
             family: l.family,
             combine: l.combine,
             small_caps: l.small_caps,
+            text_transform: l.text_transform,
         }
     }
 }
@@ -398,6 +417,11 @@ impl From<hanstat_reading_core::chapter::ReaderImage> for ReaderImage {
             height_pct: i.height_pct,
             max_width_pct: i.max_width_pct,
             float_side: i.float_side,
+            align: i.align.into(),
+            space_before: i.space_before,
+            space_before_pct: i.space_before_pct,
+            keep_group: i.keep_group,
+            filter_invert: i.filter_invert,
         }
     }
 }
@@ -414,6 +438,8 @@ impl From<hanstat_reading_core::chapter::ReaderRule> for ReaderRule {
             space_before_pct: r.space_before_pct,
             inset_start: r.inset_start,
             inset_end: r.inset_end,
+            inset_start_pct: r.inset_start_pct,
+            inset_end_pct: r.inset_end_pct,
         }
     }
 }
@@ -425,6 +451,7 @@ impl From<hanstat_reading_core::chapter::ChapterLink> for ChapterLink {
             end: l.end,
             spine: l.spine,
             fragment: l.fragment,
+            footnote: l.footnote,
         }
     }
 }
@@ -439,14 +466,60 @@ impl From<hanstat_reading_core::chapter::StyledRun> for StyledRun {
     }
 }
 
+impl From<hanstat_reading_core::chapter::ReaderTableCell> for ReaderTableCell {
+    fn from(c: hanstat_reading_core::chapter::ReaderTableCell) -> Self {
+        Self {
+            text: c.text,
+            utf16_start: c.utf16_start,
+            utf16_end: c.utf16_end,
+            colspan: c.colspan,
+            is_header: c.is_header,
+            align: c.align.into(),
+            look: c.look.into(),
+            runs: c.runs.into_iter().map(Into::into).collect(),
+            background: c.background,
+            border_color: c.border_color,
+            border_width: c.border_width,
+        }
+    }
+}
+
+impl From<hanstat_reading_core::chapter::ReaderTableRow> for ReaderTableRow {
+    fn from(r: hanstat_reading_core::chapter::ReaderTableRow) -> Self {
+        Self {
+            cells: r.cells.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<hanstat_reading_core::chapter::ReaderTable> for ReaderTable {
+    fn from(t: hanstat_reading_core::chapter::ReaderTable) -> Self {
+        Self {
+            offset: t.offset,
+            end_offset: t.end_offset,
+            space_before: t.space_before,
+            space_before_pct: t.space_before_pct,
+            inset_start: t.inset_start,
+            inset_end: t.inset_end,
+            inset_start_pct: t.inset_start_pct,
+            inset_end_pct: t.inset_end_pct,
+            keep_group: t.keep_group,
+            border_color: t.border_color,
+            rows: t.rows.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
 impl From<hanstat_reading_core::chapter::ParagraphStyle> for ParagraphStyle {
     fn from(p: hanstat_reading_core::chapter::ParagraphStyle) -> Self {
         Self {
             start: p.start,
             heading: p.heading,
             align: p.align.into(),
+            justify: p.justify,
             indent: p.indent,
             indent_em: p.indent_em,
+            indent_pct: p.indent_pct,
             own_indent: p.own_indent,
             word_break: p.word_break,
             quote: p.quote,
@@ -459,6 +532,8 @@ impl From<hanstat_reading_core::chapter::ParagraphStyle> for ParagraphStyle {
             reader_gap: p.reader_gap,
             inset_start: p.inset_start,
             inset_end: p.inset_end,
+            inset_start_pct: p.inset_start_pct,
+            inset_end_pct: p.inset_end_pct,
             uncounted: p.uncounted,
             break_after: p.break_after,
             background: p.background,
@@ -471,6 +546,12 @@ impl From<hanstat_reading_core::chapter::ParagraphStyle> for ParagraphStyle {
             pad_top: p.pad_top,
             pad_bottom: p.pad_bottom,
             list_item: p.list_item,
+            list_depth: p.list_depth,
+            box_id: p.box_id,
+            keep_group: p.keep_group,
+            drop_cap_chars: p.drop_cap_chars,
+            drop_cap_lines: p.drop_cap_lines,
+            lang: p.lang,
         }
     }
 }
@@ -490,9 +571,14 @@ pub struct ParagraphStyle {
     pub start: u32,
     pub heading: bool,
     pub align: TextAlign,
+    /// Whether this paragraph is eligible for full justification (`false` for explicit
+    /// ragged-left verses, letters, lists, captions, or headings).
+    pub justify: bool,
     pub indent: bool,
     /// Exact CSS `text-indent` in em (may be negative for hanging indents; 0 when unset).
     pub indent_em: f32,
+    /// Percentage CSS `text-indent` as a fraction of the containing width.
+    pub indent_pct: f32,
     /// Whether the book explicitly set CSS `text-indent` (including `text-indent: 0`).
     pub own_indent: bool,
     /// CSS `word-break`: 0 = auto/unset, 1 = keep-all (Words), 2 = break-all (Syllables).
@@ -516,6 +602,9 @@ pub struct ParagraphStyle {
     /// the reader's text size.
     pub inset_start: f32,
     pub inset_end: f32,
+    /// Percentage side margins/padding as a fraction of page width.
+    pub inset_start_pct: f32,
+    pub inset_end_pct: f32,
     /// Shown but never counted (an author's note, `Block::uncounted`):
     /// reading stats leave its letters out.
     pub uncounted: bool,
@@ -537,6 +626,18 @@ pub struct ParagraphStyle {
     pub pad_bottom: f32,
     /// HTML `<li>` (`Display::ListItem`).
     pub list_item: bool,
+    /// List nesting depth (`0` outside lists, `1+` inside `<ul>`/`<ol>`).
+    pub list_depth: u8,
+    /// Shared ID for consecutive paragraphs inside the same bordered/shaded box (0 = none).
+    pub box_id: u32,
+    /// Keep-together group ID (`break-inside: avoid` / `<figure>`), 0 = none.
+    pub keep_group: u32,
+    /// Floated drop-cap character count at the start of the paragraph (0 = none).
+    pub drop_cap_chars: u8,
+    /// Number of lines the drop cap spans (typically 2 or 3; 0 = none).
+    pub drop_cap_lines: u8,
+    /// Optional per-element language tag (`xml:lang` / `lang`).
+    pub lang: Option<String>,
 }
 
 /// An internal `<a href>` link inside a chapter pointing to another chapter or footnote anchor.
@@ -547,6 +648,8 @@ pub struct ChapterLink {
     pub end: u32,
     pub spine: u32,
     pub fragment: Option<String>,
+    /// True for EPUB 3 `noteref` / superscript footnote references.
+    pub footnote: bool,
 }
 
 /// A horizontal rule (`<hr>`).
@@ -566,6 +669,43 @@ pub struct ReaderRule {
     pub space_before_pct: f32,
     pub inset_start: f32,
     pub inset_end: f32,
+    pub inset_start_pct: f32,
+    pub inset_end_pct: f32,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct ReaderTableCell {
+    pub text: String,
+    pub utf16_start: u32,
+    pub utf16_end: u32,
+    pub colspan: u16,
+    pub is_header: bool,
+    pub align: TextAlign,
+    pub look: TextLook,
+    pub runs: Vec<StyledRun>,
+    pub background: Option<u32>,
+    pub border_color: Option<u32>,
+    pub border_width: f32,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct ReaderTableRow {
+    pub cells: Vec<ReaderTableCell>,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct ReaderTable {
+    pub offset: u32,
+    pub end_offset: u32,
+    pub space_before: f32,
+    pub space_before_pct: f32,
+    pub inset_start: f32,
+    pub inset_end: f32,
+    pub inset_start_pct: f32,
+    pub inset_end_pct: f32,
+    pub keep_group: u32,
+    pub border_color: Option<u32>,
+    pub rows: Vec<ReaderTableRow>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -585,6 +725,8 @@ pub struct ChapterSource {
     pub images: Vec<ReaderImage>,
     /// Horizontal rules (`<hr>`) and where they appear.
     pub rules: Vec<ReaderRule>,
+    /// Structured HTML / CSS tables and where they appear.
+    pub tables: Vec<ReaderTable>,
     /// Per-paragraph layout conventions mapped by UTF-16 start offset.
     pub paragraphs: Vec<ParagraphStyle>,
     /// Spoiler/translation ranges (UTF-16 offsets, e.g. DuChinese English translations).
@@ -741,6 +883,11 @@ impl ReaderBook {
                     fragment: entry.fragment.clone(),
                 })
                 .collect(),
+            bodymatter_spine: self
+                .epub
+                .landmarks
+                .get("bodymatter")
+                .map(|(sp, _)| *sp as u32),
         }
     }
 
@@ -748,11 +895,31 @@ impl ReaderBook {
         self.epub
             .cover
             .as_deref()
-            .and_then(|path| self.epub.read(path))
+            .and_then(|path| self.epub.read_image(path))
     }
 
     pub fn image(&self, path: String) -> Option<Vec<u8>> {
-        self.epub.read(&path)
+        if path.starts_with("__inline_svg__/") {
+            let cache = self.cache.lock().ok()?;
+            for entry in cache.entries.iter().rev() {
+                if let Some(svg) = entry.tree.inline_svgs.get(&path) {
+                    return hanstat_reading_core::epub::rasterize_svg_to_png(svg, 1280);
+                }
+            }
+            return None;
+        }
+        self.epub.read_image(&path)
+    }
+
+    pub fn font(&self, path: String) -> Option<Vec<u8>> {
+        self.epub.read_font(&path)
+    }
+
+    /// Extract plain-text footnote content for a target `(spine, fragment)` — works for
+    /// both linear chapters and `linear="no"` footnote/endnote documents.
+    pub fn footnote_text(&self, spine: u32, fragment: String) -> Option<String> {
+        let path = self.epub.document_path(spine as usize)?;
+        self.epub.extract_footnote_text(path, &fragment)
     }
 
     pub fn fragment_offset(
@@ -780,12 +947,12 @@ impl ReaderBook {
     }
 
     pub fn chapter(&self, spine: u32) -> Result<ChapterSource, ReaderError> {
-        let spine_paths = &self.epub.spine;
+        let all_paths = self.epub.all_document_paths();
         self.with_chapter(spine, |path, chapter| {
             let annotations = hanstat_reading_core::chapter::ChapterDetails::build(
                 &chapter.tree,
                 &chapter.offsets,
-                spine_paths,
+                &all_paths,
             );
             let mut text: String = chapter.tree.chars.iter().collect();
             let original = self
@@ -812,6 +979,7 @@ impl ReaderBook {
                 ruby: annotations.ruby.into_iter().map(Into::into).collect(),
                 images: annotations.images.into_iter().map(Into::into).collect(),
                 rules: annotations.rules.into_iter().map(Into::into).collect(),
+                tables: annotations.tables.into_iter().map(Into::into).collect(),
                 paragraphs: annotations.paragraphs.into_iter().map(Into::into).collect(),
                 spoiler_ranges,
                 links: annotations.links.into_iter().map(Into::into).collect(),

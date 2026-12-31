@@ -22,12 +22,34 @@ pub struct Rule {
     pub decls: Arc<[Decl]>,
 }
 
+/// An `@font-face` declaration extracted from an EPUB stylesheet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FontFaceRule {
+    pub family: String,
+    /// Resolved ZIP path of the first usable font file (`ttf`/`otf`/`woff`/`woff2`).
+    pub path: String,
+    pub bold: bool,
+    pub italic: bool,
+}
+
+/// Pseudo-element rule (`::first-letter`, `::before`, `::after`).
+pub struct PseudoRule {
+    pub selector: scraper::Selector,
+    pub specificity: u32,
+    pub order: u32,
+    pub decls: Arc<[Decl]>,
+}
+
 /// The rules of a document, indexed by the rightmost compound selector's
 /// id, first class or type, so an element is only matched against rules that
 /// can apply to it.
 #[derive(Default)]
 pub struct RuleSet {
     pub rules: Vec<Rule>,
+    pub first_letter: Vec<PseudoRule>,
+    pub before: Vec<PseudoRule>,
+    pub after: Vec<PseudoRule>,
+    pub font_faces: Vec<FontFaceRule>,
     by_id: HashMap<String, Vec<u32>>,
     by_class: HashMap<String, Vec<u32>>,
     by_tag: HashMap<String, Vec<u32>>,
@@ -41,11 +63,52 @@ enum Key {
     Any,
 }
 
+/// Strip a trailing `::first-letter`, `:first-letter`, `::before`, `:before`,
+/// `::after`, or `:after` pseudo-element from a selector.
+fn split_pseudo_element(sel: &str) -> (&str, Option<&'static str>) {
+    let lower = sel.to_ascii_lowercase();
+    for (suffix, kind) in [
+        ("::first-letter", "first-letter"),
+        (":first-letter", "first-letter"),
+        ("::before", "before"),
+        (":before", "before"),
+        ("::after", "after"),
+        (":after", "after"),
+    ] {
+        if lower.ends_with(suffix) {
+            let base = sel[..sel.len() - suffix.len()].trim();
+            if !base.is_empty() {
+                return (base, Some(kind));
+            }
+        }
+    }
+    (sel, None)
+}
+
 impl RuleSet {
     pub fn add(&mut self, selector_text: &str, decls: Arc<[Decl]>, order: u32) {
         for sel in split_top(selector_text, ',') {
             let sel = sel.trim();
             if sel.is_empty() {
+                continue;
+            }
+            let (base_sel, pseudo) = split_pseudo_element(sel);
+            if let Some(kind) = pseudo {
+                let Ok(selector) = scraper::Selector::parse(base_sel) else {
+                    continue;
+                };
+                let rule = PseudoRule {
+                    selector,
+                    specificity: specificity(sel),
+                    order,
+                    decls: decls.clone(),
+                };
+                match kind {
+                    "first-letter" => self.first_letter.push(rule),
+                    "before" => self.before.push(rule),
+                    "after" => self.after.push(rule),
+                    _ => {}
+                }
                 continue;
             }
             let Ok(selector) = scraper::Selector::parse(sel) else {
@@ -293,8 +356,56 @@ pub fn parse_declarations(s: &str) -> Vec<Decl> {
     out
 }
 
+/// Extract the first `url(...)` inside a CSS value and resolve it against `base`.
+fn resolve_url_in_value(val: &str, base: &str) -> Option<String> {
+    let lower = val.to_ascii_lowercase();
+    let idx = lower.find("url(")?;
+    let rest = &val[idx + 4..];
+    let end = rest.find(')')?;
+    let raw = rest[..end].trim().trim_matches(['"', '\'']).trim();
+    if raw.is_empty() || raw.starts_with("data:") || raw.contains("://") {
+        return None;
+    }
+    Some(super::epub::resolve(base, raw))
+}
+
+/// Extract a static quoted CSS string from `content: "..."` (ignoring `none`/`normal`/`attr(...)`).
+pub fn parse_css_content_string(v: &str) -> Option<String> {
+    let v = v.trim();
+    let quote = v.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+    if !v.ends_with(quote) || v.len() < 2 {
+        return None;
+    }
+    let inner = &v[1..v.len() - 1];
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            let mut hex = String::new();
+            while hex.len() < 6 && chars.peek().is_some_and(|ch| ch.is_ascii_hexdigit()) {
+                hex.push(chars.next().unwrap());
+            }
+            if !hex.is_empty() {
+                if let Ok(cp) = u32::from_str_radix(&hex, 16)
+                    && let Some(ch) = char::from_u32(cp)
+                {
+                    out.push(ch);
+                }
+                if chars.peek().is_some_and(|ch| ch.is_ascii_whitespace()) {
+                    chars.next();
+                }
+            } else if let Some(next) = chars.next() {
+                out.push(next);
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    Some(out)
+}
+
 /// Whether a media query list applies to a reflowable e-reader screen.
-fn media_ok(q: &str) -> bool {
+pub fn media_ok(q: &str) -> bool {
     let q = q.trim().to_ascii_lowercase();
     if q.is_empty() {
         return true;
@@ -311,9 +422,37 @@ fn media_ok(q: &str) -> bool {
         } else {
             matches!(ty, "all" | "screen")
         };
-        // Kindle-only and fixed-layout queries are not for us.
-        let features_ok =
-            !one.contains("amzn-") && !one.contains("-epub-") || one.contains("writing-mode");
+        // Kindle-only, fixed-layout, dark-scheme overrides (our theme system
+        // handles dark mode uniformly), and monochrome queries are not applied
+        // unconditionally to the shared style tree.
+        let mut features_ok =
+            (!one.contains("amzn-") && !one.contains("-epub-")) || one.contains("writing-mode");
+        if one.contains("prefers-color-scheme") && one.contains("dark") {
+            features_ok = false;
+        }
+        if one.contains("monochrome") && !one.contains("monochrome: 0") && !one.contains("monochrome:0") {
+            features_ok = false;
+        }
+        // Reject tiny max-width breakpoints (e.g. `max-width: 512px`) designed for
+        // narrow legacy phone viewports.
+        if let Some(pos) = one.find("max-width") {
+            let after = &one[pos + 9..];
+            if let Some(colon) = after.find(':') {
+                let num_str: String = after[colon + 1..]
+                    .trim_start()
+                    .chars()
+                    .take_while(|c| c.is_ascii_digit() || *c == '.')
+                    .collect();
+                let unit_start = colon + 1 + after[colon + 1..].len() - after[colon + 1..].trim_start().len() + num_str.len();
+                let unit = after.get(unit_start..).unwrap_or("").trim_start();
+                if let Ok(n) = num_str.parse::<f32>()
+                    && unit.starts_with("px")
+                    && n < 540.0
+                {
+                    features_ok = false;
+                }
+            }
+        }
         (type_ok && features_ok) != neg
     })
 }
@@ -373,6 +512,8 @@ impl Parser<'_> {
                         let prelude = &rest[1 + name.len()..b];
                         if (name == "media" && media_ok(prelude)) || name == "supports" {
                             self.block_list(inner, base);
+                        } else if name == "font-face" {
+                            self.font_face(inner, base);
                         }
                         rest = &rest[(end + 1).min(rest.len())..];
                     }
@@ -386,12 +527,78 @@ impl Parser<'_> {
             let end = matching_brace(rest, b);
             let selector = rest[..b].trim();
             let body = &rest[b + 1..end.min(rest.len())];
-            let decls: Arc<[Decl]> = parse_declarations(body).into();
+            let mut parsed = parse_declarations(body);
+            // Resolve `url(...)` in `background-image` / `background` against this stylesheet's directory.
+            for d in &mut parsed {
+                if (d.name == "background-image" || d.name == "background")
+                    && d.value.to_ascii_lowercase().contains("url(")
+                    && let Some(resolved) = resolve_url_in_value(&d.value, base)
+                {
+                    d.value = if d.name == "background-image" {
+                        format!("url(\"{resolved}\")")
+                    } else {
+                        // Preserve other tokens (like color) while storing the resolved URL.
+                        let lower = d.value.to_ascii_lowercase();
+                        if let Some(u) = lower.find("url(")
+                            && let Some(close) = d.value[u..].find(')')
+                        {
+                            format!(
+                                "{}url(\"{resolved}\"){}",
+                                &d.value[..u],
+                                &d.value[u + close + 1..]
+                            )
+                        } else {
+                            d.value.clone()
+                        }
+                    };
+                }
+            }
+            let decls: Arc<[Decl]> = parsed.into();
             if !decls.is_empty() {
                 self.set.add(selector, decls, self.order);
             }
             self.order += 1;
             rest = &rest[(end + 1).min(rest.len())..];
+        }
+    }
+
+    fn font_face(&mut self, body: &str, base: &str) {
+        let decls = parse_declarations(body);
+        let mut family = None;
+        let mut path = None;
+        let mut bold = false;
+        let mut italic = false;
+        for d in decls {
+            match d.name.as_str() {
+                "font-family" => {
+                    let f = d.value.trim().trim_matches(['"', '\'']).trim();
+                    if !f.is_empty() {
+                        family = Some(f.to_owned());
+                    }
+                }
+                "src" => {
+                    if path.is_none() {
+                        path = resolve_url_in_value(&d.value, base);
+                    }
+                }
+                "font-weight" => {
+                    let v = d.value.to_ascii_lowercase();
+                    bold = v == "bold" || v.parse::<u16>().is_ok_and(|w| w >= 600);
+                }
+                "font-style" => {
+                    let v = d.value.to_ascii_lowercase();
+                    italic = v == "italic" || v == "oblique";
+                }
+                _ => {}
+            }
+        }
+        if let (Some(family), Some(path)) = (family, path) {
+            self.set.font_faces.push(FontFaceRule {
+                family,
+                path,
+                bold,
+                italic,
+            });
         }
     }
 

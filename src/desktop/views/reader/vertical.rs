@@ -825,6 +825,7 @@ pub(super) fn cached_vertical_columns(
                     all_columns.push(Vec::new());
                 }
             }
+            ChapterBlock::Table(_) => {}
         }
     }
 

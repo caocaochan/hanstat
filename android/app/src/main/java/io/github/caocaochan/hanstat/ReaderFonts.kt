@@ -369,8 +369,14 @@ internal object ReaderTypefaces {
         }.getOrNull()
     }
 
-    /** Resolves CSS `font-family` (`0`=default, `1`=serif, `2`=sans, `3`=kai). */
+    private val monoBold: Typeface by lazy { Typeface.create(Typeface.MONOSPACE, Typeface.BOLD) }
+    private val cursiveRegular: Typeface by lazy { Typeface.create(Typeface.SERIF, Typeface.ITALIC) }
+    private val cursiveBold: Typeface by lazy { Typeface.create(Typeface.SERIF, Typeface.BOLD_ITALIC) }
+
+    /** Resolves CSS `font-family` (`0`=default, `1`=serif, `2`=sans, `3`=kai, `4`=mono, `5`=cursive). */
     fun typefaceForCssFamily(cssFamily: Int, defaultFont: ReaderFont, bold: Boolean, language: BookLanguage): Typeface {
+        if (cssFamily == 4) return if (bold) monoBold else Typeface.MONOSPACE
+        if (cssFamily == 5) return if (bold) cursiveBold else cursiveRegular
         val slot = when (cssFamily) {
             1 -> ReaderFontSlot.Serif
             2 -> ReaderFontSlot.Sans

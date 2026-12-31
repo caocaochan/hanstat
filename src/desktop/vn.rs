@@ -99,6 +99,7 @@ pub fn build_vn_slides(chapter: &ChapterView, lang: Lang, settings: &VnSettings)
             .map(|block| match block {
                 ChapterBlock::Rule => VnBlock::Rule,
                 ChapterBlock::Image { path, .. } => VnBlock::Image(path.clone()),
+                ChapterBlock::Table(_) => VnBlock::Rule,
                 ChapterBlock::Heading {
                     text, uncounted, ..
                 } => VnBlock::Heading {

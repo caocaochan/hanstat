@@ -810,6 +810,14 @@ pub struct ReaderTranslation {
 }
 
 #[derive(Clone, Debug)]
+pub struct ReaderFootnote {
+    pub text: String,
+    pub spine: usize,
+    pub fragment: Option<String>,
+    pub can_jump: bool,
+}
+
+#[derive(Clone, Debug)]
 pub struct MascotDragState {
     pub start_mouse: (f32, f32),
     pub start_pos: [f32; 2],

@@ -667,6 +667,7 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
                     || this.reader_tts_open
                     || this.reader_contents_open
                     || this.reader_translation.is_some()
+                    || this.reader_footnote.is_some()
                     || (this.reader_search_open && !this.reader_prefs.search_keep_open);
                 if had_overlay {
                     this.reader_aa_open = false;
@@ -676,6 +677,7 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
                     this.reader_contents_open = false;
                     this.reader_font_dropdown = None;
                     this.reader_translation = None;
+                    this.reader_footnote = None;
                     if !this.reader_prefs.search_keep_open {
                         this.reader_search_open = false;
                     }
@@ -854,6 +856,113 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
             &app_th,
             cx,
         ));
+    }
+
+    if let Some(fn_card) = app.reader_footnote.clone() {
+        let fn_spine = fn_card.spine;
+        let fn_frag = fn_card.fragment.clone();
+        let can_jump = fn_card.can_jump;
+        root = root.child(
+            div()
+                .id("reader-footnote-card")
+                .occlude()
+                .absolute()
+                .bottom(px(28.0))
+                .left(px(0.0))
+                .right(px(0.0))
+                .flex()
+                .justify_center()
+                .px(px(20.0))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .w(px(540.0))
+                        .max_w_full()
+                        .max_h(px(320.0))
+                        .p(px(16.0))
+                        .rounded(px(14.0))
+                        .bg(rth.page())
+                        .border_1()
+                        .border_color(rth.border())
+                        .shadow(app_th.popover_shadow())
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rth.muted())
+                                        .child("Note"),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .when(can_jump, |d| {
+                                            let frag = fn_frag.clone();
+                                            d.child(
+                                                div()
+                                                    .id("reader-footnote-jump")
+                                                    .px(px(10.0))
+                                                    .py(px(4.0))
+                                                    .rounded(px(6.0))
+                                                    .bg(with_alpha(rth.accent(), 0.14))
+                                                    .text_size(px(12.0))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(rth.accent())
+                                                    .cursor(CursorStyle::PointingHand)
+                                                    .hover(|s| {
+                                                        s.bg(with_alpha(rth.accent(), 0.22))
+                                                    })
+                                                    .on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            this.jump_to_epub_link(
+                                                                Some(fn_spine),
+                                                                frag.as_deref(),
+                                                                None,
+                                                                cx,
+                                                            );
+                                                        },
+                                                    ))
+                                                    .child("Go to note"),
+                                            )
+                                        })
+                                        .child(
+                                            div()
+                                                .id("reader-footnote-close")
+                                                .p(px(4.0))
+                                                .rounded(px(6.0))
+                                                .cursor(CursorStyle::PointingHand)
+                                                .hover(|s| s.bg(with_alpha(rth.muted(), 0.14)))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.reader_footnote = None;
+                                                    cx.notify();
+                                                }))
+                                                .child(icon(Icon::Close, 14.0, false, rth.muted())),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("reader-footnote-body")
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .text_size(px(14.0))
+                                .line_height(px(21.0))
+                                .text_color(rth.ink())
+                                .child(fn_card.text),
+                        ),
+                ),
+        );
     }
 
     if let Some(ed) = app.reader_note_editor.clone() {

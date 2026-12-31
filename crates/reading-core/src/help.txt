@@ -16,6 +16,7 @@ previous|Previous page|Move one page back.|||prev-page
 next|Next page|Move one page ahead.|||next-page
 prev-chapter next-chapter|Previous / next chapter|Skip to the adjacent chapter in reading order.||prev
 undo|Back to place|Return to where you were reading before a jump.|Use this after following a link, search match or bookmark.|back to where you were reading
+-|Go to note|Jump to the footnote or endnote in the book.|Closes the note preview and moves to the linked passage; Back to place returns where you were reading.|footnote endnote close note
 D:confirm|Stay here|Keep this location and clear the return history.|This removes the way back through the previous jumps.|back stack
 collapse expand|Previous / next search match|Step through matching passages without typing again.||up down chevron
 D:pin|Keep open|Keep search visible after jumping to a match.|Turn off to dismiss the panel when you choose a result.|keep search panel open pin

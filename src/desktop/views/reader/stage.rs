@@ -67,6 +67,20 @@ pub(super) fn render_stage(
     };
 
     let ko_indent = app.reader_prefs.ko_indent;
+    let mscale_est = app.reader_prefs.margins.clamp(0.5, 1.8);
+    let est_avail_w = match app.reader_layout {
+        ReaderLayoutMode::TwoPageSpread => {
+            ((f32::from(viewport.width).min(1320.0) - 28.0) * 0.5 - (38.0 * mscale_est * 2.0))
+                .max(200.0)
+        }
+        _ => (app
+            .reader_prefs
+            .page_width
+            .unwrap_or(780.0)
+            .clamp(480.0, 1120.0)
+            - (48.0 * mscale_est * 2.0))
+            .max(200.0),
+    };
     let make_para = |idx: usize,
                      text: &str,
                      byte_offset: usize,
@@ -74,8 +88,9 @@ pub(super) fn render_stage(
                      on_page: Option<&PageLines>| {
         let rendered = SharedString::from(text.to_owned());
         let lay = chapter.layout_of(idx);
+        let box_w = on_page.map_or(est_avail_w, |p| p.width);
         let first_line_indent = if indent {
-            setter.indent(chapter, idx)
+            setter.indent_for_width(chapter, idx, box_w)
         } else {
             0.0
         };
@@ -204,6 +219,7 @@ pub(super) fn render_stage(
                     bytes: s - byte_offset..e - byte_offset,
                     spine: lk.spine,
                     fragment: lk.fragment.clone(),
+                    footnote: lk.footnote,
                 })
             })
             .collect();
@@ -218,7 +234,14 @@ pub(super) fn render_stage(
             })
             .collect();
         let para_line_h = setter.para_line_h(chapter, idx);
-        let para_opts = para_typo_opts(typo_opts, Some(lay.align), lay.word_break, lay.hyphens);
+        let para_opts = para_typo_opts(
+            typo_opts,
+            Some(lay.align),
+            lay.word_break,
+            lay.hyphens,
+            lay.justify,
+            lay.lang.as_deref(),
+        );
         // A part of the paragraph keeps the lines the whole of it has.
         let whole = on_page.and_then(|p| {
             let all = chapter.paragraphs.get(idx)?;
@@ -228,7 +251,7 @@ pub(super) fn render_stage(
                 font_weight: reader_weight,
                 font_size: px(font_size),
                 line_height: px(para_line_h),
-                indent: setter.indent(chapter, idx),
+                indent: setter.indent_for_width(chapter, idx, p.width),
                 opts: para_opts,
                 keep: Arc::clone(&p.keep),
                 spans: css_spans_in_slice(
@@ -262,6 +285,12 @@ pub(super) fn render_stage(
             (bc, (lay.block_border_width_em * font_size).clamp(1.0, 4.0))
         });
         let block_radius = (lay.block_radius_em * font_size).clamp(0.0, 14.0);
+        let box_join_top = lay.box_id > 0
+            && idx > 0
+            && chapter.layout_of(idx - 1).box_id == lay.box_id;
+        let box_join_bottom = lay.box_id > 0
+            && idx + 1 < chapter.paragraphs.len()
+            && chapter.layout_of(idx + 1).box_id == lay.box_id;
         ReaderParagraph {
             entity: entity.clone(),
             book_id: open.id.clone(),
@@ -278,6 +307,8 @@ pub(super) fn render_stage(
             whole,
             margin_start: lay.start_em * font_size,
             margin_end: lay.end_em * font_size,
+            margin_start_pct: lay.start_pct,
+            margin_end_pct: lay.end_pct,
             pad_top: lay.pad_top * font_size,
             pad_bottom: lay.pad_bottom * font_size,
             quote: lay.quote,
@@ -300,6 +331,8 @@ pub(super) fn render_stage(
             block_bg,
             block_border,
             block_radius,
+            box_join_top,
+            box_join_bottom,
             secondary_ink: rth.muted(),
             highlight_bg: with_alpha(hex(rth.yellow), if rth.dark { 0.30 } else { 0.38 }),
             search_bg: with_alpha(hex(rth.yellow), if rth.dark { 0.26 } else { 0.36 }),
@@ -421,33 +454,80 @@ pub(super) fn render_stage(
                 .justify_center()
                 .child(div().w(px(140.0)).h(px(1.0)).bg(rth.border()))
                 .into_any_element(),
-            PageItem::Image { path, fit_page } => {
+            PageItem::Image {
+                path,
+                fit_page,
+                meta,
+                space_before,
+            } => {
                 if let Some((render_img, iw, ih)) = open.images.get(path) {
-                    let cap_w = if *fit_page {
-                        max_img_w
-                    } else {
-                        max_img_w * 0.85
-                    };
                     let cap_h = (f32::from(viewport.height) - 210.0).clamp(240.0, 620.0);
-                    let scale = (cap_w / (*iw).max(1.0))
-                        .min(cap_h / (*ih).max(1.0))
-                        .min(1.0);
-                    let dw = (*iw * scale).max(60.0);
-                    let dh = (*ih * scale).max(40.0);
+                    let mut target_w = if *fit_page {
+                        max_img_w
+                    } else if let Some(m) = meta {
+                        if m.width > 0.0 {
+                            (m.width * font_size).min(max_img_w)
+                        } else if m.width_pct > 0.0 {
+                            (max_img_w * m.width_pct).min(max_img_w)
+                        } else {
+                            (*iw).min(max_img_w)
+                        }
+                    } else {
+                        (*iw).min(max_img_w * 0.92)
+                    };
+                    if let Some(m) = meta {
+                        if m.max_width_pct > 0.0 {
+                            target_w = target_w.min(max_img_w * m.max_width_pct);
+                        }
+                        if m.height > 0.0 {
+                            let h_px = (m.height * font_size).min(cap_h);
+                            if *ih > 0.0 {
+                                target_w = target_w.min(h_px * (*iw / *ih));
+                            }
+                        } else if m.height_pct > 0.0 {
+                            let h_px = (cap_h * m.height_pct).min(cap_h);
+                            if *ih > 0.0 {
+                                target_w = target_w.min(h_px * (*iw / *ih));
+                            }
+                        }
+                    }
+                    let scale = (target_w / (*iw).max(1.0)).min(cap_h / (*ih).max(1.0));
+                    let dw = (*iw * scale).clamp(24.0, max_img_w);
+                    let dh = (*ih * scale).clamp(16.0, cap_h);
+                    let align = meta.as_ref().map(|m| m.align);
                     div()
                         .w_full()
-                        .py(px(6.0))
+                        .mt(px(*space_before))
+                        .py(px(4.0))
                         .flex()
-                        .justify_center()
-                        .child(
-                            div()
-                                .rounded(px(8.0))
-                                .overflow_hidden()
-                                .border_1()
-                                .border_color(rth.border())
-                                .child(img(render_img.clone()).w(px(dw)).h(px(dh))),
+                        .when(
+                            align == Some(hanstat_reading_core::chapter::TextAlign::Start),
+                            |d| d.justify_start(),
                         )
+                        .when(
+                            align == Some(hanstat_reading_core::chapter::TextAlign::End),
+                            |d| d.justify_end(),
+                        )
+                        .when(
+                            !matches!(
+                                align,
+                                Some(hanstat_reading_core::chapter::TextAlign::Start)
+                                    | Some(hanstat_reading_core::chapter::TextAlign::End)
+                            ),
+                            |d| d.justify_center(),
+                        )
+                        .child(img(render_img.clone()).w(px(dw)).h(px(dh)))
                         .into_any_element()
+                } else {
+                    div().into_any_element()
+                }
+            }
+            PageItem::Table {
+                table_idx,
+                space_before,
+            } => {
+                if let Some(tbl) = chapter.tables.get(*table_idx) {
+                    render_reader_table(tbl, font_size, line_h, reader_font, rth, *space_before)
                 } else {
                     div().into_any_element()
                 }
@@ -730,30 +810,92 @@ pub(super) fn render_stage(
                             .into_any_element(),
                         crate::store::ChapterBlock::Image { path, fit_page } => {
                             if let Some((render_img, iw, ih)) = images_arc.get(path) {
-                                let cap_w = if *fit_page { 660.0 } else { 660.0 * 0.85 };
+                                let meta = chapters_arc[ch_idx].image_meta.get(&(ix - 1));
+                                let cap_w = (single_w - pad_single * 2.0).max(200.0);
                                 let cap_h = (vp_h - 210.0).clamp(240.0, 620.0);
-                                let scale = (cap_w / (*iw).max(1.0))
-                                    .min(cap_h / (*ih).max(1.0))
-                                    .min(1.0);
-                                let dw = (*iw * scale).max(60.0);
-                                let dh = (*ih * scale).max(40.0);
+                                let mut target_w = if *fit_page {
+                                    cap_w
+                                } else if let Some(m) = meta {
+                                    if m.width > 0.0 {
+                                        (m.width * font_size).min(cap_w)
+                                    } else if m.width_pct > 0.0 {
+                                        (cap_w * m.width_pct).min(cap_w)
+                                    } else {
+                                        (*iw).min(cap_w)
+                                    }
+                                } else {
+                                    (*iw).min(cap_w * 0.92)
+                                };
+                                if let Some(m) = meta {
+                                    if m.max_width_pct > 0.0 {
+                                        target_w = target_w.min(cap_w * m.max_width_pct);
+                                    }
+                                    if m.height > 0.0 && *ih > 0.0 {
+                                        target_w =
+                                            target_w.min((m.height * font_size).min(cap_h) * (*iw / *ih));
+                                    } else if m.height_pct > 0.0 && *ih > 0.0 {
+                                        target_w =
+                                            target_w.min((cap_h * m.height_pct).min(cap_h) * (*iw / *ih));
+                                    }
+                                }
+                                let scale =
+                                    (target_w / (*iw).max(1.0)).min(cap_h / (*ih).max(1.0));
+                                let dw = (*iw * scale).clamp(24.0, cap_w);
+                                let dh = (*ih * scale).clamp(16.0, cap_h);
+                                let align = meta.map(|m| m.align);
+                                let mt_px = meta
+                                    .map_or(0.0, |m| {
+                                        m.space_before * font_size + m.space_before_pct * cap_h
+                                    })
+                                    .clamp(0.0, cap_h * 0.45);
                                 div()
                                     .w_full()
-                                    .py(px(6.0))
-                                    .pb(px(6.0 + para_gap))
+                                    .mt(px(mt_px))
+                                    .py(px(4.0))
+                                    .pb(px(4.0 + para_gap))
                                     .flex()
-                                    .justify_center()
-                                    .child(
-                                        div()
-                                            .rounded(px(8.0))
-                                            .overflow_hidden()
-                                            .border_1()
-                                            .border_color(rth_c.border())
-                                            .child(img(render_img.clone()).w(px(dw)).h(px(dh))),
+                                    .when(
+                                        align
+                                            == Some(hanstat_reading_core::chapter::TextAlign::Start),
+                                        |d| d.justify_start(),
                                     )
+                                    .when(
+                                        align
+                                            == Some(hanstat_reading_core::chapter::TextAlign::End),
+                                        |d| d.justify_end(),
+                                    )
+                                    .when(
+                                        !matches!(
+                                            align,
+                                            Some(hanstat_reading_core::chapter::TextAlign::Start)
+                                                | Some(
+                                                    hanstat_reading_core::chapter::TextAlign::End
+                                                )
+                                        ),
+                                        |d| d.justify_center(),
+                                    )
+                                    .child(img(render_img.clone()).w(px(dw)).h(px(dh)))
                                     .into_any_element()
                             } else {
                                 div().h(px(para_gap)).into_any_element()
+                            }
+                        }
+                        crate::store::ChapterBlock::Table(table_idx) => {
+                            if let Some(tbl) = chapters_arc[ch_idx].tables.get(*table_idx) {
+                                div()
+                                    .w_full()
+                                    .pb(px(para_gap))
+                                    .child(render_reader_table(
+                                        tbl,
+                                        font_size,
+                                        line_h,
+                                        &reader_font_c,
+                                        &rth_c,
+                                        tbl.space_before * font_size,
+                                    ))
+                                    .into_any_element()
+                            } else {
+                                div().into_any_element()
                             }
                         }
                         crate::store::ChapterBlock::Paragraph {
@@ -789,7 +931,8 @@ pub(super) fn render_stage(
                                 let ja = scroll_lang.is_ja();
                                 let chapter_c = &chapters_arc[ch_idx];
                                 let lay = chapter_c.layout_of(p_idx);
-                                let first_line_indent = if ja {
+                                let scroll_avail_w = (single_w - pad_single * 2.0).max(200.0);
+                                let base_indent = if ja {
                                     chapter_c.ja_indent_em(p_idx) * font_size
                                 } else if is_korean {
                                     chapter_c.ko_indent_em(p_idx, ko_indent) * font_size
@@ -797,6 +940,15 @@ pub(super) fn render_stage(
                                     chapter_c.latin_indent_em(p_idx) * font_size
                                 } else {
                                     chapter_c.zh_indent_em(p_idx) * font_size
+                                };
+                                let raw_indent = base_indent + lay.indent_pct * scroll_avail_w;
+                                let first_line_indent = if raw_indent < 0.0 {
+                                    let left_inset =
+                                        (lay.start_em * font_size + lay.start_pct * scroll_avail_w)
+                                            .max(0.0);
+                                    raw_indent.max(-left_inset)
+                                } else {
+                                    raw_indent
                                 };
                                 let highlights = active_lookup_c
                                     .as_ref()
@@ -927,6 +1079,12 @@ pub(super) fn render_stage(
                                 });
                                 let block_radius =
                                     (lay.block_radius_em * font_size).clamp(0.0, 14.0);
+                                let box_join_top = lay.box_id > 0
+                                    && p_idx > 0
+                                    && chapter_c.layout_of(p_idx - 1).box_id == lay.box_id;
+                                let box_join_bottom = lay.box_id > 0
+                                    && p_idx + 1 < chapter_c.paragraphs.len()
+                                    && chapter_c.layout_of(p_idx + 1).box_id == lay.box_id;
                                 let para_el = ReaderParagraph {
                                     whole: None,
                                     ruby,
@@ -938,6 +1096,8 @@ pub(super) fn render_stage(
                                     emphasis_under: scroll_lang.is_zh(),
                                     margin_start: lay.start_em * font_size,
                                     margin_end: lay.end_em * font_size,
+                                    margin_start_pct: lay.start_pct,
+                                    margin_end_pct: lay.end_pct,
                                     pad_top: lay.pad_top * font_size,
                                     pad_bottom: lay.pad_bottom * font_size,
                                     quote: lay.quote,
@@ -972,6 +1132,8 @@ pub(super) fn render_stage(
                                         Some(lay.align),
                                         lay.word_break,
                                         lay.hyphens,
+                                        lay.justify,
+                                        lay.lang.as_deref(),
                                     ),
                                     ink: para_ink,
                                     page_rgb: rth_c.page,
@@ -980,6 +1142,8 @@ pub(super) fn render_stage(
                                     block_bg,
                                     block_border,
                                     block_radius,
+                                    box_join_top,
+                                    box_join_bottom,
                                     secondary_ink: rth_c.muted(),
                                     highlight_bg: with_alpha(
                                         hex(rth_c.yellow),
@@ -1688,6 +1852,7 @@ pub(super) fn render_stage(
                         if this.reader_context_menu.is_some()
                             || this.active_lookup.is_some()
                             || this.reader_translation.is_some()
+                            || this.reader_footnote.is_some()
                         {
                             return;
                         }
@@ -2481,4 +2646,71 @@ pub(super) fn render_stage(
                     right_delta,
                 )),
         )
+}
+
+fn render_reader_table(
+    tbl: &hanstat_reading_core::chapter::ReaderTable,
+    font_size: f32,
+    line_h: f32,
+    reader_font: &SharedString,
+    rth: &ReaderTheme,
+    space_before: f32,
+) -> AnyElement {
+    let cell_fs = (font_size * 0.92).max(12.0);
+    let cell_lh = (line_h * 0.92).max(cell_fs * 1.25);
+    let border_col = with_alpha(rth.border(), 0.75);
+    let header_bg = with_alpha(rth.muted(), if rth.dark { 0.14 } else { 0.08 });
+
+    let mut table_el = div()
+        .w_full()
+        .mt(px(space_before))
+        .my(px(4.0))
+        .rounded(px(4.0))
+        .border_1()
+        .border_color(border_col)
+        .overflow_hidden()
+        .flex()
+        .flex_col();
+
+    for (ri, row) in tbl.rows.iter().enumerate() {
+        let is_header_row = !row.cells.is_empty() && row.cells.iter().all(|c| c.is_header);
+        let mut row_el = div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .when(ri > 0, |d| d.border_t_1().border_color(border_col))
+            .when(is_header_row, |d| d.bg(header_bg));
+
+        for (ci, cell) in row.cells.iter().enumerate() {
+            let span = cell.colspan.max(1) as f32;
+            let mut cell_el = div()
+                .flex_basis(px(0.0))
+                .flex_grow()
+                .min_w_0()
+                .px(px(8.0))
+                .py(px(5.0))
+                .when(ci > 0, |d| d.border_l_1().border_color(border_col))
+                .font_family(reader_font.clone())
+                .text_size(px(cell_fs))
+                .line_height(px(cell_lh))
+                .text_color(rth.ink())
+                .when(cell.is_header, |d| d.font_weight(FontWeight::SEMIBOLD))
+                .when(
+                    cell.align == hanstat_reading_core::chapter::TextAlign::Center,
+                    |d| d.text_center(),
+                )
+                .when(
+                    cell.align == hanstat_reading_core::chapter::TextAlign::End,
+                    |d| d.text_right(),
+                )
+                .child(cell.text.clone());
+            if span > 1.0 {
+                cell_el.style().flex_grow = Some(span);
+            }
+            row_el = row_el.child(cell_el);
+        }
+        table_el = table_el.child(row_el);
+    }
+
+    table_el.into_any_element()
 }

@@ -48,9 +48,11 @@ pub(super) struct ReaderParagraph {
     /// Marks go under the text unless the book says (Chinese, CLREQ);
     /// over it otherwise.
     pub(super) emphasis_under: bool,
-    /// The book's inline start and end margins, px (Japanese books).
+    /// The book's inline start and end margins, px (plus percentage of box width).
     pub(super) margin_start: f32,
     pub(super) margin_end: f32,
+    pub(super) margin_start_pct: f32,
+    pub(super) margin_end_pct: f32,
     /// Block vertical padding in px (`ChapterDetails` `pad_top`/`pad_bottom`).
     pub(super) pad_top: f32,
     pub(super) pad_bottom: f32,
@@ -74,6 +76,9 @@ pub(super) struct ReaderParagraph {
     pub(super) block_border: Option<(Hsla, f32)>,
     /// Block border radius in px.
     pub(super) block_radius: f32,
+    /// True when this paragraph continues a multi-paragraph CSS box (`box_id`) from above or below.
+    pub(super) box_join_top: bool,
+    pub(super) box_join_bottom: bool,
     pub(super) modifier: LookupModifier,
     pub(super) hover_targets: ReaderModifierLookupTargets,
     /// Optional UTF-8 byte prefix cutoff for paint-time VN typewriter reveal.
@@ -247,6 +252,14 @@ pub(super) fn css_spans_in_slice(
                 1 => Some(slot_fonts[0].clone()),
                 2 => Some(slot_fonts[1].clone()),
                 3 => Some(slot_fonts[2].clone()),
+                4 => Some(SharedString::from(if cfg!(target_os = "windows") {
+                    "Consolas"
+                } else if cfg!(target_os = "macos") {
+                    "Menlo"
+                } else {
+                    "monospace"
+                })),
+                5 => Some(slot_fonts[0].clone()),
                 _ => None,
             };
             (s < end).then(|| StyledTextSpan {
@@ -255,10 +268,12 @@ pub(super) fn css_spans_in_slice(
                 background: sp.background.map(|c| book_fill_hsla(c, dark)),
                 underline: sp.underline,
                 underline_wavy: sp.underline_wavy,
+                overline: sp.overline,
                 strike: sp.strike,
-                italic: sp.italic,
+                italic: sp.italic || sp.family == 5,
                 bold: sp.bold,
                 small_caps: sp.small_caps,
+                text_transform: sp.text_transform,
                 opacity: sp.opacity,
                 valign: sp.valign,
                 font_family,
@@ -276,10 +291,12 @@ pub(super) fn css_spans_in_slice(
                 background: None,
                 underline: true,
                 underline_wavy: false,
+                overline: false,
                 strike: false,
                 italic: false,
                 bold: false,
                 small_caps: false,
+                text_transform: 0,
                 opacity: 1.0,
                 valign: 0,
                 font_family: None,
@@ -348,11 +365,16 @@ pub(super) fn para_typo_opts(
     align: Option<ParaAlign>,
     word_break: Option<hanstat_reading_core::style::WordBreak>,
     hyphens: Option<hanstat_reading_core::style::Hyphens>,
+    justify: bool,
+    elem_lang: Option<&str>,
 ) -> TypographyOpts {
     match align {
         Some(ParaAlign::End) => opts.end_aligned = true,
         Some(ParaAlign::Center) => opts.centered = true,
         _ => {}
+    }
+    if !justify {
+        opts.justify = false;
     }
     if opts.korean {
         match word_break {
@@ -365,18 +387,28 @@ pub(super) fn para_typo_opts(
             _ => {}
         }
     }
-    if let (Some(latin), Some(h)) = (opts.latin.as_mut(), hyphens) {
-        latin.hyphenate = match h {
-            hanstat_reading_core::style::Hyphens::None => {
-                hanstat_reading_core::typeset::HyphenationMode::Off
+    if let Some(latin) = opts.latin.as_mut() {
+        if let Some(h) = hyphens {
+            latin.hyphenate = match h {
+                hanstat_reading_core::style::Hyphens::None => {
+                    hanstat_reading_core::typeset::HyphenationMode::Off
+                }
+                hanstat_reading_core::style::Hyphens::Manual => {
+                    hanstat_reading_core::typeset::HyphenationMode::Manual
+                }
+                hanstat_reading_core::style::Hyphens::Auto => {
+                    hanstat_reading_core::typeset::HyphenationMode::Auto
+                }
+            };
+        } else if let Some(tag) = elem_lang {
+            // EPUB 3.3 `xml:lang` / `lang`: don't apply the book's hyphenation dictionary
+            // to a foreign-language paragraph/quote.
+            let primary = tag.split(['-', '_']).next().unwrap_or("").to_ascii_lowercase();
+            let book_primary = latin.lang.tag().split('-').next().unwrap_or("");
+            if !primary.is_empty() && primary != book_primary {
+                latin.hyphenate = hanstat_reading_core::typeset::HyphenationMode::Manual;
             }
-            hanstat_reading_core::style::Hyphens::Manual => {
-                hanstat_reading_core::typeset::HyphenationMode::Manual
-            }
-            hanstat_reading_core::style::Hyphens::Auto => {
-                hanstat_reading_core::typeset::HyphenationMode::Auto
-            }
-        };
+        }
     }
     opts
 }
@@ -625,15 +657,21 @@ impl ReaderParagraph {
         }
     }
 
-    /// `bounds` less the book's inline margins and vertical padding.
+    /// `bounds` less the book's inline margins (fixed + percentage, capped at 45%) and vertical padding.
     pub(super) fn inner(&self, bounds: Bounds<Pixels>) -> Bounds<Pixels> {
-        let w = (bounds.size.width - px(self.margin_start + self.margin_end)).max(px(80.0));
+        let total_w = f32::from(bounds.size.width);
+        let mut ms = (self.margin_start + self.margin_start_pct * total_w).max(0.0);
+        let mut me = (self.margin_end + self.margin_end_pct * total_w).max(0.0);
+        let cap = total_w * 0.45;
+        if ms + me > cap && ms + me > 0.0 {
+            let s = cap / (ms + me);
+            ms *= s;
+            me *= s;
+        }
+        let w = (bounds.size.width - px(ms + me)).max(px(80.0));
         let h = (bounds.size.height - px(self.pad_top + self.pad_bottom)).max(px(1.0));
         Bounds::new(
-            point(
-                bounds.origin.x + px(self.margin_start),
-                bounds.origin.y + px(self.pad_top),
-            ),
+            point(bounds.origin.x + px(ms), bounds.origin.y + px(self.pad_top)),
             size(w, h),
         )
     }
@@ -675,7 +713,10 @@ impl Element for ReaderParagraph {
     ) -> (LayoutId, Self::RequestLayoutState) {
         let set = self.set();
         let line_height = self.line_height;
-        let margins = self.margin_start + self.margin_end;
+        let margin_start = self.margin_start;
+        let margin_end = self.margin_end;
+        let margin_start_pct = self.margin_start_pct;
+        let margin_end_pct = self.margin_end_pct;
         let pad_v = self.pad_top + self.pad_bottom;
 
         let mut style = Style::default();
@@ -693,6 +734,10 @@ impl Element for ReaderParagraph {
                 }
                 .max(px(80.0));
                 let outer_w = wrap_w;
+                let total_w = f32::from(outer_w);
+                let margins = ((margin_start + margin_start_pct * total_w).max(0.0)
+                    + (margin_end + margin_end_pct * total_w).max(0.0))
+                .min(total_w * 0.45);
                 let wrap_w = (wrap_w - px(margins)).max(px(80.0));
 
                 let ts = set.typeset(f32::from(wrap_w), window, cx);
@@ -738,26 +783,58 @@ impl Element for ReaderParagraph {
 
         let outer_bounds = bounds;
         if let Some(bg) = self.block_bg {
+            let top_ext = if self.box_join_top { 6.0 } else { 2.0 };
+            let bot_ext = if self.box_join_bottom { 6.0 } else { 2.0 };
             let box_bounds = Bounds::new(
-                point(bounds.origin.x - px(4.0), bounds.origin.y - px(2.0)),
-                size(bounds.size.width + px(8.0), bounds.size.height + px(4.0)),
+                point(bounds.origin.x - px(4.0), bounds.origin.y - px(top_ext)),
+                size(
+                    bounds.size.width + px(8.0),
+                    bounds.size.height + px(top_ext + bot_ext),
+                ),
             );
-            let mut quad = fill(box_bounds, bg).corner_radii(px(self.block_radius.max(3.0)));
+            let r = self.block_radius.max(3.0);
+            let corners = gpui::Corners {
+                top_left: px(if self.box_join_top { 0.0 } else { r }),
+                top_right: px(if self.box_join_top { 0.0 } else { r }),
+                bottom_right: px(if self.box_join_bottom { 0.0 } else { r }),
+                bottom_left: px(if self.box_join_bottom { 0.0 } else { r }),
+            };
+            let mut quad = fill(box_bounds, bg).corner_radii(corners);
             if let Some((bc, bw)) = self.block_border {
-                quad = quad
-                    .border_color(bc)
-                    .border_widths(gpui::Edges::all(px(bw)));
+                quad = quad.border_color(bc).border_widths(gpui::Edges {
+                    top: px(if self.box_join_top { 0.0 } else { bw }),
+                    right: px(bw),
+                    bottom: px(if self.box_join_bottom { 0.0 } else { bw }),
+                    left: px(bw),
+                });
             }
             window.paint_quad(quad);
         } else if let Some((bc, bw)) = self.block_border {
+            let top_ext = if self.box_join_top { 6.0 } else { 2.0 };
+            let bot_ext = if self.box_join_bottom { 6.0 } else { 2.0 };
             let box_bounds = Bounds::new(
-                point(bounds.origin.x - px(4.0), bounds.origin.y - px(2.0)),
-                size(bounds.size.width + px(8.0), bounds.size.height + px(4.0)),
+                point(bounds.origin.x - px(4.0), bounds.origin.y - px(top_ext)),
+                size(
+                    bounds.size.width + px(8.0),
+                    bounds.size.height + px(top_ext + bot_ext),
+                ),
             );
+            let r = self.block_radius.max(2.0);
+            let corners = gpui::Corners {
+                top_left: px(if self.box_join_top { 0.0 } else { r }),
+                top_right: px(if self.box_join_top { 0.0 } else { r }),
+                bottom_right: px(if self.box_join_bottom { 0.0 } else { r }),
+                bottom_left: px(if self.box_join_bottom { 0.0 } else { r }),
+            };
             let quad = fill(box_bounds, gpui::transparent_black())
-                .corner_radii(px(self.block_radius.max(2.0)))
+                .corner_radii(corners)
                 .border_color(bc)
-                .border_widths(gpui::Edges::all(px(bw)));
+                .border_widths(gpui::Edges {
+                    top: px(if self.box_join_top { 0.0 } else { bw }),
+                    right: px(bw),
+                    bottom: px(if self.box_join_bottom { 0.0 } else { bw }),
+                    left: px(bw),
+                });
             window.paint_quad(quad);
         }
         // Per-side EPUB CSS borders (top, right, bottom, left) & blockquote accent bar.
@@ -1239,7 +1316,16 @@ impl Element for ReaderParagraph {
                         entity_click.update(cx, |app, cx| {
                             app.reader_context_menu = None;
                             app.close_all_popups();
-                            app.jump_to_epub_link(Some(lk.spine), lk.fragment.as_deref(), None, cx);
+                            if lk.footnote {
+                                app.open_epub_footnote(lk.spine, lk.fragment.as_deref(), cx);
+                            } else {
+                                app.jump_to_epub_link(
+                                    Some(lk.spine),
+                                    lk.fragment.as_deref(),
+                                    None,
+                                    cx,
+                                );
+                            }
                         });
                         return;
                     }

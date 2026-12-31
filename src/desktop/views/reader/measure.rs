@@ -113,8 +113,10 @@ impl ParaSetter {
         }
     }
 
-    /// The first-line indent of paragraph `idx`, px.
-    pub(crate) fn indent(&self, chapter: &ChapterView, idx: usize) -> f32 {
+    /// The first-line indent of paragraph `idx`, px (honoring percentage indents and
+    /// clamping negative hanging indents so text never leaves the page box).
+    pub(crate) fn indent_for_width(&self, chapter: &ChapterView, idx: usize, avail_w: f32) -> f32 {
+        let lay = chapter.layout_of(idx);
         let em = if self.lang.is_ja() {
             chapter.ja_indent_em(idx)
         } else if self.lang.is_ko() {
@@ -126,7 +128,9 @@ impl ParaSetter {
         } else {
             0.0
         };
-        em * self.font_size
+        let raw = em * self.font_size + lay.indent_pct * avail_w;
+        let left_room = (lay.start_em * self.font_size + lay.start_pct * avail_w).max(0.0);
+        raw.max(-left_room)
     }
 
     /// The readings over paragraph `idx`, if they are shown.
@@ -171,8 +175,15 @@ impl ParaSetter {
             font_weight: self.weight,
             font_size: px(self.font_size),
             line_height: px(self.para_line_h(chapter, idx)),
-            indent: self.indent(chapter, idx),
-            opts: para_typo_opts(self.typo_opts, Some(lay.align), lay.word_break, lay.hyphens),
+            indent: self.indent_for_width(chapter, idx, width),
+            opts: para_typo_opts(
+                self.typo_opts,
+                Some(lay.align),
+                lay.word_break,
+                lay.hyphens,
+                lay.justify,
+                lay.lang.as_deref(),
+            ),
             keep: Arc::clone(&keep),
             spans,
             only: None,

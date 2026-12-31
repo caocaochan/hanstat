@@ -1878,6 +1878,12 @@ pub enum PageItem {
     Image {
         path: String,
         fit_page: bool,
+        meta: Option<hanstat_reading_core::chapter::ReaderImage>,
+        space_before: f32,
+    },
+    Table {
+        table_idx: usize,
+        space_before: f32,
     },
     Paragraph {
         text: String,
@@ -2318,12 +2324,37 @@ pub fn paginate_chapter_with_ko_indent(
                 }
             }
             ChapterBlock::Image { path, fit_page } => {
-                let img_h = if *fit_page {
-                    (usable_h * 0.82).min(540.0)
+                let meta = chapter.image_meta.get(&bi).cloned();
+                let book_space = meta.as_ref().map_or(0.0, |m| {
+                    (m.space_before * font_size)
+                        .max(m.space_before_pct * usable_w)
+                        .min(usable_h * 0.35)
+                });
+                let space_before = if cur_items.is_empty() {
+                    if bi == 0 {
+                        (book_space * 0.5).min(usable_h * 0.15)
+                    } else {
+                        0.0
+                    }
                 } else {
-                    (usable_h * 0.55).min(380.0)
+                    (book_space - para_gap).max(0.0)
                 };
-                if !cur_items.is_empty() && cur_h + img_h > usable_h {
+                let est_h = if *fit_page || meta.as_ref().is_some_and(|m| m.fit_page) {
+                    (usable_h * 0.82).min(540.0)
+                } else if let Some(m) = &meta {
+                    if m.height > 0.0 {
+                        (m.height * font_size).min(usable_h * 0.85)
+                    } else if m.height_pct > 0.0 {
+                        (m.height_pct * usable_h).min(usable_h * 0.85)
+                    } else if m.width_pct > 0.0 {
+                        (m.width_pct * usable_w * 0.55).clamp(font_size * 2.5, usable_h * 0.55)
+                    } else {
+                        (usable_h * 0.45).min(340.0)
+                    }
+                } else {
+                    (usable_h * 0.45).min(340.0)
+                };
+                if !cur_items.is_empty() && cur_h + space_before + est_h > usable_h {
                     flush_page(
                         &mut pages,
                         &mut cur_items,
@@ -2334,9 +2365,40 @@ pub fn paginate_chapter_with_ko_indent(
                 }
                 cur_items.push(PageItem::Image {
                     path: path.clone(),
-                    fit_page: *fit_page,
+                    fit_page: *fit_page || meta.as_ref().is_some_and(|m| m.fit_page),
+                    meta,
+                    space_before: if cur_items.is_empty() { 0.0 } else { space_before },
                 });
-                cur_h += img_h + para_gap;
+                cur_h += space_before + est_h + para_gap;
+            }
+            ChapterBlock::Table(table_idx) => {
+                let tbl = chapter.tables.get(*table_idx);
+                let book_space = tbl.map_or(0.0, |t| {
+                    (t.space_before * font_size)
+                        .max(t.space_before_pct * usable_w)
+                        .min(usable_h * 0.35)
+                });
+                let space_before = if cur_items.is_empty() {
+                    0.0
+                } else {
+                    (book_space - para_gap).max(0.0)
+                };
+                let rows = tbl.map_or(1, |t| t.rows.len().max(1));
+                let est_h = (rows as f32 * (line_h * 1.15) + 12.0).min(usable_h * 0.9);
+                if !cur_items.is_empty() && cur_h + space_before + est_h > usable_h {
+                    flush_page(
+                        &mut pages,
+                        &mut cur_items,
+                        &mut cur_h,
+                        &mut cur_chars,
+                        &mut total_before,
+                    );
+                }
+                cur_items.push(PageItem::Table {
+                    table_idx: *table_idx,
+                    space_before: if cur_items.is_empty() { 0.0 } else { space_before },
+                });
+                cur_h += space_before + est_h + para_gap;
             }
             ChapterBlock::Paragraph {
                 para_idx,
@@ -2398,30 +2460,22 @@ pub fn paginate_chapter_with_ko_indent(
                     (book_space - para_gap).max(0.0)
                 };
                 let extra_pad = (para_lay.pad_top + para_lay.pad_bottom) * font_size;
+                let side_insets = ((para_lay.start_em + para_lay.end_em) * font_size
+                    + (para_lay.start_pct + para_lay.end_pct) * usable_w)
+                    .min(usable_w * 0.45);
+                let inner_w = (usable_w - side_insets).max(font_size * 2.0);
                 let (first_em, usable_w) = if lang.is_ja() {
-                    (
-                        chapter.ja_indent_em(*para_idx),
-                        (usable_w - (para_lay.start_em + para_lay.end_em) * font_size)
-                            .max(font_size * 2.0),
-                    )
+                    (chapter.ja_indent_em(*para_idx), inner_w)
                 } else if lang.is_latin() {
                     (
-                        chapter.latin_indent_em(*para_idx),
-                        (usable_w - (para_lay.start_em + para_lay.end_em) * font_size)
-                            .max(font_size * 2.0),
+                        chapter.latin_indent_em(*para_idx)
+                            + para_lay.indent_pct * inner_w / font_size.max(1.0),
+                        inner_w,
                     )
                 } else if lang.is_ko() {
-                    (
-                        chapter.ko_indent_em(*para_idx, ko_indent),
-                        (usable_w - (para_lay.start_em + para_lay.end_em) * font_size)
-                            .max(font_size * 2.0),
-                    )
+                    (chapter.ko_indent_em(*para_idx, ko_indent), inner_w)
                 } else {
-                    (
-                        2.04,
-                        (usable_w - (para_lay.start_em + para_lay.end_em) * font_size)
-                            .max(font_size * 2.0),
-                    )
+                    (2.04, inner_w)
                 };
                 if space_before > 0.0 && !cur_items.is_empty() {
                     if cur_h + space_before + para_line_h * 2.0 > usable_h {
