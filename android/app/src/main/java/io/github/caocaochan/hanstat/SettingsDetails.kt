@@ -2733,6 +2733,9 @@ private fun MascotSettings(prefs: android.content.SharedPreferences, onChanged: 
     val p = LocalYedu.current
     var m by remember { mutableStateOf(MascotPrefs.load(context)) }
     fun save(next: MascotPrefs) {
+        fun MascotPrefs.look() = Triple(scaleStep, offsetXDp, offsetYDp)
+        val look = next.look() != m.look()
+        val rest = next != m.copy(scaleStep = next.scaleStep, offsetXDp = next.offsetXDp, offsetYDp = next.offsetYDp)
         m = next
         prefs.edit()
             .putInt("mascot_design", next.design)
@@ -2746,7 +2749,8 @@ private fun MascotSettings(prefs: android.content.SharedPreferences, onChanged: 
             .putFloat("mascot_offset_x", next.offsetXDp)
             .putFloat("mascot_offset_y", next.offsetYDp)
             .apply()
-        onChanged()
+        if (look) SyncHooks.touchSettingTs(context, "app_appearance")
+        if (rest) onChanged()
     }
     val langTabs = remember { mascotLangTabs() }
     var selectedLangTag by remember { mutableStateOf(mascotDesignLangTag(m.design)) }

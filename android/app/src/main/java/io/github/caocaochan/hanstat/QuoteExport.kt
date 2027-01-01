@@ -78,7 +78,8 @@ internal data class QuoteOptions(
 ) : Serializable
 
 internal class QuoteOptionsStore(context: Context) {
-    private val prefs = context.getSharedPreferences("reader", Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences("reader", Context.MODE_PRIVATE)
 
     fun load(): QuoteOptions {
         val layout = prefs.getString("quote_layout", null)?.let { n -> QuoteLayout.entries.firstOrNull { it.name == n } }
@@ -98,7 +99,8 @@ internal class QuoteOptionsStore(context: Context) {
         )
     }
 
-    fun save(options: QuoteOptions) {
+    fun save(options: QuoteOptions, recordSyncTs: Boolean = true) {
+        val prev = if (recordSyncTs) load() else null
         prefs.edit {
             putString("quote_layout", options.layout.name)
             putString("quote_direction", options.direction.name)
@@ -109,6 +111,9 @@ internal class QuoteOptionsStore(context: Context) {
             putBoolean("quote_show_chapter", options.showChapter)
             putBoolean("quote_show_date", options.showDate)
             putBoolean("quote_show_bookplate", options.showBookplate)
+        }
+        if (recordSyncTs && prev != options) {
+            SyncHooks.touchSettingTs(appContext, "reader_prefs")
         }
     }
 }

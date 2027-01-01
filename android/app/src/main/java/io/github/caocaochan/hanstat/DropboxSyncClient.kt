@@ -246,7 +246,7 @@ internal data class DeviceCloudState(
             if (booksObj != null) {
                 val keys = booksObj.keys()
                 while (keys.hasNext()) {
-                    if (books.size >= MaxLanBooks) {
+                    if (books.size >= MaxSyncBooks) {
                         if (notes == null) throw IOException("Too many books in Dropbox state.")
                         break
                     }

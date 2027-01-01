@@ -31,7 +31,7 @@ impl<'a> Moved<'a> {
         text.map_or(Self::Chapters(&[]), Self::Text)
     }
 
-    fn chapter(self, spine: u32) -> Option<u32> {
+    pub fn chapter(self, spine: u32) -> Option<u32> {
         match self {
             Self::Chapters(map) => Some(map.get(spine as usize).copied().unwrap_or(spine)),
             Self::Text(text) => text.same_chapter(spine),

@@ -655,6 +655,7 @@ refresh|Show the list|Refresh the list of books in Dropbox.
 download|Download|Fetch a book present only in Dropbox.|In Library indicates a local copy already exists.
 upload|Upload|Send a local book to Dropbox.|Upload them approves the proposed dictionary transfer. Don’t sync them excludes those files.|Don’t sync dictionaries
 -|Resolve conflict|Select which device’s version of a conflicting record to keep.|Check the values before choosing This phone, This computer or Other device.
+-|Moved by another device|Return a book to the place this device left when another device read on later.|Go back moves the book back and shares it with other devices; Dismiss clears the notice.|Go back Dismiss left place
 #Backup
 save-file|Create backup|Save a copy of the selected profile data to a file.
 folder|Inspect backup|Check a backup’s contents before restoring.|Inspecting alone leaves your profile unchanged.

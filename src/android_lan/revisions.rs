@@ -77,7 +77,7 @@ impl Revisions {
         {
             let mut place = record.place.clone();
             if place.updated_at == 0 {
-                place.updated_at = local.saved.saturating_mul(1000);
+                place.updated_at = local.saved_ms_eff();
             }
             place.finished = finished;
             return Some(place);
@@ -97,7 +97,7 @@ impl Revisions {
             base,
             passage: None,
             history,
-            updated_at: local.saved.saturating_mul(1000),
+            updated_at: local.saved_ms_eff(),
             finished,
         };
         self.record(id, local, place.clone());
@@ -113,17 +113,18 @@ impl Revisions {
         if let Some(error) = reading_stats::problem() {
             return Err(error);
         }
-        reading_stats::set_left_at_progress(
+        reading_stats::receive_left_at(
             id,
             locator.spine as usize,
             offset,
             Some(locator.source),
             incoming.finished.then_some(1.0),
+            incoming.updated_at,
         );
         reading_stats::save()?;
         let saved = reading_stats::left_at(id).ok_or("Could not save reading position.")?;
         let mut incoming = incoming;
-        incoming.accept_incoming(saved.saved.saturating_mul(1000));
+        incoming.accept_incoming(saved.saved_ms_eff());
         self.record(id, saved, incoming);
         Ok(())
     }
@@ -136,7 +137,7 @@ impl Revisions {
             && now.offset as usize == offset
             && now.source == Some(incoming.locator.source)
         {
-            incoming.accept_incoming(now.saved.saturating_mul(1000));
+            incoming.accept_incoming(now.saved_ms_eff());
             self.record(id, now, incoming);
         }
     }
@@ -147,6 +148,16 @@ impl Revisions {
             && let Some(record) = self.records.get_mut(id)
         {
             record.place.acknowledge(revision);
+        }
+    }
+
+    /// Another device is at the same spot under `revision`: a place read on
+    /// from here is later than that one too.
+    pub fn note_same(&mut self, id: &str, revision: &str) {
+        if self.get(id).is_some()
+            && let Some(record) = self.records.get_mut(id)
+        {
+            Place::push_history(&mut record.place.history, revision);
         }
     }
 

@@ -588,13 +588,17 @@ pub(super) fn render_book_analysis_options_modal(
 
     let mut seg_row = div().flex().flex_wrap().gap(px(6.0));
     for (i, (lbl, seg)) in [
-        ("Jieba (built-in)", hanstat::segment::SegmenterKind::Jieba),
-        ("LTP neural", hanstat::segment::SegmenterKind::Ltp),
+        ("Default", None),
+        (
+            "Jieba (built-in)",
+            Some(hanstat::segment::SegmenterKind::Jieba),
+        ),
+        ("LTP neural", Some(hanstat::segment::SegmenterKind::Ltp)),
     ]
     .into_iter()
     .enumerate()
     {
-        let active = app.book_opts_seg == Some(seg);
+        let active = app.book_opts_seg == seg;
         seg_row = seg_row.child(
             button(
                 ("bao-seg", i),
@@ -612,7 +616,7 @@ pub(super) fn render_book_analysis_options_modal(
             .px(px(10.0))
             .text_size(th.sz(12.0))
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.book_opts_seg = Some(seg);
+                this.book_opts_seg = seg;
                 cx.notify();
             })),
         );

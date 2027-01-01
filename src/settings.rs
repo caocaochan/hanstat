@@ -88,6 +88,9 @@ pub struct Settings {
     pub library_read: Option<ReadFilter>,
     /// Overrides keyed by the original bytes' library ID.
     pub book_inputs: BTreeMap<String, InputOptions>,
+    /// Per-book Chinese segmenter overrides (`"jieba"` or `"ltp"`; absent = global default).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub book_segmenters: BTreeMap<String, String>,
     /// Rate the writing style of Chinese books with a local language model
     /// ([`crate::style`]) and count it toward their difficulty and the
     /// reading path.
@@ -740,6 +743,7 @@ impl Default for Settings {
             first_run_completed: false,
             language_setup_prompted: Vec::new(),
             book_series: BTreeMap::new(),
+            book_segmenters: BTreeMap::new(),
             book_inputs_updated: BTreeMap::new(),
             book_titles_updated: BTreeMap::new(),
             book_file_titles: BTreeMap::new(),
@@ -1008,6 +1012,37 @@ impl Settings {
             crate::segment::SegmenterKind::Jieba => "jieba",
         }
         .to_owned();
+    }
+
+    pub fn book_segmenter_override(&self, id: &str) -> Option<crate::segment::SegmenterKind> {
+        match self.book_segmenters.get(id)?.to_ascii_lowercase().as_str() {
+            "ltp" => Some(crate::segment::SegmenterKind::Ltp),
+            "jieba" => Some(crate::segment::SegmenterKind::Jieba),
+            _ => None,
+        }
+    }
+
+    pub fn segmenter_for(
+        &self,
+        id: &str,
+        default: crate::segment::SegmenterKind,
+    ) -> crate::segment::SegmenterKind {
+        self.book_segmenter_override(id).unwrap_or(default)
+    }
+
+    pub fn set_segmenter_for(&mut self, id: &str, seg: Option<crate::segment::SegmenterKind>) {
+        match seg {
+            Some(crate::segment::SegmenterKind::Ltp) => {
+                self.book_segmenters.insert(id.to_owned(), "ltp".to_owned());
+            }
+            Some(crate::segment::SegmenterKind::Jieba) => {
+                self.book_segmenters
+                    .insert(id.to_owned(), "jieba".to_owned());
+            }
+            _ => {
+                self.book_segmenters.remove(id);
+            }
+        }
     }
 
     pub fn save(&self) -> Result<(), String> {

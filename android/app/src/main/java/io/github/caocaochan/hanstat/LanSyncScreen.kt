@@ -120,6 +120,7 @@ private fun SyncHomeScreen(
     val paired = model.pairedDesktops
     val discovered = model.discoveredDesktops
     val conflicts = model.pendingConflicts
+    val leftPlaces = model.leftPlaces
     val notice = model.notice
     var forgetTarget by remember { mutableStateOf<PairedDesktop?>(null) }
 
@@ -176,6 +177,26 @@ private fun SyncHomeScreen(
                     onKeepPhone = { model.resolveConflict(conflict.bookId, useDesktop = false) },
                     onUseDesktop = { model.resolveConflict(conflict.bookId, useDesktop = true) },
                 )
+            }
+        }
+
+        if (leftPlaces.isNotEmpty()) {
+            val hereLabel = if (BuildConfig.EREADER_BUILD) "This e-reader" else "This phone"
+            item(key = "left-places-heading") {
+                SectionHeading("Moved by another device")
+            }
+            items(leftPlaces, key = { "left/${it.bookId}" }) { left ->
+                SyncCard {
+                    Text(
+                        "《${left.title}》: now at chapter ${left.chapter}, from ${left.device}. $hereLabel was at chapter ${left.place.position.spine.toInt() + 1}.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = p.text,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(onClick = { model.goBackToLeftPlace(left.bookId) }) { Text("Go back") }
+                        OutlinedButton(onClick = { model.dismissLeftPlace(left.bookId) }) { Text("Dismiss") }
+                    }
+                }
             }
         }
 

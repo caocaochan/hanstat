@@ -199,19 +199,26 @@ class BothSyncTest {
                 lanSync()
                 same(pcDropbox())
 
-                // 5. Both report the same conflict: shown once, settled for both.
-                pc("place", one.id, 6)
+                // 5. Divergent reading places: newest move wins and records a left place;
+                //    "Go back" moves the book back as a fresh local move across LAN & Dropbox.
                 read(2)
+                delay(3500) // exceed real-device clock skew between phone and PC
+                pc("place", one.id, 6)
                 pcDropbox()
                 lanSync()
-                assertEquals(1, lan.pendingConflicts.size)
+                assertEquals(0, lan.pendingConflicts.size)
+                assertEquals(6, library.currentPlace(one.id)!!.position.spine.toInt())
+                assertTrue(
+                    "expected left place for ${one.id}: ${lan.leftPlaces}",
+                    lan.leftPlaces.any { it.bookId == one.id && it.place.position.spine.toInt() == 2 && it.chapter == 7 },
+                )
                 dropboxSync()
-                assertEquals(1, lan.pendingConflicts.size)
+                assertEquals(0, lan.pendingConflicts.size)
                 assertEquals(emptyList<DropboxPositionConflict>(), dropbox.pendingConflicts)
-                lan.resolveConflict(one.id, useDesktop = false)
-                until("the choice") { lan.pendingConflicts.isEmpty() }
+                lan.goBackToLeftPlace(one.id)
+                until("go back cleared left place") { lan.leftPlaces.none { it.bookId == one.id } }
                 delay(200)
-                until("the sync after it") { SyncJobs.jobs.isEmpty() }
+                until("the sync after go back") { SyncJobs.jobs.isEmpty() }
                 dropboxSync()
                 assertEquals(emptyList<DropboxPositionConflict>(), dropbox.pendingConflicts)
                 pcDropbox().let {
@@ -220,6 +227,60 @@ class BothSyncTest {
                 }
                 lanSync()
                 assertEquals(0, lan.pendingConflicts.size)
+                assertEquals(2, library.currentPlace(one.id)!!.position.spine.toInt())
+
+                // 5b. Long notes (> 4 KB), voice speed, VN style, and bottom bar over LAN & Dropbox.
+                val phoneLongNote = "长笔记测试-".repeat(400) // ~6400 UTF-8 bytes (> 4096)
+                withContext(Dispatchers.IO) {
+                    ReaderSavedItems.mergeBookSavedItems(
+                        app,
+                        one.positionKey,
+                        listOf(
+                            ReaderSavedItem(
+                                position = ReaderPosition(2, 50),
+                                endOffset = 50,
+                                passage = "",
+                                id = "phone-long-$name",
+                                note = phoneLongNote,
+                                updatedAt = System.currentTimeMillis(),
+                            ),
+                        ),
+                    )
+                }
+                library.updateReadAloudConfig {
+                    it.copy(
+                        playbackSpeed = 1.35f,
+                        playbackSpeeds = it.playbackSpeeds + (BookLanguage.Simplified to 1.35f),
+                    )
+                }
+                val vnStore = VnSettingsStore(app)
+                vnStore.save(vnStore.load().copy(style = VnStyle.MoonGate))
+                library.updateBottomBarSettings { it.copy(goalBar = false) }
+                delay(300)
+                lanSync()
+                pc("look").let { pcState ->
+                    val pcNotes = pcState.book("one").getJSONArray("notes")
+                    val allPcNotes = List(pcNotes.length()) { pcNotes.getString(it) }
+                    assertTrue("phone >4KB note arrived whole on desktop", phoneLongNote in allPcNotes)
+                    assertEquals(135, pcState.getInt("tts_zh_speed"))
+                    assertEquals("MoonGate", pcState.getString("vn_style"))
+                    assertFalse(pcState.getBoolean("bottom_bar_goal"))
+                }
+                delay(3500) // exceed real-device clock skew between phone and PC
+                val pcLongNote = "电脑长注测试-".repeat(400) // ~7600 UTF-8 bytes (> 4096)
+                pc("note", one.id, 2, pcLongNote)
+                pc("tts_speed", 165)
+                pc("vn_style", "Afterglow")
+                pc("bottom_bar", true)
+                pcDropbox()
+                dropboxSync()
+                val phoneNotes = withContext(Dispatchers.IO) {
+                    ReaderSavedItems.readBookSavedItems(app, one.positionKey).map { it.note }
+                }
+                assertTrue("desktop >4KB note arrived whole on phone", pcLongNote in phoneNotes)
+                assertEquals(165, kotlin.math.round(library.readAloudConfig.playbackSpeed * 100f).toInt())
+                assertEquals(VnStyle.Afterglow, vnStore.load().style)
+                assertTrue(library.bottomBarSettings.goalBar)
 
                 // 6. Places and bookmarks of comics, whose files stay where they are.
                 val shelf = library.comicStore.shelf

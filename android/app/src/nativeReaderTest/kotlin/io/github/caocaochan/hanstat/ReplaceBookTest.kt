@@ -149,6 +149,9 @@ class ReplaceBookTest {
             )))
             ReaderPresetStore(app).setBookPreset(old, "night")
             prefs("reader_display_$old").edit(commit = true) { putFloat("font_size", 30f).putString("spacing", "Wide") }
+            prefs("reader").edit(commit = true) {
+                putString("vn_background.book.$old", "moon").putFloat("vn_background.book.$old.gate.moon", .25f)
+            }
             File(app.filesDir, "book-style-ratings.json").writeText(
                 JSONObject().put("books", JSONObject().put(old, JSONObject().put("score", 5.5))).toString(),
             )
@@ -213,6 +216,8 @@ class ReplaceBookTest {
             assertEquals(1_760_000_000L, prefs("book_finished_dates").getLong(new.id, 0))
             assertTrue(new.id in library.hiddenRecentIds && library.bookSeconds[new.id] == 1200)
             assertEquals(30f, prefs("reader_display_${new.id}").getFloat("font_size", 0f))
+            assertEquals("moon", prefs("reader").getString("vn_background.book.${new.id}", null))
+            assertEquals(.25f, prefs("reader").getFloat("vn_background.book.${new.id}.gate.moon", 0f))
             assertEquals("p", BookAudioStore(app).preferredVoiceProfile(new.id))
             val moved = BookAudioStore(app).bookAudioDir(new.id)
             assertTrue(File(moved, "0123456789abcdef.mp3").isFile)

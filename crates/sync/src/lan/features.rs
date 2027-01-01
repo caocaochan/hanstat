@@ -265,6 +265,13 @@ pub struct ReadingPlanSync {
     pub read_min_count: u32,
     pub keep_series: bool,
     pub duchinese_out: bool,
+    /// "nothing", "articles" or "all"; `duchinese_out` is for older versions.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub duchinese_out_mode: String,
+    /// The numbers are what was set, zeros too, and `lookahead` is in tenths.
+    /// Without it a zero may only mean that the device doesn't know.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub exact: bool,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub settings_updated_at: u64,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -374,6 +381,8 @@ impl ReadingPlanSync {
                 p.read_min_count,
                 p.keep_series,
                 p.duchinese_out,
+                // Last: an older version may have passed the rest on without these.
+                (p.exact, p.duchinese_out_mode.clone()),
             )
         };
         let should_take = incoming.settings_updated_at > self.settings_updated_at
@@ -392,6 +401,8 @@ impl ReadingPlanSync {
                 || self.read_min_count != incoming.read_min_count
                 || self.keep_series != incoming.keep_series
                 || self.duchinese_out != incoming.duchinese_out
+                || self.duchinese_out_mode != incoming.duchinese_out_mode
+                || self.exact != incoming.exact
                 || self.settings_updated_at != incoming.settings_updated_at)
         {
             self.mode = incoming.mode.clone();
@@ -405,6 +416,9 @@ impl ReadingPlanSync {
             self.read_min_count = incoming.read_min_count;
             self.keep_series = incoming.keep_series;
             self.duchinese_out = incoming.duchinese_out;
+            self.duchinese_out_mode
+                .clone_from(&incoming.duchinese_out_mode);
+            self.exact = incoming.exact;
             self.settings_updated_at = incoming.settings_updated_at;
             changed = true;
         }
@@ -1075,6 +1089,9 @@ pub struct PopupSyncSettings {
     pub gender_colors: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub gender_palette: String,
+    /// "theme", "pastel" or "bright", as `gender_palette`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pitch_palette: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub popup_theme_id: String,
     // Empty values clear a previous selection on Android.
@@ -1103,6 +1120,13 @@ pub struct ReaderLearningSync {
     pub vn_settings_json: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub lang_fonts: BTreeMap<String, String>,
+    /// The slots of `lang_fonts` that use the built-in font. One in neither is
+    /// not known to the device that wrote this.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub default_fonts: Vec<String>,
+    /// "auto", "manual" or "off"; `latin_hyphenation` is for older versions.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub hyphenation: String,
     pub latin_hyphenation: bool,
     pub latin_optical_margins: bool,
     pub squeeze_punct: bool,
@@ -1110,9 +1134,54 @@ pub struct ReaderLearningSync {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub ko_breaks: String,
     pub ko_indent: bool,
+    /// "none", "after_heading" or "every_paragraph"; `ko_indent` is for older
+    /// versions.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ko_indent_mode: String,
+    // Absent from versions that don't sync them: leave them as they are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show_ruby: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highlight_underline: Option<bool>,
+    /// What "Anki" highlights mark: "unseen", "new", "learning", "young", "mature".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highlight_statuses: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quote: Option<QuoteSync>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub updated_at: u64,
 }
+
+/// How pictures of quotes look.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct QuoteSync {
+    /// "square", "portrait" or "landscape".
+    pub layout: String,
+    /// "follow", "vertical" or "horizontal".
+    pub direction: String,
+    /// "follow" or the id of a reader theme.
+    pub theme: String,
+    /// Empty: the reader's font.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub quote_font: String,
+    /// Empty: the default; [`QUOTE_TITLE_SAME`]: as the quote.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title_font: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show_author: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show_chapter: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show_date: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show_seal: Option<bool>,
+}
+
+pub const QUOTE_TITLE_SAME: &str = "__same__";
+
+/// The synced name of each status that "Anki" highlights can mark.
+pub const HIGHLIGHT_STATUSES: [&str; 5] = ["unseen", "new", "learning", "young", "mature"];
 
 /// Synced manual reading speeds & vocabulary matching/read-mark rules.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -1236,6 +1305,14 @@ pub struct MascotSyncSettings {
     pub in_reader: bool,
     pub night_start_hour: u8,
     pub night_end_hour: u8,
+    /// Minutes of the day; the hours are for older versions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub night_start_mins: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub night_end_mins: Option<u16>,
+    /// Minutes between two designs when they change at random.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shuffle_every: Option<u16>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub goal_sound_name: String,
     #[serde(default, skip_serializing_if = "is_zero")]

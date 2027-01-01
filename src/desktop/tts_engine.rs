@@ -650,8 +650,12 @@ impl TtsConfig {
     /// and advanced local parameters into `%LOCALAPPDATA%\hanstat\reader.json` under `"tts"`
     /// (preserving all other `reader.json` fields and other language profiles).
     pub fn save(&self) {
+        let before = crate::sync_backend::export_desktop_tts_prefs(0);
         self.save_from_sync();
-        crate::sync_backend::touch_sync_settings(&["tts_prefs"]);
+        let after = crate::sync_backend::export_desktop_tts_prefs(0);
+        if after != before {
+            crate::sync_backend::touch_sync_settings(&["tts_prefs"]);
+        }
     }
 
     pub fn save_from_sync(&self) {

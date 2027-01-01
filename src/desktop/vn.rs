@@ -79,7 +79,8 @@ impl Default for VnSettings {
 
 impl VnSettings {
     pub fn background_id(&self, book: &str) -> &str {
-        if let Some(id) = self.book_backgrounds.get(book) {
+        // Empty: the phone's way to say that the book has none of its own.
+        if let Some(id) = self.book_backgrounds.get(book).filter(|id| !id.is_empty()) {
             return id;
         }
         match self.background.as_str() {

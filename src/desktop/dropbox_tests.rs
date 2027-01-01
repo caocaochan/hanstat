@@ -128,12 +128,26 @@ pub(super) fn delete_dictionary(root: &Path, title: &str, everywhere: bool) {
 }
 
 pub(super) fn reader() -> LanReaderState {
+    let prefs = crate::reader_state::ReaderPrefs::load();
     LanReaderState {
         layout: ReaderLayoutMode::SinglePage,
-        theme_id: "light".into(),
-        font_size: 20.0,
-        line_height: 1.6,
-        prefs: Default::default(),
+        theme_id: prefs.theme.clone(),
+        font_size: prefs.size,
+        line_height: prefs.line_spacing,
+        prefs,
+    }
+}
+
+fn apply_test_reader_settings(applied: Option<&(PortableSettings, SettingsChoice)>) {
+    let Some((incoming, choice)) = applied else {
+        return;
+    };
+    if choice.reader_prefs
+        && let Some(rp) = &incoming.reader_prefs
+    {
+        let mut prefs = crate::reader_state::ReaderPrefs::load();
+        apply_reader_learning_to_prefs(&mut prefs, rp);
+        prefs.save();
     }
 }
 
@@ -162,6 +176,7 @@ pub(super) fn dropbox_sync(port: u16, prefs: PeerSyncPrefs) -> Result<DropboxSyn
     };
     let client = Client::new(Arc::new(Local(port)), "refresh");
     let outcome = sync_dropbox_with(input, &client, &|_, _, _| ())?;
+    apply_test_reader_settings(outcome.applied_reader_settings.as_ref());
     for path in &outcome.import_paths {
         let title = path.file_stem().unwrap().to_string_lossy().into_owned();
         add_to_library(path, &title);
@@ -379,9 +394,13 @@ fn profile(root: &Path, fake: &FakeDropbox, result: Value) -> Value {
             let secs =
                 reading_stats::with(|s| s.books.get(&b.id).map_or(0.0, |b| b.totals().read_secs));
             let secs = secs.round() as u64;
+            let notes: Vec<String> = hanstat::android_lan_core::saved::load_book(&b.id)
+                .into_iter()
+                .map(|n| n.note)
+                .collect();
             (
                 b.title.clone(),
-                json!({"id": b.id, "chapter": place, "seconds": secs}),
+                json!({"id": b.id, "chapter": place, "seconds": secs, "notes": notes}),
             )
         })
         .collect();
@@ -390,6 +409,8 @@ fn profile(root: &Path, fake: &FakeDropbox, result: Value) -> Value {
         let list = ["/devices/", "/progress-v1/", ".zip.json"];
         !list.iter().any(|l| m.contains(l))
     });
+    let rprefs = crate::reader_state::ReaderPrefs::load();
+    let tts = crate::tts_engine::TtsConfig::load();
     json!({
         "result": result,
         "books": books,
@@ -398,6 +419,9 @@ fn profile(root: &Path, fake: &FakeDropbox, result: Value) -> Value {
         "comics": comics_here(),
         "moved": moved,
         "cloud": fake.paths(),
+        "tts_zh_speed": (tts.playback_speed * 100.0).round() as i64,
+        "vn_style": format!("{:?}", rprefs.vn.style),
+        "bottom_bar_goal": rprefs.bottom_bar.goal_bar,
     })
 }
 
@@ -490,6 +514,7 @@ fn lan_and_dropbox_peer() {
     while !instrument.is_finished() {
         assert!(started.elapsed() < Duration::from_secs(280), "{said}");
         let out = srv.poll(&mut store, reader);
+        apply_test_reader_settings(out.applied_reader_settings.as_ref());
         for path in &out.import_paths {
             let title = path.file_stem().unwrap().to_string_lossy().into_owned();
             add_to_library(path, &title);
@@ -521,6 +546,39 @@ fn lan_and_dropbox_peer() {
                         Some(0),
                     );
                     reading_stats::save().unwrap();
+                }
+                "note" => {
+                    let note = hanstat_sync::lan::SavedItem {
+                        id: format!("pc-note-{}", now_unix_ms()),
+                        spine: ask[2].as_u64().unwrap() as u32,
+                        start: 100,
+                        end: 100,
+                        passage: None,
+                        note: arg(3).into(),
+                        updated_at: hanstat::android_lan_core::transport::now_ms(),
+                    };
+                    hanstat::android_lan_core::saved::merge_book(arg(1), &[note]).unwrap();
+                }
+                "tts_speed" => {
+                    let mut cfg = crate::tts_engine::TtsConfig::load();
+                    cfg.playback_speed = (ask[1].as_f64().unwrap() / 100.0) as f32;
+                    cfg.save();
+                }
+                "vn_style" => {
+                    let mut p = crate::reader_state::ReaderPrefs::load();
+                    p.vn.style = match arg(1) {
+                        "Afterglow" => crate::vn::VnStyle::Afterglow,
+                        "MoonGate" => crate::vn::VnStyle::MoonGate,
+                        _ => crate::vn::VnStyle::Wisteria,
+                    };
+                    p.save();
+                    touch_sync_settings(&["reader_prefs"]);
+                }
+                "bottom_bar" => {
+                    let mut p = crate::reader_state::ReaderPrefs::load();
+                    p.bottom_bar.goal_bar = ask[1].as_bool().unwrap();
+                    p.save();
+                    touch_sync_settings(&["reader_prefs"]);
                 }
                 "dropbox" => {
                     let (root, fake) = (root.clone(), Arc::clone(&fake));

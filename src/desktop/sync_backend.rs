@@ -60,6 +60,8 @@ mod net;
 mod portable;
 #[path = "sync_backend/profile.rs"]
 mod profile;
+#[path = "sync_backend/relay.rs"]
+mod relay;
 #[path = "sync_backend/synced_analysis.rs"]
 mod synced_analysis;
 
@@ -69,6 +71,7 @@ pub use lan_transfer::*;
 pub use net::*;
 pub use portable::*;
 pub use profile::*;
+pub use relay::*;
 pub use synced_analysis::*;
 
 #[derive(Default)]
@@ -179,6 +182,12 @@ impl SettingsSyncTimestamps {
                 disk.0.adopt(k, v);
             }
         });
+    }
+
+    /// Whether a choice made at `at` on another device is newer than the one
+    /// here, which the user may have changed since `self` was read.
+    pub fn is_newer(&self, key: &str, at: u64) -> bool {
+        self.should_apply(key, at) && Self::load().should_apply(key, at)
     }
 
     #[allow(dead_code)]
@@ -661,7 +670,7 @@ impl LanSyncServer {
             store,
             applied,
             prefs,
-            &ctx.offered,
+            (&self.peer_name(peer), &ctx.offered),
             &ctx.upload,
             &ctx.expected,
             out,

@@ -2325,6 +2325,36 @@ pub fn set_left_at_progress(
     source: Option<u32>,
     progress: Option<f32>,
 ) {
+    move_left_at(id, spine, offset, source, progress, None);
+}
+
+/// Another device left book `id` there at `at_ms` (0: not known when). The
+/// book counts as read then, not now, and stays hidden from Recent unless that
+/// was after it was hidden.
+pub fn receive_left_at(
+    id: &str,
+    spine: usize,
+    offset: usize,
+    source: Option<u32>,
+    progress: Option<f32>,
+    at_ms: u64,
+) {
+    let at = if at_ms == 0 {
+        now_ms()
+    } else {
+        at_ms.min(now_ms())
+    };
+    move_left_at(id, spine, offset, source, progress, Some(at));
+}
+
+fn move_left_at(
+    id: &str,
+    spine: usize,
+    offset: usize,
+    source: Option<u32>,
+    progress: Option<f32>,
+    received: Option<u64>,
+) {
     let mut s = store();
     let progress = progress
         .filter(|v| v.is_finite())
@@ -2334,13 +2364,15 @@ pub fn set_left_at_progress(
     let offset_u64 = offset as u64;
     let same_pos =
         prev.is_some_and(|p| (p.spine, p.offset, p.source) == (spine_u32, offset_u64, source));
-    let unhid = s.stats.hidden_recent.remove(id);
+    let hidden_at = s.stats.sync_meta.hidden_recent_marks.get(id);
+    let hidden_at = hidden_at.map_or(u64::MAX, |mark| mark.at);
+    let unhid = received.is_none_or(|at| at > hidden_at) && s.stats.hidden_recent.remove(id);
     if unhid {
         s.stats.sync_meta.hidden_recent_marks.insert(
             id.to_owned(),
             hanstat_sync::lan::BookBoolMark {
                 value: false,
-                at: now_ms().max(1),
+                at: received.unwrap_or_else(now_ms).max(1),
             },
         );
         s.meta_dirty = true;
@@ -2350,7 +2382,9 @@ pub fn set_left_at_progress(
     } else {
         progress
     };
-    let (saved, saved_ms) = if same_pos && !unhid {
+    let (saved, saved_ms) = if let Some(ms) = received {
+        (ms / 1000, ms)
+    } else if same_pos && !unhid {
         (
             prev.map(|p| p.saved).unwrap_or_else(|| now() as u64),
             prev.map(|p| p.saved_ms_eff()).unwrap_or_else(now_ms),

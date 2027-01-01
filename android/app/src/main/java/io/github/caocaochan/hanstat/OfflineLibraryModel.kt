@@ -248,6 +248,10 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         statsVersion++
     }
     private val homePrefs = application.getSharedPreferences("home_prefs", android.content.Context.MODE_PRIVATE)
+    internal val leftPlacesStore = LeftPlacesStore(appContext)
+    internal val dictRelay = SyncDictRelay(appContext)
+    var leftPlaces by mutableStateOf<List<LeftPlace>>(emptyList())
+        private set
     var hiddenRecentIds by mutableStateOf<Set<String>>(
         homePrefs.getStringSet("hidden_recent", emptySet())?.toSet() ?: emptySet(),
     )
@@ -759,6 +763,12 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     }
 
     init {
+        SyncHooks.onLocalChange = {
+            lan.notifyLocalChange()
+            dropbox.notifyLocalChange()
+        }
+        migrateVnBookKeys(appContext.getSharedPreferences("reader", Context.MODE_PRIVATE))
+        leftPlaces = leftPlacesStore.load()
         history.hour = trackerSettings.dayStartHour
         history.cutter = { book -> matcherInstance?.let { chineseCutterFor(book, it) } }
         history.queue { history.status() }
@@ -2258,6 +2268,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         if (lastingTales.dataStore.rekey(from, to)) lastingTales.reloadFromSync()
         ReaderPresetStore(appContext).rekeyBook(from, to)
         rekeyReaderDisplay(appContext, from, to)
+        rekeyVnSettings(appContext.getSharedPreferences("reader", Context.MODE_PRIVATE), from, to)
+        val remainingLeft = leftPlacesStore.remove(from)
+        viewModelScope.launch(Dispatchers.Main) { leftPlaces = remainingLeft }
         rekeyStyleRating(from, to, move.alike)
         // A file that cannot be moved stays where it is. The book is replaced all the same.
         try {
@@ -3497,6 +3510,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         if (next == bottomBarSettings) return
         bottomBarSettings = next
         trackerStore.saveBottomBar(next)
+        touchSyncSettingTs("reader_prefs")
+        lan.notifyLocalChange()
+        dropbox.notifyLocalChange()
     }
 
     // ----- Popup dictionary settings, header counts and lookup history (desktop popup_info / PopupSettings) -----
@@ -6357,9 +6373,12 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val dictionaries = if (choice.dictOrder || choice.dictEnabled) problems.read("dict order") {
             val list = dictStore.list()
             if (list.isNotEmpty()) {
+                val ordered = list.map { it.title }.take(MaxLanDictionaries).toMutableList()
+                val enabled = list.filter { it.enabled }.map { it.title }.take(MaxLanDictionaries).toMutableList()
+                dictRelay.giveDictionaries(ordered, enabled)
                 LanDictionaryConfig(
-                    orderedTitles = list.map { it.title }.take(MaxLanDictionaries),
-                    enabledTitles = list.filter { it.enabled }.map { it.title }.take(MaxLanDictionaries),
+                    orderedTitles = ordered.take(MaxLanDictionaries),
+                    enabledTitles = enabled.take(MaxLanDictionaries),
                 )
             } else null
         } else null
@@ -6461,8 +6480,13 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             val p = popupSettings
             val installedDicts = dictStore.list()
             val idToTitle = installedDicts.associate { it.id to it.title }
+            val installedKeys = installedDicts.mapTo(hashSetOf()) {
+                io.github.caocaochan.hanstat.readerbridge.syncDictTitleKey(it.title)
+            }
             val freqSortTitle = p.freqSortDictId?.let { idToTitle[it] }?.takeIf { it.isNotBlank() }
-            val collapsedTitles = p.collapsedDictIds.mapNotNull { idToTitle[it] }.filter { it.isNotBlank() }.sorted()
+            val collapsedTitles = p.collapsedDictIds.mapNotNull { idToTitle[it] }.filter { it.isNotBlank() }.toMutableList()
+            dictRelay.giveCollapsed(collapsedTitles, installedKeys)
+            collapsedTitles.sort()
             JSONObject()
                 .put("show_counts", p.showCounts)
                 .put("show_lookups", p.showLookups)
@@ -6472,6 +6496,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 .put("show_pitch", p.pitchLine)
                 .put("pitch_colors", p.pitchColors)
                 .put("pitch_colors_word", p.pitchColorsWord)
+                .put("pitch_palette", when (p.pitchPalette) { 1 -> "bright"; 2 -> "pastel"; else -> "theme" })
                 .put("show_kanji", p.showKanji)
                 .put("show_unlisted", p.showUnlisted)
                 .put("harmonic_freq", p.harmonicFreq)
@@ -6698,6 +6723,12 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
         problems.attempt("dictionaries") {
             if ((choice.dictOrder || choice.dictEnabled) && incoming.dictionaries != null) {
+                dictRelay.takeDictionaries(
+                    orderedTitles = incoming.dictionaries.orderedTitles,
+                    enabledTitles = incoming.dictionaries.enabledTitles,
+                    applyOrder = choice.dictOrder,
+                    applyEnabled = choice.dictEnabled,
+                )
                 val updated = dictStore.applySyncedConfig(
                     orderedTitles = if (choice.dictOrder) incoming.dictionaries.orderedTitles else emptyList(),
                     enabledTitles = if (choice.dictEnabled) incoming.dictionaries.enabledTitles else null,
@@ -6960,16 +6991,27 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                         "theme" -> 0
                         else -> cur.genderPalette
                     }
+                    val parsedPitchPalette = when (pObj.optString("pitch_palette", "").lowercase()) {
+                        "bright" -> 1
+                        "pastel" -> 2
+                        "theme" -> 0
+                        else -> cur.pitchPalette
+                    }
                     val parsedFreqSortId = if (pObj.has("freq_sort_dict")) {
                         val title = if (pObj.isNull("freq_sort_dict")) "" else pObj.optString("freq_sort_dict", "").trim()
                         if (title.isEmpty()) null else titleToId[title] ?: cur.freqSortDictId
                     } else cur.freqSortDictId
+                    val installedKeys = installedDicts.mapTo(hashSetOf()) {
+                        io.github.caocaochan.hanstat.readerbridge.syncDictTitleKey(it.title)
+                    }
                     val parsedCollapsedIds = if (pObj.has("collapsed_dicts")) {
                         val arr = pObj.optJSONArray("collapsed_dicts")
                         if (arr != null) {
+                            val allTitles = List(arr.length()) { arr.optString(it) }.filter { it.isNotBlank() }
+                            dictRelay.takeCollapsed(allTitles, installedKeys)
                             buildSet {
-                                for (i in 0 until arr.length()) {
-                                    titleToId[arr.optString(i)]?.let(::add)
+                                for (t in allTitles) {
+                                    titleToId[t]?.let(::add)
                                 }
                             }
                         } else cur.collapsedDictIds
@@ -6986,6 +7028,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                         pitchLine = pitchLine,
                         pitchColors = pitchColors,
                         pitchColorsWord = pitchWord,
+                        pitchPalette = parsedPitchPalette,
                         showPitchAccent = pitchLine || pitchColors || pitchWord,
                         showKanji = pObj.optBoolean("show_kanji", cur.showKanji),
                         showUnlisted = pObj.optBoolean("show_unlisted", cur.showUnlisted),
@@ -7742,20 +7785,18 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             VocabularyHighlightMode.Unknown -> "Unknown"
             VocabularyHighlightMode.Anki -> "Anki"
         }
-        // Preserve any extra Desktop VN fields (`book_backgrounds`, `gate_positions`, etc.)
-        // stored alongside Android's live `vn_style`/`vn_background` so round-tripping never wipes them.
-        val vnObj = runCatching {
-            JSONObject(rPrefs.getString("vn_settings_json_full", "{}") ?: "{}")
-        }.getOrDefault(JSONObject())
-        vnObj.put("style", rPrefs.getString("vn_style", VnStyle.Wisteria.name))
-        vnObj.put("background", rPrefs.getString("vn_background", "").orEmpty())
-        val vnJson = vnObj.toString()
+        val vnJson = exportVnSettingsFromPrefs(rPrefs).toString()
         val langFonts = JSONObject()
+        val defaultFonts = JSONArray()
+        val fontRelay = appContext.getSharedPreferences("reader_font_relay", Context.MODE_PRIVATE)
         ReaderTypefaces.init(appContext)
-        for ((wireKey, slot, lang) in listOf(
+        val fontSlots = listOf(
             Triple("serif", ReaderFontSlot.Serif, BookLanguage.Simplified),
             Triple("sans", ReaderFontSlot.Sans, BookLanguage.Simplified),
             Triple("kai", ReaderFontSlot.Kai, BookLanguage.Simplified),
+            Triple("zh_hant_serif", ReaderFontSlot.Serif, BookLanguage.Traditional),
+            Triple("zh_hant_sans", ReaderFontSlot.Sans, BookLanguage.Traditional),
+            Triple("zh_hant_kai", ReaderFontSlot.Kai, BookLanguage.Traditional),
             Triple("ko_serif", ReaderFontSlot.Serif, BookLanguage.Korean),
             Triple("ko_sans", ReaderFontSlot.Sans, BookLanguage.Korean),
             Triple("ja_serif", ReaderFontSlot.Serif, BookLanguage.Japanese),
@@ -7763,9 +7804,14 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             Triple("ja_kai", ReaderFontSlot.Kai, BookLanguage.Japanese),
             Triple("latin_serif", ReaderFontSlot.Serif, BookLanguage.English),
             Triple("latin_sans", ReaderFontSlot.Sans, BookLanguage.English),
-        )) {
-            ReaderTypefaces.chosen(slot, lang)?.family?.takeIf { it.isNotBlank() }?.let {
-                langFonts.put(wireKey, it)
+        )
+        for ((wireKey, slot, lang) in fontSlots) {
+            val fam = ReaderTypefaces.chosen(slot, lang)?.family?.takeIf { it.isNotBlank() }
+                ?: fontRelay.getString(wireKey, null)?.takeIf { it.isNotBlank() }
+            if (fam != null) {
+                langFonts.put(wireKey, fam)
+            } else {
+                defaultFonts.put(wireKey)
             }
         }
         val koBreaksWire = when (current.layout.koBreaks) {
@@ -7773,6 +7819,44 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             KoreanLineBreaks.Syllables -> "syllables"
             KoreanLineBreaks.Words -> "words"
         }
+        val koIndentWire = when (current.layout.koIndent) {
+            KoreanParagraphIndent.None -> "none"
+            KoreanParagraphIndent.AfterHeading -> "after_heading"
+            KoreanParagraphIndent.EveryParagraph -> "every_paragraph"
+        }
+        val hyphenWire = when (current.layout.latinHyphenation) {
+            LatinHyphenationMode.Auto -> "auto"
+            LatinHyphenationMode.Manual -> "manual"
+            LatinHyphenationMode.Off -> "off"
+        }
+        val hlUnderline = loadVocabHighlightDecoration(rPrefs) == VocabularyDecoration.Underline
+        val hlMarks = loadVocabAnkiMarks(rPrefs)
+        val hlStatuses = JSONArray().apply {
+            if (VocabularyMark.Unseen in hlMarks) put("unseen")
+            if (VocabularyMark.New in hlMarks) put("new")
+            if (VocabularyMark.Learning in hlMarks) put("learning")
+            if (VocabularyMark.Young in hlMarks) put("young")
+            if (VocabularyMark.Mature in hlMarks) put("mature")
+        }
+        val qOpts = QuoteOptionsStore(appContext).load()
+        val themeStore = ReaderThemeStore(appContext)
+        val qThemeWire = qOpts.themeId?.let { themeStore.popupThemeToSync(it) } ?: "follow"
+        val quoteJson = JSONObject()
+            .put("layout", qOpts.layout.key)
+            .put("direction", when (qOpts.direction) {
+                QuoteDirection.Reader -> "follow"
+                QuoteDirection.Horizontal -> "horizontal"
+                QuoteDirection.Vertical -> "vertical"
+            })
+            .put("theme", qThemeWire)
+            .put("quote_font", qOpts.quoteFontFamily.orEmpty())
+            .put("title_font", qOpts.titleFontFamily.orEmpty())
+            .put("show_author", qOpts.showAuthor)
+            .put("show_chapter", qOpts.showChapter)
+            .put("show_date", qOpts.showDate)
+            .put("show_seal", qOpts.showBookplate)
+        val relTranslationTarget = rPrefs.getString("sync_translation_target", "").orEmpty()
+        val relLayoutJa = rPrefs.getString("sync_layout_ja", "").orEmpty()
         return JSONObject()
             .put("ja_furigana", rPrefs.getString("ja_furigana", "").orEmpty())
             .put("word_highlights", hlMode)
@@ -7780,13 +7864,24 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             .put("official_forms", rPrefs.getBoolean("official_forms", false))
             .put("vn_settings_json", vnJson)
             .put("lang_fonts", langFonts)
+            .put("default_fonts", defaultFonts)
             .put("squeeze_punct", current.layout.squeezePunct)
             .put("latin_gap", current.layout.latinGap)
+            .put("hyphenation", hyphenWire)
             .put("latin_hyphenation", current.layout.latinHyphenation != LatinHyphenationMode.Off)
             .put("latin_optical_margins", current.layout.latinOpticalMargins)
             .put("ko_breaks", koBreaksWire)
             .put("ko_indent", current.layout.koIndent != KoreanParagraphIndent.None)
-            .apply { if (updatedAt > 0L) put("updated_at", updatedAt) }
+            .put("ko_indent_mode", koIndentWire)
+            .put("show_ruby", current.layout.showRuby)
+            .put("highlight_underline", hlUnderline)
+            .put("highlight_statuses", hlStatuses)
+            .put("quote", quoteJson)
+            .apply {
+                if (relTranslationTarget.isNotEmpty()) put("translation_target", relTranslationTarget)
+                if (relLayoutJa.isNotEmpty()) put("layout_ja", relLayoutJa)
+                if (updatedAt > 0L) put("updated_at", updatedAt)
+            }
     }
 
     private fun applyReaderPrefsSyncJson(incoming: JSONObject): Pair<Boolean, ReaderBottomBarSettings?> {
@@ -7809,12 +7904,55 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             editor.putString("vocab_highlight_mode", mappedHl.name)
             changed = true
         }
+        if (incoming.has("show_ruby")) {
+            val sr = incoming.optBoolean("show_ruby", true)
+            if (rPrefs.getBoolean("default_ruby", true) != sr) {
+                editor.putBoolean("default_ruby", sr)
+                changed = true
+            }
+        }
+        if (incoming.has("highlight_underline")) {
+            val nextDec = if (incoming.optBoolean("highlight_underline", true)) {
+                VocabularyDecoration.Underline
+            } else {
+                VocabularyDecoration.Background
+            }
+            if (loadVocabHighlightDecoration(rPrefs) != nextDec) {
+                editor.putString("vocab_highlight_decoration", nextDec.name)
+                changed = true
+            }
+        }
+        incoming.optJSONArray("highlight_statuses")?.let { arr ->
+            val nextMarks = buildSet {
+                for (i in 0 until arr.length()) {
+                    when (arr.optString(i, "").trim().lowercase()) {
+                        "unseen" -> add(VocabularyMark.Unseen)
+                        "new" -> add(VocabularyMark.New)
+                        "learning" -> add(VocabularyMark.Learning)
+                        "young" -> add(VocabularyMark.Young)
+                        "mature" -> add(VocabularyMark.Mature)
+                    }
+                }
+            }
+            if (loadVocabAnkiMarks(rPrefs) != nextMarks) {
+                editor.putString("vocab_anki_marks", nextMarks.joinToString(",") { it.name })
+                changed = true
+            }
+        }
         if (incoming.has("official_forms")) {
             val of = incoming.optBoolean("official_forms", false)
             if (rPrefs.getBoolean("official_forms", false) != of) {
                 editor.putBoolean("official_forms", of)
                 changed = true
             }
+        }
+        val relTarget = incoming.optString("translation_target", "").trim()
+        if (relTarget.isNotEmpty() && rPrefs.getString("sync_translation_target", "") != relTarget) {
+            editor.putString("sync_translation_target", relTarget)
+        }
+        val relLayoutJa = incoming.optString("layout_ja", "").trim()
+        if (relLayoutJa.isNotEmpty() && rPrefs.getString("sync_layout_ja", "") != relLayoutJa) {
+            editor.putString("sync_layout_ja", relLayoutJa)
         }
         if (incoming.has("squeeze_punct")) {
             editor.putBoolean("default_squeeze_punct", incoming.optBoolean("squeeze_punct", true))
@@ -7835,7 +7973,17 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             editor.putString("default_ko_breaks", mappedKb.name)
             changed = true
         }
-        if (incoming.has("ko_indent")) {
+        val kiMode = incoming.optString("ko_indent_mode", "").trim().lowercase()
+        val mappedKi = when (kiMode) {
+            "none" -> KoreanParagraphIndent.None
+            "after_heading" -> KoreanParagraphIndent.AfterHeading
+            "every_paragraph" -> KoreanParagraphIndent.EveryParagraph
+            else -> null
+        }
+        if (mappedKi != null) {
+            editor.putString("default_ko_indent", mappedKi.name)
+            changed = true
+        } else if (incoming.has("ko_indent")) {
             val ki = if (incoming.optBoolean("ko_indent", false)) KoreanParagraphIndent.EveryParagraph else KoreanParagraphIndent.None
             editor.putString("default_ko_indent", ki.name)
             changed = true
@@ -7844,47 +7992,74 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         if (vnRaw.startsWith("{")) {
             quietly {
                 val vn = JSONObject(vnRaw)
-                editor.putString("vn_settings_json_full", vnRaw)
-                val bg = vn.optString("background", "").trim()
-                if (bg.isNotEmpty()) {
-                    editor.putString("vn_background", bg)
+                if (applyVnSettingsToPrefs(rPrefs, editor, vn)) changed = true
+            }
+        }
+        val fontSlots = listOf(
+            Triple("serif", ReaderFontSlot.Serif, BookLanguage.Simplified),
+            Triple("sans", ReaderFontSlot.Sans, BookLanguage.Simplified),
+            Triple("kai", ReaderFontSlot.Kai, BookLanguage.Simplified),
+            Triple("zh_hant_serif", ReaderFontSlot.Serif, BookLanguage.Traditional),
+            Triple("zh_hant_sans", ReaderFontSlot.Sans, BookLanguage.Traditional),
+            Triple("zh_hant_kai", ReaderFontSlot.Kai, BookLanguage.Traditional),
+            Triple("ko_serif", ReaderFontSlot.Serif, BookLanguage.Korean),
+            Triple("ko_sans", ReaderFontSlot.Sans, BookLanguage.Korean),
+            Triple("ja_serif", ReaderFontSlot.Serif, BookLanguage.Japanese),
+            Triple("ja_sans", ReaderFontSlot.Sans, BookLanguage.Japanese),
+            Triple("ja_kai", ReaderFontSlot.Kai, BookLanguage.Japanese),
+            Triple("latin_serif", ReaderFontSlot.Serif, BookLanguage.English),
+            Triple("latin_sans", ReaderFontSlot.Sans, BookLanguage.English),
+        )
+        val slotByWire = fontSlots.associate { it.first to (it.second to it.third) }
+        val fontRelay = appContext.getSharedPreferences("reader_font_relay", Context.MODE_PRIVATE)
+        val defaultFontsArr = incoming.optJSONArray("default_fonts")
+        if (defaultFontsArr != null && defaultFontsArr.length() > 0) {
+            ReaderTypefaces.init(appContext)
+            for (i in 0 until defaultFontsArr.length()) {
+                val key = defaultFontsArr.optString(i, "").trim()
+                val pair = slotByWire[key] ?: continue
+                if (ReaderTypefaces.chosen(pair.first, pair.second) != null) {
+                    ReaderTypefaces.choose(appContext, pair.first, pair.second, null, fromSync = true)
                     changed = true
                 }
-                val st = vn.optString("style", "").trim()
-                if (VnStyle.entries.any { it.name.equals(st, ignoreCase = true) }) {
-                    val match = VnStyle.entries.first { it.name.equals(st, ignoreCase = true) }
-                    editor.putString("vn_style", match.name)
-                    changed = true
-                }
+                if (fontRelay.contains(key)) fontRelay.edit { remove(key) }
             }
         }
         val langFontsObj = incoming.optJSONObject("lang_fonts")
         if (langFontsObj != null && langFontsObj.length() > 0) {
             ReaderTypefaces.init(appContext)
             val installedFonts = runCatching { ReaderFontStore(appContext).scan() }.getOrDefault(emptyList())
-            for ((wireKey, slot, lang) in listOf(
-                Triple("serif", ReaderFontSlot.Serif, BookLanguage.Simplified),
-                Triple("sans", ReaderFontSlot.Sans, BookLanguage.Simplified),
-                Triple("kai", ReaderFontSlot.Kai, BookLanguage.Simplified),
-                Triple("ko_serif", ReaderFontSlot.Serif, BookLanguage.Korean),
-                Triple("ko_sans", ReaderFontSlot.Sans, BookLanguage.Korean),
-                Triple("ja_serif", ReaderFontSlot.Serif, BookLanguage.Japanese),
-                Triple("ja_sans", ReaderFontSlot.Sans, BookLanguage.Japanese),
-                Triple("ja_kai", ReaderFontSlot.Kai, BookLanguage.Japanese),
-                Triple("latin_serif", ReaderFontSlot.Serif, BookLanguage.English),
-                Triple("latin_sans", ReaderFontSlot.Sans, BookLanguage.English),
-            )) {
+            for ((wireKey, slot, lang) in fontSlots) {
                 val fam = langFontsObj.optString(wireKey, "").trim()
                 if (fam.isNotEmpty()) {
                     val matched = installedFonts.firstOrNull { it.name.equals(fam, ignoreCase = true) }
-                    if (matched != null && ReaderTypefaces.chosen(slot, lang)?.family != matched.name) {
-                        ReaderTypefaces.choose(appContext, slot, lang, ChosenFont(matched.info.name, matched.info.faces))
-                        changed = true
+                    if (matched != null) {
+                        if (ReaderTypefaces.chosen(slot, lang)?.family != matched.name) {
+                            ReaderTypefaces.choose(appContext, slot, lang, ChosenFont(matched.info.name, matched.info.faces), fromSync = true)
+                            changed = true
+                        }
+                        if (fontRelay.contains(wireKey)) fontRelay.edit { remove(wireKey) }
+                    } else {
+                        // Keep the font name even when not installed on this device so re-exporting doesn't drop it.
+                        if (fontRelay.getString(wireKey, null) != fam) {
+                            fontRelay.edit { putString(wireKey, fam) }
+                        }
                     }
                 }
             }
         }
-        if (incoming.has("latin_hyphenation")) {
+        val hyphWire = incoming.optString("hyphenation", "").trim().lowercase()
+        val mappedHyph = when (hyphWire) {
+            "auto" -> LatinHyphenationMode.Auto
+            "manual" -> LatinHyphenationMode.Manual
+            "off" -> LatinHyphenationMode.Off
+            else -> null
+        }
+        if (mappedHyph != null) {
+            editor.putBoolean("default_latin_hyphenation", mappedHyph != LatinHyphenationMode.Off)
+            editor.putInt("default_latin_hyphenation_mode", mappedHyph.code)
+            changed = true
+        } else if (incoming.has("latin_hyphenation")) {
             val on = incoming.optBoolean("latin_hyphenation", true)
             val mode = when {
                 !on -> LatinHyphenationMode.Off
@@ -7900,6 +8075,49 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             changed = true
         }
         editor.apply()
+
+        incoming.optJSONObject("quote")?.let { qObj ->
+            quietly {
+                val qStore = QuoteOptionsStore(appContext)
+                val curQ = qStore.load()
+                val themeStore = ReaderThemeStore(appContext)
+                val nextLayout = when (qObj.optString("layout", "").trim().lowercase()) {
+                    "square" -> QuoteLayout.Square
+                    "landscape" -> QuoteLayout.Landscape
+                    "portrait" -> QuoteLayout.Portrait
+                    else -> curQ.layout
+                }
+                val nextDir = when (qObj.optString("direction", "").trim().lowercase()) {
+                    "follow" -> QuoteDirection.Reader
+                    "horizontal" -> QuoteDirection.Horizontal
+                    "vertical" -> QuoteDirection.Vertical
+                    else -> curQ.direction
+                }
+                val rawTheme = qObj.optString("theme", "").trim()
+                val nextTheme = when {
+                    rawTheme.isEmpty() -> curQ.themeId
+                    rawTheme == "follow" -> null
+                    else -> themeStore.popupThemeFromSync(rawTheme).takeIf { it.isNotBlank() }
+                }
+                val nextQuoteFont = qObj.optString("quote_font", "").trim().takeIf { it.isNotEmpty() }
+                val nextTitleFont = qObj.optString("title_font", "").trim().takeIf { it.isNotEmpty() }
+                val nextQ = curQ.copy(
+                    layout = nextLayout,
+                    direction = nextDir,
+                    themeId = nextTheme,
+                    quoteFontFamily = nextQuoteFont,
+                    titleFontFamily = nextTitleFont,
+                    showAuthor = if (qObj.has("show_author") && !qObj.isNull("show_author")) qObj.optBoolean("show_author", curQ.showAuthor) else curQ.showAuthor,
+                    showChapter = if (qObj.has("show_chapter") && !qObj.isNull("show_chapter")) qObj.optBoolean("show_chapter", curQ.showChapter) else curQ.showChapter,
+                    showDate = if (qObj.has("show_date") && !qObj.isNull("show_date")) qObj.optBoolean("show_date", curQ.showDate) else curQ.showDate,
+                    showBookplate = if (qObj.has("show_seal") && !qObj.isNull("show_seal")) qObj.optBoolean("show_seal", curQ.showBookplate) else curQ.showBookplate,
+                )
+                if (nextQ != curQ) {
+                    qStore.save(nextQ, recordSyncTs = false)
+                    changed = true
+                }
+            }
+        }
 
         var nextBar: ReaderBottomBarSettings? = null
         val bbRaw = incoming.optString("bottom_bar", "").trim()
@@ -7999,6 +8217,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             .put("in_reader", mp.inReader)
             .put("night_start_hour", (mp.nightStart / 60).coerceIn(0, 23))
             .put("night_end_hour", (mp.nightEnd / 60).coerceIn(0, 23))
+            .put("night_start_mins", mp.nightStart.coerceIn(0, 1439))
+            .put("night_end_mins", mp.nightEnd.coerceIn(0, 1439))
+            .put("shuffle_every", mp.every.coerceAtLeast(0))
             .put("goal_sound_name", goalSoundName)
             .apply { if (updatedAt > 0L) put("updated_at", updatedAt) }
     }
@@ -8011,8 +8232,19 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             if (design != null) putInt("mascot_design", design)
             if (incoming.has("shuffle")) putBoolean("mascot_shuffle", incoming.optBoolean("shuffle", false))
             if (incoming.has("in_reader")) putBoolean("mascot_in_reader", incoming.optBoolean("in_reader", true))
-            if (incoming.has("night_start_hour")) putInt("mascot_night", incoming.optInt("night_start_hour", 18).coerceIn(0, 23) * 60)
-            if (incoming.has("night_end_hour")) putInt("mascot_night_end", incoming.optInt("night_end_hour", 6).coerceIn(0, 23) * 60)
+            if (incoming.has("night_start_mins") && !incoming.isNull("night_start_mins")) {
+                putInt("mascot_night", incoming.optInt("night_start_mins", 18 * 60).coerceIn(0, 1439))
+            } else if (incoming.has("night_start_hour")) {
+                putInt("mascot_night", incoming.optInt("night_start_hour", 18).coerceIn(0, 23) * 60)
+            }
+            if (incoming.has("night_end_mins") && !incoming.isNull("night_end_mins")) {
+                putInt("mascot_night_end", incoming.optInt("night_end_mins", 6 * 60).coerceIn(0, 1439))
+            } else if (incoming.has("night_end_hour")) {
+                putInt("mascot_night_end", incoming.optInt("night_end_hour", 6).coerceIn(0, 23) * 60)
+            }
+            if (incoming.has("shuffle_every") && !incoming.isNull("shuffle_every")) {
+                putInt("mascot_shuffle_every", incoming.optInt("shuffle_every", 0).coerceAtLeast(0))
+            }
         }.apply()
     }
 
@@ -8099,55 +8331,14 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             .apply { if (updatedAt > 0L) put("updated_at", updatedAt) }
     }
 
-    private fun exportTtsPrefsSyncJson(updatedAt: Long): JSONObject {
-        val cfg = readAloudConfig
-        fun slot(voice: String, speed: Float, rate: Int): JSONObject = JSONObject()
-            .put("azure_voice", voice)
-            .put("playback_speed_hundredths", (speed * 100f).roundToInt().coerceIn(50, 250))
-            .put("azure_rate", rate.coerceIn(-50, 100))
-        val slots = JSONObject()
-            .put("zh-hans", slot(cfg.voiceZhSimp, cfg.playbackSpeed, cfg.azureRate))
-            .put("zh-hant", slot(cfg.voiceZhTrad, cfg.playbackSpeed, cfg.azureRate))
-            .put("ko", slot(cfg.voiceKo, cfg.playbackSpeedKo, cfg.azureRateKo))
-            .put("ja", slot(cfg.voiceJa, cfg.playbackSpeed, cfg.azureRate))
-            .put("en", slot(cfg.voiceEn, cfg.playbackSpeed, cfg.azureRate))
-            .put("de", slot(cfg.voiceDe, cfg.playbackSpeed, cfg.azureRate))
-            .put("fr", slot(cfg.voiceFr, cfg.playbackSpeed, cfg.azureRate))
-            .put("es", slot(cfg.voiceEs, cfg.playbackSpeed, cfg.azureRate))
-            .put("id", slot(cfg.voiceId, cfg.playbackSpeed, cfg.azureRate))
-        return JSONObject()
-            .put("slots", slots)
-            .put("pause_for_popup", cfg.pauseOnLookup)
-            .put("prefer_duchinese_audio", cfg.preferNativeAudio)
-            .apply { if (updatedAt > 0L) put("updated_at", updatedAt) }
-    }
+    private fun exportTtsPrefsSyncJson(updatedAt: Long): JSONObject =
+        buildTtsPrefsSyncJson(readAloudConfig, updatedAt, loadTtsSyncRelay(appContext))
 
     private fun applyTtsPrefsSyncJson(incoming: JSONObject): ReadAloudConfig? {
         val cur = audioStore.loadConfig()
-        val slots = incoming.optJSONObject("slots")
-        fun voiceFor(key: String, fallback: String): String =
-            slots?.optJSONObject(key)?.optString("azure_voice", "")?.trim()?.takeIf { it.isNotEmpty() } ?: fallback
-        val zhSlot = slots?.optJSONObject("zh-hans")
-        val koSlot = slots?.optJSONObject("ko")
-        val next = cur.copy(
-            voiceZhSimp = voiceFor("zh-hans", cur.voiceZhSimp),
-            voiceZhTrad = voiceFor("zh-hant", cur.voiceZhTrad),
-            voiceKo = voiceFor("ko", cur.voiceKo),
-            voiceJa = voiceFor("ja", cur.voiceJa),
-            voiceEn = voiceFor("en", cur.voiceEn),
-            voiceDe = voiceFor("de", cur.voiceDe),
-            voiceFr = voiceFor("fr", cur.voiceFr),
-            voiceEs = voiceFor("es", cur.voiceEs),
-            voiceId = voiceFor("id", cur.voiceId),
-            playbackSpeed = zhSlot?.optInt("playback_speed_hundredths", (cur.playbackSpeed * 100f).roundToInt())
-                ?.coerceIn(50, 250)?.div(100f) ?: cur.playbackSpeed,
-            playbackSpeedKo = koSlot?.optInt("playback_speed_hundredths", (cur.playbackSpeedKo * 100f).roundToInt())
-                ?.coerceIn(50, 250)?.div(100f) ?: cur.playbackSpeedKo,
-            azureRate = zhSlot?.optInt("azure_rate", cur.azureRate)?.coerceIn(-50, 100) ?: cur.azureRate,
-            azureRateKo = koSlot?.optInt("azure_rate", cur.azureRateKo)?.coerceIn(-50, 100) ?: cur.azureRateKo,
-            pauseOnLookup = incoming.optBoolean("pause_for_popup", cur.pauseOnLookup),
-            preferNativeAudio = incoming.optBoolean("prefer_duchinese_audio", cur.preferNativeAudio),
-        )
+        val prevRelay = loadTtsSyncRelay(appContext)
+        val (next, nextRelay) = parseTtsPrefsSyncJson(incoming, cur, prevRelay)
+        saveTtsSyncRelay(appContext, nextRelay)
         if (next == cur) return null
         audioStore.saveConfig(next)
         return next
@@ -8185,8 +8376,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val localRaw = if (f.isFile) f.readText(Charsets.UTF_8) else "{}"
         val res = syncMergeBookStyleRatingsJson(localRaw, incoming.toString())
         if (!res.changed) return false
-        f.parentFile?.mkdirs()
-        f.writeText(res.json, Charsets.UTF_8)
+        writeFileAtomically(f, res.json)
         return true
     }
 
@@ -8204,8 +8394,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val localRaw = if (f.isFile) f.readText(Charsets.UTF_8) else "{}"
         val res = syncMergeUserDictOverridesJson(localRaw, incoming.toString())
         if (!res.changed) return false
-        f.parentFile?.mkdirs()
-        f.writeText(res.json, Charsets.UTF_8)
+        writeFileAtomically(f, res.json)
         return true
     }
 
@@ -8222,12 +8411,25 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             Appearance.Frappe -> "frappe"
             Appearance.Macchiato -> "macchiato"
         }
+        val mp = MascotPrefs.load(appContext)
         return JSONObject()
             .put("app_theme", wireTheme)
-            .apply { if (updatedAt > 0L) put("updated_at", updatedAt) }
+            .put("seasonal_effects", rPrefs.getBoolean(SEASONAL_EFFECTS, true))
+            .put("mascot_scale_hundredths", (mp.scaleStep.coerceIn(MASCOT_SCALE_MIN, MASCOT_SCALE_MAX) * 50).coerceIn(50, 250))
+            .put("mascot_night_mins", mp.nightStart.coerceIn(0, 1439))
+            .put("mascot_night_end_mins", mp.nightEnd.coerceIn(0, 1439))
+            .apply {
+                val (x, y) = mp.positionTenths(MascotPrefs.room(appContext, mp.scaleStep))
+                put("mascot_pos_x_tenths", x)
+                put("mascot_pos_y_tenths", y)
+                if (updatedAt > 0L) put("updated_at", updatedAt)
+            }
     }
 
     private fun applyAppAppearanceSyncJson(incoming: JSONObject): Boolean {
+        val rPrefs = appContext.getSharedPreferences("reader", Context.MODE_PRIVATE)
+        var changed = false
+        val editor = rPrefs.edit()
         val wire = incoming.optString("app_theme", "").trim().lowercase()
         val target = when (wire) {
             "yedu_system" -> Appearance.YeduSystem
@@ -8238,12 +8440,45 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             "dark" -> Appearance.Dark
             "frappe" -> Appearance.Frappe
             "macchiato" -> Appearance.Macchiato
-            else -> return false
+            else -> null
         }
-        val rPrefs = appContext.getSharedPreferences("reader", Context.MODE_PRIVATE)
-        if (rPrefs.getString("app_appearance", null) == target.name) return false
-        rPrefs.edit().putString("app_appearance", target.name).apply()
-        return true
+        if (target != null && rPrefs.getString("app_appearance", null) != target.name) {
+            editor.putString("app_appearance", target.name)
+            changed = true
+        }
+        if (incoming.has("seasonal_effects") && !incoming.isNull("seasonal_effects")) {
+            val se = incoming.optBoolean("seasonal_effects", true)
+            if (rPrefs.getBoolean(SEASONAL_EFFECTS, true) != se) {
+                editor.putBoolean(SEASONAL_EFFECTS, se)
+                changed = true
+            }
+        }
+        if (incoming.has("mascot_scale_hundredths") && !incoming.isNull("mascot_scale_hundredths")) {
+            val raw = incoming.optInt("mascot_scale_hundredths", 100).coerceIn(50, 250)
+            val step = ((raw + 25) / 50).coerceIn(MASCOT_SCALE_MIN, MASCOT_SCALE_MAX)
+            if (rPrefs.getInt("mascot_scale", MASCOT_SCALE_DEFAULT) != step) {
+                editor.putInt("mascot_scale", step)
+                changed = true
+            }
+        }
+        if (incoming.has("mascot_pos_x_tenths") && !incoming.isNull("mascot_pos_x_tenths") &&
+            incoming.has("mascot_pos_y_tenths") && !incoming.isNull("mascot_pos_y_tenths")
+        ) {
+            // Only tenths travel: a place that rounds to them is the same one.
+            val mp = MascotPrefs.load(appContext)
+            val room = MascotPrefs.room(appContext, mp.scaleStep)
+            val tenths = incoming.getInt("mascot_pos_x_tenths").coerceIn(0, 10) to
+                incoming.getInt("mascot_pos_y_tenths").coerceIn(0, 10)
+            if (mp.positionTenths(room) != tenths) {
+                val (x, y) = MascotPrefs.offsetOf(tenths, room)
+                editor.putFloat("mascot_offset_x", x)
+                editor.putFloat("mascot_offset_y", y)
+                changed = true
+            }
+        }
+        // The night comes with "mascot_sound", which is dated by it.
+        if (changed) editor.apply()
+        return changed
     }
 
     suspend fun exportSavedItems(book: ImportedBook): List<LanSavedItem> =
@@ -8475,12 +8710,18 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         immediate: Boolean = false,
     ) {
         val previous = livePlaces[book.id]?.second ?: places[book.id]
-        if (!immediate && previous?.position == position && previous.progress == progress && previous.openedAt == openedAt) {
+        val moved = previous == null || previous.position != position
+        val effectiveTime = if (moved) {
+            maxOf(openedAt, previous?.openedAt ?: 0L)
+        } else {
+            previous.openedAt.takeIf { it > 0L } ?: openedAt
+        }
+        if (!immediate && !moved && previous.progress == progress) {
             return
         }
-        val revision = previous?.takeIf { it.position == position }?.revision ?: newPlaceRevision()
+        val revision = previous?.takeIf { !moved }?.revision ?: newPlaceRevision()
         val history = appendPlaceHistory(previous?.history.orEmpty(), previous?.base)
-        val place = ImportedPlace(position, progress, openedAt, revision, previous?.base, history)
+        val place = ImportedPlace(position, progress, effectiveTime, revision, previous?.base, history)
         livePlaces[book.id] = book to place
         if (immediate) {
             pendingSavePlaceJob?.cancel()
@@ -8580,17 +8821,19 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         return book
     }
 
-    suspend fun applyOptions(id: String, options: ImportOptions, incomingUpdatedAt: Long = 0L): Boolean {
-        val book = withContext(Dispatchers.Main) { books.firstOrNull { it.id == id } } ?: return false
+    internal enum class ApplyOptionsResult { Applied, KeptLocal, MissingBook }
+
+    suspend fun applyOptionsResult(id: String, options: ImportOptions, incomingUpdatedAt: Long = 0L): ApplyOptionsResult {
+        val book = withContext(Dispatchers.Main) { books.firstOrNull { it.id == id } } ?: return ApplyOptionsResult.MissingBook
         val localTs = getBookMetaTs("options", id)
         if (incomingUpdatedAt > 0L) {
-            if (incomingUpdatedAt < localTs) return false
+            if (incomingUpdatedAt < localTs) return ApplyOptionsResult.KeptLocal
             touchBookMetaTs("options", id, incomingUpdatedAt)
         } else if (localTs > 0L) {
             // Untimestamped remote options must not clobber explicitly timestamped local options.
-            return false
+            return ApplyOptionsResult.KeptLocal
         }
-        if (book.options == options) return true
+        if (book.options == options) return ApplyOptionsResult.Applied
         val updated = storage.update(book, options, getBookMetaTs("title", id) > 0L, getBookMetaTs("author", id) > 0L)
         closeCachedSession(id)
         val place = storage.place(updated)
@@ -8600,10 +8843,13 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             shelfSummaries = shelfSummaries - id
         }
         viewModelScope.launch { ensureBookProfile(updated) }
-        return true
+        return ApplyOptionsResult.Applied
     }
 
-    suspend fun receivePlace(offer: LanOffer, expected: ImportedPlace?): Boolean {
+    suspend fun applyOptions(id: String, options: ImportOptions, incomingUpdatedAt: Long = 0L): Boolean =
+        applyOptionsResult(id, options, incomingUpdatedAt) == ApplyOptionsResult.Applied
+
+    suspend fun receivePlace(offer: LanOffer, expected: ImportedPlace?, sourceDevice: String? = null): Boolean {
         val incoming = offer.place ?: return false
         val book = withContext(Dispatchers.Main) { books.firstOrNull { it.id == offer.id } } ?: return false
         if (incoming.position.spine >= book.chapterCount.toUInt()) return false
@@ -8614,7 +8860,11 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             val here = if (reader.info().textEncoding == evidence.encoding) reader.relocate(incoming.position, evidence.excerpt) else null
             here ?: throw java.io.IOException("The desktop and phone decoded this passage differently. Match the book’s reading options.")
         } ?: return false
-        return withContext(Dispatchers.Main) {
+        val leftPlace = if (sourceDevice != null) {
+            val prevPortable = withContext(Dispatchers.Main) { currentPlace(offer.id)?.portable }
+            LeftPlace.of(prevPortable, incoming, offer.id, book.title, sourceDevice, System.currentTimeMillis())
+        } else null
+        val applied = withContext(Dispatchers.Main) {
             val current = currentPlace(offer.id)
             if (current?.revision != expected?.revision) return@withContext false
             val progress = if (incoming.finished) 100 else current?.takeIf { it.position == position }?.progress
@@ -8635,6 +8885,64 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             rememberPlace(book, place, triggerLanSync = false)
             true
         }
+        if (applied && leftPlace != null) {
+            val nextLeft = withContext(Dispatchers.IO) { leftPlacesStore.add(leftPlace) }
+            withContext(Dispatchers.Main) { leftPlaces = nextLeft }
+        }
+        return applied
+    }
+
+    /** Move a book back to the place this device left behind. Counts as a fresh local move. */
+    suspend fun goBackToLeftPlace(bookId: String): String? {
+        val left = withContext(Dispatchers.Main) { leftPlaces.firstOrNull { it.bookId == bookId } }
+            ?: return "Nothing to go back to."
+        val book = withContext(Dispatchers.Main) { books.firstOrNull { it.id == bookId } }
+            ?: return "The book is not on this device."
+        val target = left.place
+        if (target.position.spine >= book.chapterCount.toUInt()) {
+            return "This copy of the book doesn’t have that chapter."
+        }
+        val position = withContext(Dispatchers.IO) {
+            runCatching {
+                book.open().use { reader ->
+                    val evidence = target.passage
+                    if (evidence == null) return@use target.position.takeIf { reader.sourceExcerpt(it) != null }
+                    if (reader.info().textEncoding == evidence.encoding) {
+                        reader.relocate(target.position, evidence.excerpt)
+                    } else null
+                }
+            }
+        }
+        position.exceptionOrNull()?.let { return it.told ?: "The book could not be opened." }
+        val resolved = position.getOrNull() ?: return "This copy of the book doesn’t have that place."
+        val remaining = withContext(Dispatchers.IO) { leftPlacesStore.remove(bookId) }
+        withContext(Dispatchers.Main) {
+            val current = currentPlace(bookId)
+            val progress = if (target.finished) 100 else (100L * resolved.spine.toLong() / book.chapterCount.coerceAtLeast(1)).toInt()
+            val mergedHistory = appendPlaceHistory(
+                appendPlaceHistory(current?.history.orEmpty(), current?.base),
+                current?.revision,
+            )
+            val nowMs = maxOf(System.currentTimeMillis(), (current?.openedAt ?: 0L) + 1L)
+            val fresh = ImportedPlace(
+                position = resolved,
+                progress = progress,
+                openedAt = nowMs,
+                revision = newPlaceRevision(),
+                base = current?.revision,
+                history = mergedHistory,
+            )
+            rememberPlace(book, fresh, triggerLanSync = true)
+            leftPlaces = remaining
+        }
+        return null
+    }
+
+    fun dismissLeftPlace(bookId: String) {
+        viewModelScope.launch {
+            val next = withContext(Dispatchers.IO) { leftPlacesStore.remove(bookId) }
+            leftPlaces = next
+        }
     }
 
     /**
@@ -8645,12 +8953,14 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val revision = offer.place?.revision ?: return "There is no position."
         if (useOther) {
             val expected = currentPlace(offer.id)
-            val applied = withContext(Dispatchers.IO) { runCatching { receivePlace(offer, expected) } }
+            val applied = withContext(Dispatchers.IO) { runCatching { receivePlace(offer, expected, sourceDevice = null) } }
             applied.exceptionOrNull()?.let { return it.told ?: "The book could not be opened." }
             if (applied.getOrNull() != true) return "This copy of the book doesn’t have that place."
         } else {
             adoptBaseRevision(offer.id, revision)
         }
+        val remaining = withContext(Dispatchers.IO) { leftPlacesStore.remove(offer.id) }
+        withContext(Dispatchers.Main) { leftPlaces = remaining }
         lan.settled(offer.id, revision.takeUnless { useOther })
         dropbox.settled(offer.id, revision.takeUnless { useOther })
         return null

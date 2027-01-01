@@ -605,6 +605,7 @@ pub struct YeduApp {
     #[cfg(feature = "lastingtales")]
     pub lt_last_reader_pos: Option<(String, u32)>,
     pub sync_conflicts: Vec<SyncConflict>,
+    pub left_places: Vec<hanstat_sync::lan::LeftPlace>,
     pub catalogue_tab: CatalogueTab,
     pub du_entries: Vec<DuEntry>,
     pub du_imported_books: std::collections::HashMap<(u64, bool), String>,
@@ -2341,6 +2342,7 @@ impl YeduApp {
             #[cfg(feature = "lastingtales")]
             lt_last_reader_pos: None,
             sync_conflicts: Vec::new(),
+            left_places: crate::sync_backend::left_places().0,
             catalogue_tab: if du_enabled {
                 CatalogueTab::DuChinese
             } else {

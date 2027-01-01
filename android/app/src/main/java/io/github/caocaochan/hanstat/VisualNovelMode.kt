@@ -132,15 +132,28 @@ internal data class VnSettings(
     val backgroundId: String get() = background.ifEmpty { if (sceneIllustrations) "chapter" else "desk" }
 }
 
-internal class VnSettingsStore(context: Context, bookKey: String? = null) {
-    private val backgroundKey = bookKey?.let { "vn_background.book.$it" } ?: "vn_background"
-    private val prefs = context.getSharedPreferences("reader", Context.MODE_PRIVATE)
+/** [bookId] is the plain id, which other devices have as well. */
+internal class VnSettingsStore(context: Context, bookId: String? = null) {
+    private val appContext = context.applicationContext
+    private val backgroundKey = bookId?.let { "vn_background.book.$it" } ?: "vn_background"
+    private val prefs = appContext.getSharedPreferences("reader", Context.MODE_PRIVATE)
 
-    fun gatePosition(art: String): Float =
-        prefs.getFloat("$backgroundKey.gate.$art", .5f).coerceIn(0f, 1f)
+    /** [numbered]: the name the picture had up to 2027.01.01.01. */
+    fun gatePosition(art: String, numbered: String? = null): Float {
+        val before = numbered?.let { prefs.getFloat("$backgroundKey.gate.$it", .5f) } ?: .5f
+        return prefs.getFloat("$backgroundKey.gate.$art", before).coerceIn(0f, 1f)
+    }
 
-    fun saveGatePosition(art: String, position: Float) {
-        prefs.edit { putFloat("$backgroundKey.gate.$art", position.coerceIn(0f, 1f)) }
+    private fun background() = prefs.getString(backgroundKey, null)?.ifEmpty { null }
+        ?: prefs.getString("vn_background", "").orEmpty()
+
+    fun saveGatePosition(art: String, position: Float, recordSyncTs: Boolean = true) {
+        val clamped = position.coerceIn(0f, 1f)
+        val prev = gatePosition(art)
+        prefs.edit { putFloat("$backgroundKey.gate.$art", clamped) }
+        if (recordSyncTs && kotlin.math.abs(prev - clamped) > 0.0005f) {
+            SyncHooks.touchSettingTs(appContext, "reader_prefs")
+        }
     }
 
     fun load(): VnSettings {
@@ -153,7 +166,7 @@ internal class VnSettingsStore(context: Context, bookKey: String? = null) {
             keepDialogue = prefs.getBoolean("vn_keep_dialogue", true),
             placement = placement,
             style = VnStyle.entries.firstOrNull { it.name == prefs.getString("vn_style", null) } ?: VnStyle.Wisteria,
-            background = prefs.getString(backgroundKey, null) ?: prefs.getString("vn_background", "").orEmpty(),
+            background = background(),
             nameplates = prefs.getBoolean("vn_nameplates", true),
             transitions = prefs.getBoolean("vn_transitions", true),
             autoSeconds = prefs.getInt("vn_seconds", 5).coerceIn(1, 30),
@@ -168,13 +181,16 @@ internal class VnSettingsStore(context: Context, bookKey: String? = null) {
         )
     }
 
-    fun save(settings: VnSettings) {
+    fun save(settings: VnSettings, recordSyncTs: Boolean = true) {
+        val prev = if (recordSyncTs) load() else null
+        // A book that has no picture of its own gets none by another change.
+        val newBackground = settings.background != background()
         prefs.edit {
             putString("vn_grouping", settings.grouping.name)
             putBoolean("vn_keep_dialogue", settings.keepDialogue)
             putString("vn_placement", settings.placement.name)
             putString("vn_style", settings.style.name)
-            putString(backgroundKey, settings.background)
+            if (newBackground) putString(backgroundKey, settings.background)
             putBoolean("vn_nameplates", settings.nameplates)
             putBoolean("vn_transitions", settings.transitions)
             putInt("vn_seconds", settings.autoSeconds.coerceIn(1, 30))
@@ -186,6 +202,9 @@ internal class VnSettingsStore(context: Context, bookKey: String? = null) {
             putBoolean("vn_scene_illustrations", settings.sceneIllustrations)
             putBoolean("vn_voice_on_step", settings.voiceOnStep)
             putInt("vn_card_width_dp", settings.cardWidthDp.coerceIn(480, 1100))
+        }
+        if (recordSyncTs && prev != settings) {
+            SyncHooks.touchSettingTs(appContext, "reader_prefs")
         }
     }
 }
@@ -840,14 +859,15 @@ internal fun VisualNovelViewport(
                         .padding(top = if (split) 0.dp else 40.dp, end = if (split) maxWidth * .04f else 0.dp)
                         .size(gateSize).border(1.dp, accent.soft(.55f), CircleShape).padding(7.dp)
                         .border(1.dp, accent, CircleShape).padding(4.dp)) {
-                        val art = remember(chapterArt, fallback, chapterIndex) {
-                            if (chapterArt == null) fallback else {
-                                val index = chapter.source?.illustrations?.indexOfFirst { it.bitmap === chapterArt }
-                                "chapter:$chapterIndex:$index"
+                        val (art, numbered) = remember(chapterArt, fallback, chapterIndex) {
+                            if (chapterArt == null) fallback to null else {
+                                val pictures = chapter.source?.illustrations.orEmpty()
+                                val index = pictures.indexOfFirst { it.bitmap === chapterArt }
+                                "chapter:${pictures.getOrNull(index)?.path.orEmpty()}" to "chapter:$chapterIndex:$index"
                             }
                         }
                         var position by remember(gateStore, art) {
-                            mutableFloatStateOf(gateStore?.gatePosition(art) ?: .5f)
+                            mutableFloatStateOf(gateStore?.gatePosition(art, numbered) ?: .5f)
                         }
                         val horizontal = stageImage.width > stageImage.height
                         val excess = abs(stageImage.width - stageImage.height)

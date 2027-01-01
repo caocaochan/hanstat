@@ -297,7 +297,13 @@ internal object ReaderTypefaces {
         return "${primary?.family.orEmpty()}:$w1|${kai?.family.orEmpty()}:$w2"
     }
 
-    fun choose(context: Context, slot: ReaderFontSlot, language: BookLanguage, family: ChosenFont?) {
+    fun choose(
+        context: Context,
+        slot: ReaderFontSlot,
+        language: BookLanguage,
+        family: ChosenFont?,
+        fromSync: Boolean = false,
+    ) {
         val key = slotKey(slot, language)
         val legacy = legacySlotKey(slot, language)
         var migratedOtherKey: String? = null
@@ -330,7 +336,42 @@ internal object ReaderTypefaces {
                 putString(key, family.toJson().toString())
             }
         }
+        if (!fromSync) {
+            val wireKey = syncFontWireKey(slot, language)
+            if (wireKey != null) {
+                context.applicationContext.getSharedPreferences("reader_font_relay", Context.MODE_PRIVATE)
+                    .edit { remove(wireKey) }
+            }
+        }
         version++
+    }
+
+    internal fun syncFontWireKey(slot: ReaderFontSlot, language: BookLanguage): String? = when (language) {
+        BookLanguage.Simplified -> when (slot) {
+            ReaderFontSlot.Serif -> "serif"
+            ReaderFontSlot.Sans -> "sans"
+            ReaderFontSlot.Kai -> "kai"
+        }
+        BookLanguage.Traditional -> when (slot) {
+            ReaderFontSlot.Serif -> "zh_hant_serif"
+            ReaderFontSlot.Sans -> "zh_hant_sans"
+            ReaderFontSlot.Kai -> "zh_hant_kai"
+        }
+        BookLanguage.Korean -> when (slot) {
+            ReaderFontSlot.Serif -> "ko_serif"
+            ReaderFontSlot.Sans -> "ko_sans"
+            ReaderFontSlot.Kai -> null
+        }
+        BookLanguage.Japanese -> when (slot) {
+            ReaderFontSlot.Serif -> "ja_serif"
+            ReaderFontSlot.Sans -> "ja_sans"
+            ReaderFontSlot.Kai -> "ja_kai"
+        }
+        else -> when (slot) {
+            ReaderFontSlot.Serif -> "latin_serif"
+            ReaderFontSlot.Sans -> "latin_sans"
+            ReaderFontSlot.Kai -> null
+        }
     }
 
     /** Forget choices of a family whose files are gone. */
@@ -695,6 +736,7 @@ internal fun ReaderFontPanel(
     val chosen = ReaderTypefaces.chosen(selectedSlot, selectedLang)
     fun choose(info: FontFamilyInfo?) {
         ReaderTypefaces.choose(context, selectedSlot, selectedLang, info?.let { ChosenFont(it.name, it.faces) })
+        SyncHooks.touchSettingTs(context, "reader_prefs")
     }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -865,9 +907,12 @@ internal fun ReaderFontPanel(
         for (d in offers) {
             FontDownloadRow(d, onDownload = {
                 FontDownloads.start(context, d) { info ->
-                    if (info != null) ReaderTypefaces.choose(
-                        context, selectedSlot, selectedLang, ChosenFont(info.name, info.faces),
-                    )
+                    if (info != null) {
+                        ReaderTypefaces.choose(
+                            context, selectedSlot, selectedLang, ChosenFont(info.name, info.faces),
+                        )
+                        SyncHooks.touchSettingTs(context, "reader_prefs")
+                    }
                 }
             })
         }

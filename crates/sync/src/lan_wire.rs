@@ -28,16 +28,18 @@ pub struct Limits {
     pub sessions: usize,
     pub assets: usize,
     pub asset_bytes: u64,
+    pub words: lan::WordLimits,
 }
 
 impl Limits {
     pub fn of(wire: u32) -> Self {
         if wire >= WIRE {
             Self {
-                books: 20_000,
-                sessions: 200_000,
+                books: lan::MAX_ALL_BOOKS,
+                sessions: lan::MAX_ALL_SESSIONS,
                 assets: 2_000,
                 asset_bytes: u64::MAX,
+                words: lan::WordLimits::NOW,
             }
         } else {
             Self {
@@ -45,6 +47,7 @@ impl Limits {
                 sessions: lan::MAX_SYNC_SESSIONS,
                 assets: lan::MAX_LAN_ASSETS,
                 asset_bytes: lan::MAX_LAN_ASSET_BYTES,
+                words: lan::WordLimits::OLD,
             }
         }
     }
@@ -347,7 +350,7 @@ fn clean_lists(
     (*offers, out.books) = valid_offers(take(offers), limits.books);
     (*sessions, out.sessions) = valid_sessions(take(sessions), limits.sessions);
     (*assets, out.files) = valid_assets(take(assets), limits);
-    out.settings = lan::clean_settings(settings);
+    out.settings = lan::clean_settings_for(settings, limits.words);
     lan::clean_tombstones(tombstones);
 }
 

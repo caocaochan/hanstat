@@ -88,7 +88,7 @@ internal fun OfflineReader(
             display.get(defaultVertical)
         }
         read(current.session, position, { position = it }, { anchor, progress, immediate ->
-            onSave(anchor, progress, current.openedAt, immediate)
+            onSave(anchor, progress, System.currentTimeMillis(), immediate)
         }, activeDisplay, display::save)
     } else {
         // Most books are open before e-ink has shown that they are being opened.

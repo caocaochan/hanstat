@@ -723,19 +723,23 @@ internal fun applyPresetToAndroidDisplay(
                 ReaderFontSlot.Sans to preset.fonts.sans,
                 ReaderFontSlot.Kai to preset.fonts.kai,
             )
+            var fontsChanged = false
             for ((slot, fam) in slots) {
                 if (slot == ReaderFontSlot.Kai && lang != BookLanguage.Simplified && lang != BookLanguage.Traditional && lang != BookLanguage.Japanese) continue
                 if (fam.isNullOrBlank()) {
+                    if (ReaderTypefaces.chosen(slot, lang) != null) fontsChanged = true
                     ReaderTypefaces.choose(context, slot, lang, null)
                 } else {
                     val matched = avail.firstOrNull { it.name.equals(fam, ignoreCase = true) }
                     if (matched != null) {
+                        if (ReaderTypefaces.chosen(slot, lang)?.family != matched.info.name) fontsChanged = true
                         ReaderTypefaces.choose(context, slot, lang, ChosenFont(matched.info.name, matched.info.faces))
                     } else if (avail.isNotEmpty() && fam !in missingFonts) {
                         missingFonts.add(fam)
                     }
                 }
             }
+            if (fontsChanged) SyncHooks.touchSettingTs(context, "reader_prefs")
             val activeFam = if (t.sansDefault) preset.fonts.sans else preset.fonts.serif
             if (!activeFam.isNullOrBlank()) {
                 ReaderTypefaces.setBodyWeight(context, activeFam, preset.fonts.bodyWeight ?: 0)

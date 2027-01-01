@@ -862,11 +862,11 @@ pub fn render_quote_modal(
             "WenKai (Default)"
         })
         .to_owned();
-    let t_font_label = app
-        .quote_title_font_name
-        .as_deref()
-        .unwrap_or("WenKai (Default)")
-        .to_owned();
+    let t_font_label = match app.quote_title_font_name.as_deref() {
+        Some(hanstat_sync::lan::QUOTE_TITLE_SAME) => "Same as quote".to_owned(),
+        Some(name) => name.to_owned(),
+        None => "WenKai (Default)".to_owned(),
+    };
     let font_names_q = font_names.clone();
     let font_names_t = font_names;
     let is_overflow = app.quote_overflow;
@@ -1121,23 +1121,29 @@ pub fn render_quote_modal(
                                                 )
                                                 .w_full()
                                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                                    if !font_names_t.is_empty() {
-                                                        let next = match &this.quote_title_font_name
-                                                        {
-                                                            None => Some(font_names_t[0].clone()),
-                                                            Some(cur) => {
-                                                                let idx = font_names_t
-                                                                    .iter()
-                                                                    .position(|n| n == cur);
-                                                                idx.and_then(|i| {
-                                                                    font_names_t.get(i + 1).cloned()
-                                                                })
-                                                            }
-                                                        };
-                                                        this.quote_title_font_name = next;
-                                                        this.save_quote_prefs();
-                                                        cx.notify();
-                                                    }
+                                                    let next = match this
+                                                        .quote_title_font_name
+                                                        .as_deref()
+                                                    {
+                                                        None => Some(
+                                                            hanstat_sync::lan::QUOTE_TITLE_SAME
+                                                                .to_owned(),
+                                                        ),
+                                                        Some(
+                                                            hanstat_sync::lan::QUOTE_TITLE_SAME,
+                                                        ) => font_names_t.first().cloned(),
+                                                        Some(cur) => {
+                                                            let idx = font_names_t
+                                                                .iter()
+                                                                .position(|n| n == cur);
+                                                            idx.and_then(|i| {
+                                                                font_names_t.get(i + 1).cloned()
+                                                            })
+                                                        }
+                                                    };
+                                                    this.quote_title_font_name = next;
+                                                    this.save_quote_prefs();
+                                                    cx.notify();
                                                 })),
                                             ),
                                     ),

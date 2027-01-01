@@ -46,6 +46,7 @@ impl YeduApp {
             });
         })
         .detach();
+        self.left_places = crate::sync_backend::left_places().0;
         self.push_modal(ActiveModal::Sync);
         cx.notify();
     }
@@ -375,6 +376,25 @@ impl YeduApp {
         choice: hanstat_sync::lan::SettingsChoice,
         cx: &mut Context<Self>,
     ) {
+        let had_book_preset = self.active_book_preset.is_some();
+        let live_preset_edits = had_book_preset
+            .then(|| {
+                self.active_preset_status()
+                    .is_some_and(|(_, is_book, modified)| is_book && modified)
+            })
+            .filter(|&m| m)
+            .map(|_| {
+                (
+                    self.reader_prefs.clone(),
+                    self.reader_theme_id.clone(),
+                    self.reader_font_size,
+                    self.reader_line_height,
+                    self.reader_layout,
+                )
+            });
+        if had_book_preset {
+            self.restore_global_reader_if_backed_up();
+        }
         let mut prefs_dirty = false;
         if choice.direction
             && let Some(dir) = ps.direction
@@ -388,7 +408,6 @@ impl YeduApp {
             } else {
                 ReaderLayoutMode::SinglePage
             };
-            self.apply_layout_for_open_book();
             prefs_dirty = true;
         }
         if choice.typography
@@ -416,7 +435,6 @@ impl YeduApp {
                 } else {
                     ReaderLayoutMode::SinglePage
                 };
-                self.apply_layout_for_open_book();
             }
             if choice.typography {
                 self.reader_font_size = hanstat_sync::lan::clamp_text_size(f32::from(dl.font_size));
@@ -485,6 +503,35 @@ impl YeduApp {
         if prefs_dirty {
             self.reader_pages_cache_key = None;
             self.save_reader_prefs_inner(false);
+        }
+        if had_book_preset || prefs_dirty {
+            self.apply_layout_for_open_book();
+            if let Some((mut live_prefs, theme_id, font_size, line_height, layout)) =
+                live_preset_edits
+                && self.active_book_preset.is_some()
+            {
+                if choice.reader_prefs
+                    && let Some(backup) = &self.reader_global_backup
+                {
+                    live_prefs.bottom_bar = backup.prefs.bottom_bar;
+                    live_prefs.vn = backup.prefs.vn.clone();
+                    live_prefs.show_ruby = backup.prefs.show_ruby;
+                    live_prefs.highlight_underline = backup.prefs.highlight_underline;
+                    live_prefs.highlight_statuses = backup.prefs.highlight_statuses;
+                    live_prefs.quote_prefs = backup.prefs.quote_prefs.clone();
+                    live_prefs.official_forms = backup.prefs.official_forms;
+                    live_prefs.translation_target = backup.prefs.translation_target;
+                    live_prefs.extra = backup.prefs.extra.clone();
+                }
+                self.reader_prefs = live_prefs;
+                self.reader_theme_id = theme_id;
+                self.reader_font_size = font_size;
+                self.reader_line_height = line_height;
+                self.reader_layout = layout;
+                self.reader_pages_cache_key = None;
+            }
+        }
+        if prefs_dirty {
             self.sync_numeric_inputs(cx);
         }
     }
@@ -658,13 +705,7 @@ impl YeduApp {
             .flatten();
         DropboxSyncInput {
             books,
-            reader: LanReaderState {
-                layout: self.reader_layout_main,
-                theme_id: self.reader_theme_id.clone(),
-                font_size: self.reader_font_size,
-                line_height: self.reader_line_height,
-                prefs: self.reader_prefs.clone(),
-            },
+            reader: self.global_lan_reader_state(),
             known: self.store.known.clone(),
             columns: self.store.columns.clone(),
             settings: self.store.settings.clone(),
@@ -710,6 +751,7 @@ impl YeduApp {
                 self.sync_conflicts.push(conf);
             }
         }
+        self.left_places = crate::sync_backend::left_places().0;
 
         let mut settings_dirty = false;
         for (id, opts) in outcome.applied_book_options {
@@ -744,6 +786,28 @@ impl YeduApp {
                     .book_inputs_updated
                     .insert(id, opts.updated_at);
                 settings_dirty = true;
+            }
+        }
+        for (id, seg) in outcome.applied_book_segmenters {
+            if self.store.settings.book_segmenter_override(&id) != seg {
+                self.store.settings.set_segmenter_for(&id, seg);
+                settings_dirty = true;
+            }
+        }
+        for (id, sections) in outcome.applied_book_sections {
+            if self
+                .store
+                .history
+                .set_sections(&id, sections.clone())
+                .unwrap_or(false)
+            {
+                outcome.need_recompute = true;
+            }
+            if let Some(a) = &mut self.full_analysis
+                && a.id == id
+                && a.included.len() == sections.len()
+            {
+                a.included = sections;
             }
         }
         if let Some(skip) = outcome.applied_skip_hapax
@@ -1060,5 +1124,50 @@ impl YeduApp {
             }
             Err(e) => self.push_toast(format!("The position was not changed: {e}"), cx),
         }
+    }
+
+    pub fn go_back_to_left_place_ui(&mut self, book_id: String, cx: &mut Context<Self>) {
+        let Some(left) = self
+            .left_places
+            .iter()
+            .find(|l| l.book_id == book_id)
+            .cloned()
+        else {
+            return;
+        };
+        let book_path = self
+            .store
+            .books
+            .iter()
+            .find(|b| b.id == left.book_id)
+            .map(|b| b.path.clone());
+        match crate::sync_backend::go_back_to_left_place(&left, book_path.as_deref()) {
+            Ok(()) => {
+                self.left_places = crate::sync_backend::left_places().0;
+                self.store.refresh_reading_summary();
+                self.backfill_place_progress_async(cx);
+                if is_dropbox_connected() {
+                    self.sync_dropbox_internal(false, cx);
+                }
+                self.push_toast(
+                    format!(
+                        "“{}” is back at chapter {}",
+                        left.title,
+                        left.place.locator.spine + 1
+                    ),
+                    cx,
+                );
+                cx.notify();
+            }
+            Err(e) => self.push_toast(format!("The position was not changed: {e}"), cx),
+        }
+    }
+
+    pub fn dismiss_left_place(&mut self, book_id: String, cx: &mut Context<Self>) {
+        crate::sync_backend::update_left_places(|places| {
+            places.remove(&book_id);
+        });
+        self.left_places = crate::sync_backend::left_places().0;
+        cx.notify();
     }
 }

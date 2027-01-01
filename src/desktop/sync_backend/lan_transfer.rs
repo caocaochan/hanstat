@@ -296,6 +296,8 @@ pub(super) fn build_lan_snapshot(
     }
     let script_marks = crate::script_view::SavedState::load();
     let covers = hanstat::covers::store().marks();
+    let relay = Relay::load();
+    let mut notes = Vec::new();
     let mut local = Vec::new();
     for book in &shelf {
         let bytes = if prefs.book_files {
@@ -353,7 +355,7 @@ pub(super) fn build_lan_snapshot(
                 Some(BookOptions {
                     encoding: inp.encoding,
                     language: inp.language,
-                    traditional: None,
+                    traditional: relay.traditional(&book.id, opt_ts),
                     updated_at: opt_ts,
                 })
             } else {
@@ -466,16 +468,19 @@ pub(super) fn build_lan_snapshot(
         offered_settings.lastingtales =
             export_lastingtales_sync(&store.settings, ts.get("lastingtales"));
     }
-    if prefs.saved_words
-        && let Ok(sw) = crate::saved_words::export_sync()
-        && sw.any()
-    {
-        offered_settings.saved_words = Some(sw);
+    if prefs.saved_words {
+        match crate::saved_words::export_sync() {
+            Ok(sw) => offered_settings.saved_words = sw.any().then_some(sw),
+            Err(e) => notes.push(format!(
+                "The saved words of the computer were not sent: {e}"
+            )),
+        }
     }
-    if prefs.comics
-        && let Ok(Some(comics)) = hanstat::comics::sync_out()
-    {
-        offered_settings.comics = Some(comics);
+    if prefs.comics {
+        match hanstat::comics::sync_out() {
+            Ok(comics) => offered_settings.comics = comics,
+            Err(e) => notes.push(format!("The comics of the computer were not sent: {e}")),
+        }
     }
     if prefs.goal_history {
         let gh = reading_stats::export_goal_history_sync();
@@ -566,9 +571,6 @@ pub(super) fn build_lan_snapshot(
             ts.get("shortcuts"),
         ));
     }
-    if prefs.dict_bundles {
-        offered_settings.dict_manifest = export_desktop_dict_manifest(ts.get("dict_manifest"));
-    }
     if prefs.tts_prefs {
         offered_settings.tts_prefs = Some(export_desktop_tts_prefs(ts.get("tts_prefs")));
     }
@@ -578,12 +580,6 @@ pub(super) fn build_lan_snapshot(
             offered_settings.book_style_ratings = Some(ratings);
         }
     }
-    if prefs.user_dict_overrides {
-        let ud = export_desktop_user_dict_overrides()?;
-        if ud.any() {
-            offered_settings.user_dict_overrides = Some(ud);
-        }
-    }
     if prefs.app_appearance {
         offered_settings.app_appearance = Some(export_desktop_app_appearance(
             &store.settings,
@@ -591,6 +587,7 @@ pub(super) fn build_lan_snapshot(
         ));
     }
     offered_settings.updated_at = ts.0.updated_at;
+    relay.give(&mut offered_settings, &prefs);
     let offered_sessions = if prefs.sessions {
         reading_stats::export_newest_sessions(lan_wire::Limits::of(wire).sessions)
     } else {
@@ -599,7 +596,6 @@ pub(super) fn build_lan_snapshot(
     let shelf_map = shelf.into_iter().map(|b| (b.id, b.path)).collect();
     let folders = sync_files::folders();
     let local_assets = folders.offers(&prefs, &tombstones, !new);
-    let mut notes = Vec::new();
     if !new && prefs.dict_bundles {
         for title in folders.too_large(&tombstones) {
             notes.push(format!(
@@ -947,7 +943,7 @@ pub(super) fn apply_lan_transfer(
     store: &mut YeduStore,
     applied: AppliedTransfer,
     prefs: &PeerSyncPrefs,
-    offered: &[Offer],
+    (peer_name, offered): (&str, &[Offer]),
     proposal_upload: &[Offer],
     expected: &BTreeMap<String, Option<LeftAt>>,
     out: &mut LanPollOutcome,
@@ -1118,6 +1114,14 @@ pub(super) fn apply_lan_transfer(
         desktop.stored.push(book.id);
     }
 
+    if let Err(e) = Relay::update(|relay| {
+        relay.take(&settings, prefs);
+        for (id, opts) in &options {
+            relay.take_options(id, opts);
+        }
+    }) {
+        desktop.errors.push(e);
+    }
     let mut options_failed = BTreeSet::new();
     for (id, opts) in options {
         let local_opts_ts = store
@@ -1305,10 +1309,11 @@ pub(super) fn apply_lan_transfer(
         let del_map = tombstones.synced.deleted_saved_items.get(&id);
         match lan_saved::merge_book_with_tombstones(&id, &items, del_map) {
             Ok(changed) => {
+                // The phone sends all its notes each time; only news is reported.
                 if changed {
                     out.need_bookmarks_reload = true;
+                    desktop.saved_items.push(id);
                 }
-                desktop.saved_items.push(id);
             }
             Err(e) => desktop.errors.push(e),
         }
@@ -1556,8 +1561,19 @@ pub(super) fn apply_lan_transfer(
     if plan.upload_settings.analysis_overrides
         && let Some(ref ao) = settings.analysis_overrides
     {
-        let (changed, applied_opts) = merge_desktop_analysis_overrides(&mut store.settings, ao);
-        if changed || !applied_opts.is_empty() {
+        let merged = merge_desktop_analysis_overrides(&mut store.settings, ao);
+        let mut hist_dirty = false;
+        for (bid, sections) in merged.applied_sections {
+            match store.history.set_sections(&bid, sections) {
+                Ok(changed) => hist_dirty |= changed,
+                Err(e) => desktop.errors.push(e),
+            }
+        }
+        if merged.changed
+            || !merged.applied_opts.is_empty()
+            || !merged.applied_segmenters.is_empty()
+            || hist_dirty
+        {
             if let Err(e) = store.settings.save() {
                 desktop.errors.push(e);
             } else {
@@ -1609,10 +1625,13 @@ pub(super) fn apply_lan_transfer(
     if plan.upload_settings.anki_known
         && let Some(ref anki_known) = settings.anki_known
     {
-        if merge_remote_anki_known(anki_known) {
-            out.need_recompute = true;
+        match merge_remote_anki_known(anki_known) {
+            Ok(changed) => {
+                out.need_recompute |= changed;
+                desktop.settings.anki_known = true;
+            }
+            Err(e) => desktop.errors.push(e),
         }
-        desktop.settings.anki_known = true;
     }
     if plan.upload_settings.popup_settings
         && let Some(ref pop_sync) = settings.popup_settings
@@ -1663,18 +1682,10 @@ pub(super) fn apply_lan_transfer(
     if plan.upload_settings.book_style_ratings
         && let Some(ref ratings) = settings.book_style_ratings
     {
-        if merge_desktop_book_style_ratings(ratings) {
-            out.need_recompute = true;
-        }
-        desktop.settings.book_style_ratings = true;
-    }
-    if plan.upload_settings.user_dict_overrides
-        && let Some(ref ud) = settings.user_dict_overrides
-    {
-        match merge_desktop_user_dict_overrides(ud) {
+        match merge_desktop_book_style_ratings(ratings) {
             Ok(changed) => {
                 out.need_recompute |= changed;
-                desktop.settings.user_dict_overrides = true;
+                desktop.settings.book_style_ratings = true;
             }
             Err(e) => desktop.errors.push(e),
         }
@@ -1775,10 +1786,26 @@ pub(super) fn apply_lan_transfer(
         for id in &forgotten {
             revs.forget(id);
         }
-        for (id, place, offset) in accepted {
+        for (id, mut place, offset) in accepted {
+            let here = revs.get(&id);
+            let title = proposal_upload.iter().find(|o| o.id == id);
+            let title = title.map_or("", |o| o.title.as_str());
+            let now = now_unix_ms();
+            let left = lan::LeftPlace::of(here.as_ref(), &place, (&id, title), peer_name, now);
+            if let Some(here) = here
+                && (here.locator, here.finished) == (place.locator, place.finished)
+                && here.revision != place.revision
+            {
+                // The same spot: what is read on from either place is later than both.
+                place.updated_at = place.updated_at.max(here.updated_at);
+                lan::Place::push_history(&mut place.history, &here.revision);
+            }
             match revs.accept(&id, place, offset) {
                 Ok(()) => desktop.places.push(id),
                 Err(e) => desktop.errors.push(e),
+            }
+            if let Some(left) = left {
+                update_left_places(|places| places.add(left));
             }
         }
         for id in &phone.places {

@@ -1040,7 +1040,7 @@ private fun YeduApp(
     }
     val context = androidx.compose.ui.platform.LocalContext.current
     val preferences = remember(context) { context.getSharedPreferences("reader", android.content.Context.MODE_PRIVATE) }
-    var seasonal by remember(preferences) { mutableStateOf(preferences.getBoolean(SEASONAL_EFFECTS, true)) }
+    var seasonal by remember(preferences, offlineLibrary.settingsVersion) { mutableStateOf(preferences.getBoolean(SEASONAL_EFFECTS, true)) }
     val reminderLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     val inReadingScreenNow by rememberUpdatedState(
         detail == DetailScreen.Reader ||
@@ -1708,6 +1708,7 @@ private fun YeduApp(
                 onSeasonal = { enabled ->
                     seasonal = enabled
                     preferences.edit { putBoolean(SEASONAL_EFFECTS, enabled) }
+                    SyncHooks.touchSettingTs(context, "app_appearance")
                 },
                 onSync = { detail = DetailScreen.Sync },
                 onDropbox = { detail = DetailScreen.Dropbox },

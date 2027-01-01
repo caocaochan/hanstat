@@ -461,16 +461,22 @@ internal data class LanSavedItem(
     val note: String = "",
     val updatedAt: Long = 0L,
 ) {
-    fun json(): JSONObject = JSONObject()
-        .put("id", id)
-        .put("spine", spine)
-        .put("start", start)
-        .put("end", end)
-        .put("passage", passage ?: JSONObject.NULL)
-        .put("note", note)
-        .apply {
-            if (updatedAt > 0L) put("updated_at", updatedAt)
-        }
+    fun json(): JSONObject {
+        val (noteHead, noteRest) = splitTextUtf8(note)
+        val passagePair = passage?.let { splitTextUtf8(it) }
+        return JSONObject()
+            .put("id", id)
+            .put("spine", spine)
+            .put("start", start)
+            .put("end", end)
+            .put("passage", passagePair?.first ?: JSONObject.NULL)
+            .put("note", noteHead)
+            .apply {
+                if (passagePair != null && passagePair.second.isNotEmpty()) put("passage_rest", passagePair.second)
+                if (noteRest.isNotEmpty()) put("note_rest", noteRest)
+                if (updatedAt > 0L) put("updated_at", updatedAt)
+            }
+    }
 }
 
 internal data class LanSyncSession(
@@ -596,30 +602,42 @@ internal data class LanCustomColumnsSync(
     val any: Boolean
         get() = columns.isNotEmpty() || values.isNotEmpty() || updated.isNotEmpty() || deletedColumns.isNotEmpty()
 
-    fun json(): JSONObject = JSONObject()
-        .put("columns", JSONArray(columns.map(LanCustomColumnDef::json)))
-        .put("values", JSONObject().apply {
+    fun json(): JSONObject {
+        val valueRests = JSONObject()
+        val valuesJson = JSONObject().apply {
             values.forEach { (bookId, row) ->
+                val bookRests = JSONObject()
                 put(bookId, JSONObject().apply {
-                    row.forEach { (colId, v) -> put(colId, v) }
-                })
-            }
-        }).apply {
-            if (updated.isNotEmpty()) {
-                put("updated", JSONObject().apply {
-                    updated.forEach { (bookId, row) ->
-                        put(bookId, JSONObject().apply {
-                            row.forEach { (colId, ts) -> if (ts > 0L) put(colId, ts) }
-                        })
+                    row.forEach { (colId, v) ->
+                        val (head, rest) = splitTextUtf8(v)
+                        put(colId, head)
+                        if (rest.isNotEmpty()) bookRests.put(colId, rest)
                     }
                 })
-            }
-            if (deletedColumns.isNotEmpty()) {
-                put("deleted_columns", JSONObject().apply {
-                    deletedColumns.forEach { (key, ts) -> if (ts > 0L) put(key, ts) }
-                })
+                if (bookRests.length() > 0) valueRests.put(bookId, bookRests)
             }
         }
+        return JSONObject()
+            .put("columns", JSONArray(columns.map(LanCustomColumnDef::json)))
+            .put("values", valuesJson)
+            .apply {
+                if (valueRests.length() > 0) put("value_rests", valueRests)
+                if (updated.isNotEmpty()) {
+                    put("updated", JSONObject().apply {
+                        updated.forEach { (bookId, row) ->
+                            put(bookId, JSONObject().apply {
+                                row.forEach { (colId, ts) -> if (ts > 0L) put(colId, ts) }
+                            })
+                        }
+                    })
+                }
+                if (deletedColumns.isNotEmpty()) {
+                    put("deleted_columns", JSONObject().apply {
+                        deletedColumns.forEach { (key, ts) -> if (ts > 0L) put(key, ts) }
+                    })
+                }
+            }
+    }
 }
 
 internal data class LanRekeyTombstone(
@@ -2493,6 +2511,7 @@ internal fun JSONObject.readCustomColumnsSync(filterBookIds: Boolean = true): La
         }.filter { it.id.isNotEmpty() && it.name.isNotEmpty() }
     } else emptyList()
     val valuesObj = optJSONObject("values")
+    val valueRestsObj = optJSONObject("value_rests")
     val values = LinkedHashMap<String, Map<String, String>>()
     if (valuesObj != null) {
         val bookKeys = valuesObj.keys()
@@ -2501,12 +2520,14 @@ internal fun JSONObject.readCustomColumnsSync(filterBookIds: Boolean = true): La
             val bookId = bookKeys.next()
             if (filterBookIds && !Digest.matches(bookId)) continue
             val rowObj = valuesObj.optJSONObject(bookId) ?: continue
+            val restRowObj = valueRestsObj?.optJSONObject(bookId)
             val row = LinkedHashMap<String, String>()
             val colKeys = rowObj.keys()
             while (colKeys.hasNext()) {
                 val colId = colKeys.next()
-                val v = rowObj.optString(colId).trim()
-                if (colId.length <= 64 && v.isNotEmpty() && v.encodeToByteArray().size <= 4096) row[colId] = v
+                val rawVal = rowObj.optString(colId) + restRowObj?.optString(colId, "").orEmpty()
+                val v = rawVal.trim()
+                if (colId.length <= 64 && v.isNotEmpty() && v.encodeToByteArray().size <= MaxSyncTextBytes) row[colId] = v
             }
             if (row.isNotEmpty()) values[bookId] = row
         }
@@ -2598,11 +2619,12 @@ internal fun JSONArray.readSavedItems(): List<LanSavedItem> {
         val spine = row.getInt("spine")
         val start = row.getInt("start")
         val end = row.getInt("end")
-        val passage = if (row.isNull("passage") || !row.has("passage")) null else row.getString("passage")
-        val note = row.optString("note", "")
+        val passageBase = if (row.isNull("passage") || !row.has("passage")) null else row.getString("passage")
+        val passage = passageBase?.let { it + row.optString("passage_rest", "") }
+        val note = row.optString("note", "") + row.optString("note_rest", "")
         if (id.isBlank() || id.encodeToByteArray().size > 64 || id.any(Char::isISOControl) ||
             spine < 0 || start < 0 || end < start ||
-            (passage?.encodeToByteArray()?.size ?: 0) > 4096 || note.encodeToByteArray().size > 4096) {
+            (passage?.encodeToByteArray()?.size ?: 0) > MaxSyncTextBytes || note.encodeToByteArray().size > MaxSyncTextBytes) {
             throw IOException("The desktop sent an invalid saved item.")
         }
         val updatedAt = row.optLong("updated_at", 0L).coerceAtLeast(0L)

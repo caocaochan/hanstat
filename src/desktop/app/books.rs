@@ -494,6 +494,41 @@ impl YeduApp {
         self.save_reader_prefs_inner(true);
     }
 
+    pub fn save_bottom_bar(&mut self) {
+        let old = crate::reader_state::ReaderPrefs::load();
+        self.reader_prefs.bottom_bar = self.bottom_bar;
+        if let Some(backup) = &mut self.reader_global_backup {
+            backup.prefs.bottom_bar = self.bottom_bar;
+        }
+        let mut disk = old.clone();
+        disk.bottom_bar = self.bottom_bar;
+        disk.save();
+        if old.bottom_bar != self.bottom_bar {
+            touch_sync_settings(&["reader_prefs"]);
+        }
+    }
+
+    /// Global reader settings for sync/backup, ignoring any active per-book preset overlay.
+    pub(crate) fn global_lan_reader_state(&self) -> LanReaderState {
+        if let Some(backup) = &self.reader_global_backup {
+            LanReaderState {
+                layout: backup.layout_main,
+                theme_id: backup.theme_id.clone(),
+                font_size: backup.font_size,
+                line_height: backup.line_height,
+                prefs: backup.prefs.clone(),
+            }
+        } else {
+            LanReaderState {
+                layout: self.reader_layout_main,
+                theme_id: self.reader_theme_id.clone(),
+                font_size: self.reader_font_size,
+                line_height: self.reader_line_height,
+                prefs: self.reader_prefs.clone(),
+            }
+        }
+    }
+
     pub(super) fn save_reader_prefs_inner(&mut self, touch_sync_ts: bool) {
         if self.active_book_preset.is_some() {
             // While a book-bound preset is active, in-reader tweaks live in memory
@@ -501,11 +536,7 @@ impl YeduApp {
             // without overwriting global reader.json defaults.
             return;
         }
-        let prev_theme = self.reader_prefs.theme.clone();
-        let prev_size = self.reader_prefs.size;
-        let prev_line = self.reader_prefs.line_spacing;
-        let prev_spread = self.reader_prefs.spread;
-        let prev_vertical = self.reader_prefs.vertical;
+        let old = touch_sync_ts.then(crate::reader_state::ReaderPrefs::load);
         let new_spread = matches!(self.reader_layout_main, ReaderLayoutMode::TwoPageSpread);
         let new_vertical = matches!(self.reader_layout_main, ReaderLayoutMode::Vertical);
 
@@ -549,28 +580,11 @@ impl YeduApp {
         }
         self.reader_prefs.bottom_bar = self.bottom_bar;
         self.reader_prefs.save();
-        if touch_sync_ts {
-            let mut keys: Vec<&str> = Vec::new();
-            if prev_theme != self.reader_theme_id {
-                keys.push("theme");
+        if let Some(old) = old {
+            let keys = crate::sync_backend::changed_reader_settings(&old, &self.reader_prefs);
+            if !keys.is_empty() {
+                touch_sync_settings(&keys);
             }
-            if prev_vertical != new_vertical || prev_spread != new_spread {
-                keys.push("direction");
-                keys.push("layout:desktop");
-            }
-            if (prev_size - self.reader_font_size).abs() > 0.01
-                || (prev_line - self.reader_line_height).abs() > 0.001
-            {
-                keys.push("typography");
-                keys.push("layout:desktop");
-            }
-            if keys.is_empty() {
-                // Non-size/theme reader preference (e.g. margins, sans_default, paragraph_spacing, furigana, VN, fonts).
-                keys.push("typography");
-                keys.push("layout:desktop");
-                keys.push("reader_prefs");
-            }
-            touch_sync_settings(&keys);
         }
     }
 
@@ -1007,10 +1021,10 @@ impl YeduApp {
             })
             .unwrap_or_else(|| std::path::Path::new(""));
         let cur = self.store.settings.inputs_for(path, Some(&id));
-        self.book_opts_book_id = Some(id);
+        self.book_opts_book_id = Some(id.clone());
         self.book_opts_lang = cur.language;
         self.book_opts_enc = cur.encoding;
-        self.book_opts_seg = Some(self.default_segmenter);
+        self.book_opts_seg = self.store.settings.book_segmenter_override(&id);
         self.active_modal = Some(ActiveModal::BookAnalysisOptions);
         cx.notify();
     }
@@ -1024,16 +1038,15 @@ impl YeduApp {
             language: self.book_opts_lang,
         };
         self.store.settings.set_inputs_for(&id, opts);
+        self.store
+            .settings
+            .set_segmenter_for(&id, self.book_opts_seg);
         let now_ms = hanstat::android_lan_core::tombstones::now_unix_ms();
         self.store
             .settings
             .book_inputs_updated
             .insert(id.clone(), now_ms);
-        if let Some(seg) = self.book_opts_seg {
-            self.default_segmenter = seg;
-        }
         let _ = self.store.settings.save();
-        crate::sync_backend::touch_sync_settings(&["reading_speeds"]);
         self.active_modal = None;
         self.trigger_book_analysis(cx);
         self.push_toast("Saved per-book analysis options — reanalysing…", cx);
@@ -1041,9 +1054,7 @@ impl YeduApp {
     }
 
     pub fn hide_book_from_recent(&mut self, book_id: &str, cx: &mut Context<Self>) {
-        rs::update_meta(|st| {
-            st.hidden_recent.insert(book_id.to_owned());
-        });
+        rs::hide_recent(book_id);
         let _ = rs::save();
         self.store.refresh_reading_summary();
         self.push_toast("Removed from Recently read", cx);

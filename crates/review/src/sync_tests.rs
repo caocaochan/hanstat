@@ -1079,3 +1079,47 @@ fn cards_that_cannot_be_opened_do_not_stop_the_other_device() {
         assert_eq!(sync::export_state(&store, "a").unwrap().cards.len(), cards);
     }
 }
+
+#[test]
+fn deleted_deck_is_restored_when_a_card_in_it_changed_later_in_both_directions() {
+    let (mut a, mut b, deck_id, _, card1_id, card2_id, _) = seed_pair();
+    let deck_changed = Deck::read(&a, deck_id).unwrap().unwrap().changed;
+    // Device A deletes the deck (and its cards) after the deck was created.
+    a.quietly(|act| act.delete_deck(deck_id, None)).unwrap();
+    // Stamp A's deletion tombstones at t_del > deck.changed, and B's later card edit at t_edit > t_del.
+    let t_del = deck_changed + 10_000;
+    let t_edit = t_del + 10_000;
+    a.quietly(|act| {
+        act.execute("UPDATE gone SET at=?1", [t_del])?;
+        Ok(())
+    })
+    .unwrap();
+    // Device B modifies card1 (flag + newer changed timestamp) while card2 stays unchanged.
+    b.quietly(|act| {
+        act.execute(
+            "UPDATE cards SET flag=2, changed=?1 WHERE id=?2",
+            rusqlite::params![t_edit, card1_id],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+
+    // Merge in both directions: A<-B and B<-A.
+    let state_a = sync::export_state(&a, "dev-a").unwrap();
+    let state_b = sync::export_state(&b, "dev-b").unwrap();
+    sync::merge_all(&mut a, &[state_b], &[]).unwrap();
+    sync::merge_all(&mut b, &[state_a], &[]).unwrap();
+
+    let (snap_a, rev_a) = canonical_snapshot(&a);
+    let (snap_b, rev_b) = canonical_snapshot(&b);
+    assert_eq!(snap_a, snap_b, "both devices must converge identically");
+    assert_eq!(rev_a, rev_b);
+
+    // Deck is kept/brought back for the surviving card1, while unchanged card2 stayed deleted.
+    assert!(snap_a.decks.iter().any(|d| d.id == deck_id));
+    assert_eq!(snap_a.cards.len(), 1);
+    assert_eq!(snap_a.cards[0].id, card1_id);
+    assert_eq!(snap_a.cards[0].deck, deck_id);
+    assert_eq!(snap_a.cards[0].flag, 2);
+    assert!(!snap_a.cards.iter().any(|c| c.id == card2_id));
+}

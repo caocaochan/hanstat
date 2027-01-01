@@ -436,6 +436,11 @@ impl InputsDigest {
         settings: &Settings,
     ) -> InputsDigest {
         let mut digest = self.clone();
+        let book_seg = settings.book_segmenter_override(id);
+        let segmenter = book_seg.unwrap_or(segmenter);
+        if let Some(ov) = book_seg {
+            digest.analysis.push_str(&format!("+seg:{ov:?}"));
+        }
         // The path is only asked for when the id is missing.
         let encoding = settings
             .inputs_for(std::path::Path::new(""), Some(id))
@@ -1306,6 +1311,7 @@ pub fn analyze_book_full(
     };
 
     let cache = Cache::open();
+    let seg_kind = settings.segmenter_for(&id, seg_kind);
     let input = settings.inputs_for(&stored_path, Some(&id));
     let book = Arc::new(InputOptions::load(input, &stored_path, cache.as_ref())?);
     let lang = book.lang;
@@ -1350,7 +1356,8 @@ pub fn analyze_book_full(
 
     let included: Vec<bool> = match saved_sections {
         Some(inc) if inc.len() == book.sections.len() => inc,
-        _ => book.sections.iter().map(|s| s.default_included()).collect(),
+        _ => crate::sync_backend::synced_sections(&id, &stored_path, input, Some(&book.sections))
+            .unwrap_or_else(|| book.sections.iter().map(|s| s.default_included()).collect()),
     };
     let fold = zh && knowledge.fold;
     let mut report = analyze::build_report(&book, &prep, &included, fold);
@@ -1511,6 +1518,7 @@ pub fn reanalyse_library_entry(
         return Err(format!("Book file missing: {}", path.display()));
     }
     let cache = Cache::open();
+    let seg_kind = settings.segmenter_for(&entry.id, seg_kind);
     let input = settings.inputs_for(&path, Some(&entry.id));
     let (zh_user_words, _) = hanstat::load_user_dict();
     let known_seg_words = known_settings.segmenter_words();
@@ -1522,11 +1530,15 @@ pub fn reanalyse_library_entry(
         llm_review: zh && settings.llm_segmentation,
     };
 
+    let sections = entry
+        .sections
+        .clone()
+        .or_else(|| crate::sync_backend::synced_sections(&entry.id, &path, input, None));
     let mut analysed = profile::analyse_file_ext(
         &path,
         input,
         seg_kind,
-        entry.sections.as_deref(),
+        sections.as_deref(),
         &zh_user_words,
         &|lang| user_words_for(lang, known_settings),
         &known_seg_words,
@@ -1617,6 +1629,7 @@ pub fn rebuild_book_report(
     settings: &Settings,
     known_settings: &known::Settings,
 ) -> Entry {
+    let segmenter = settings.segmenter_for(&analysis.id, segmenter);
     let lang = analysis.book.lang;
     let zh = lang.is_zh();
     let fold = zh && analysis.knowledge.fold;

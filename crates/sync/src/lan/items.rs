@@ -3,18 +3,72 @@
 use super::*;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(from = "SavedItemWire", into = "SavedItemWire")]
 pub struct SavedItem {
     pub id: String,
     pub spine: u32,
     pub start: u32,
     pub end: u32,
-    #[serde(default)]
     pub passage: Option<String>,
-    #[serde(default)]
     pub note: String,
     /// Unix milliseconds when this saved item was created or last edited (0 = legacy).
-    #[serde(default, skip_serializing_if = "is_zero")]
     pub updated_at: u64,
+}
+
+/// A long text in two parts: older versions only take the first.
+pub(super) fn split_text(mut text: String) -> (String, String) {
+    let rest = text.split_off(truncate_utf8_bytes(&text, OLD_TEXT_BYTES).len());
+    (text, rest)
+}
+
+#[derive(Deserialize, Serialize)]
+struct SavedItemWire {
+    id: String,
+    spine: u32,
+    start: u32,
+    end: u32,
+    #[serde(default)]
+    passage: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    passage_rest: String,
+    #[serde(default)]
+    note: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    note_rest: String,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    updated_at: u64,
+}
+
+impl From<SavedItemWire> for SavedItem {
+    fn from(w: SavedItemWire) -> Self {
+        Self {
+            id: w.id,
+            spine: w.spine,
+            start: w.start,
+            end: w.end,
+            passage: w.passage.map(|p| p + &w.passage_rest),
+            note: w.note + &w.note_rest,
+            updated_at: w.updated_at,
+        }
+    }
+}
+
+impl From<SavedItem> for SavedItemWire {
+    fn from(i: SavedItem) -> Self {
+        let (passage, passage_rest) = i.passage.map(split_text).unzip();
+        let (note, note_rest) = split_text(i.note);
+        Self {
+            id: i.id,
+            spine: i.spine,
+            start: i.start,
+            end: i.end,
+            passage,
+            passage_rest: passage_rest.unwrap_or_default(),
+            note,
+            note_rest,
+            updated_at: i.updated_at,
+        }
+    }
 }
 
 /// Stable <=64-char content fingerprint for a saved item so deleting a
@@ -119,6 +173,15 @@ pub fn merge_saved_items(
             if prev.start == 0 && prev.end == 0 && (item.start > 0 || item.end > 0) {
                 prev.start = item.start;
                 prev.end = item.end;
+                changed = true;
+            }
+            // An older version passed it on cut short.
+            if let (Some(mine), Some(whole)) = (&prev.passage, &item.passage)
+                && mine.len() >= OLD_TEXT_BYTES - 3
+                && whole.len() > mine.len()
+                && whole.starts_with(mine.as_str())
+            {
+                prev.passage = Some(whole.clone());
                 changed = true;
             }
             // Deterministically canonicalize divergent IDs for content-matched items

@@ -107,6 +107,7 @@ internal class LanSyncModel(
         private set
     var pendingConflicts by mutableStateOf<List<LanPositionConflict>>(emptyList())
         private set
+    val leftPlaces: List<LeftPlace> get() = library.leftPlaces
     var notice by mutableStateOf<String?>(null)
         private set
 
@@ -404,6 +405,7 @@ internal class LanSyncModel(
                 remoteCovers = review.covers,
                 remoteTombstones = review.tombstones,
                 prefs = prefs,
+                sourceDevice = grant?.desktopName ?: "Computer",
                 pairing = grant?.let { prefs to prefsAt },
                 // From here on both know each other, even if this first sync breaks off.
                 onConfirmed = {
@@ -549,6 +551,22 @@ internal class LanSyncModel(
             else "Kept this phone’s position in “${conflict.bookTitle}”."
             if (peer != null) syncPaired(peer, manual = false, appDark = lastAppDark)
         }
+    }
+
+    fun goBackToLeftPlace(bookId: String) {
+        val left = leftPlaces.firstOrNull { it.bookId == bookId } ?: return
+        scope.launch {
+            val error = library.goBackToLeftPlace(bookId)
+            if (error != null) {
+                notice = "“${left.title}” was not changed: $error"
+                return@launch
+            }
+            notice = "“${left.title}” is back at chapter ${left.place.position.spine.toInt() + 1}."
+        }
+    }
+
+    fun dismissLeftPlace(bookId: String) {
+        library.dismissLeftPlace(bookId)
     }
 
     private fun triggerAutoSyncAll(force: Boolean) {
@@ -705,8 +723,9 @@ internal class LanSyncModel(
                             val sendShelf = prefs.shelf && (dl?.shelf != true || library.shelfMeta(book).isNewerThan(
                                 remoteOffer?.shelf, manifest.covers, id in mergedTombstones.synced.unmarkedRead,
                             ))
-                            val sendOptions = prefs.shelf && book.options != ImportOptions() && (dl?.options != true ||
-                                library.getBookMetaTs("options", id) > (remoteOffer?.optionsUpdatedAt ?: 0L))
+                            val localOptsTs = library.getBookMetaTs("options", id)
+                            val sendOptions = prefs.shelf && (book.options != ImportOptions() || localOptsTs > 0L) && (dl?.options != true ||
+                                localOptsTs > (remoteOffer?.optionsUpdatedAt ?: 0L))
                             val hasSaved = prefs.savedItems && library.exportSavedItems(book).isNotEmpty()
                             val ulAudio = if (prefs.audio) {
                                 val remoteAudio = remoteOffer?.audioFiles?.associate { it.path to it.bytes }.orEmpty()
@@ -835,6 +854,7 @@ internal class LanSyncModel(
                             remoteCovers = manifest.covers,
                             remoteTombstones = manifest.tombstones,
                             prefs = prefs,
+                            sourceDevice = desktop.desktopName,
                         )
                         AutoSyncOutcome.Success(phoneReceipt, desktopReceipt, local, places, newConflicts, manifest.notes)
                     }
@@ -945,6 +965,7 @@ internal class LanSyncModel(
         remoteCovers: Boolean,
         remoteTombstones: LanSyncTombstones,
         prefs: LanPeerSyncPrefs,
+        sourceDevice: String? = null,
         pairing: Pair<LanPeerSyncPrefs, Long>? = null,
         onConfirmed: suspend () -> Unit = {},
     ): Pair<LanReceipt, LanReceipt> {
@@ -1152,11 +1173,22 @@ internal class LanSyncModel(
                 }
             }
             var expected = places[offer.id]
+            var bookMissing = false
             if (options != null) attempt {
-                if (library.applyOptions(offer.id, options, offer.optionsUpdatedAt)) {
-                    updated.add(offer.id)
-                    expected = withContext(Dispatchers.Main) { library.places[offer.id] }
-                } else errors.add("${offer.title}: Reading options require the matching book.")
+                when (library.applyOptionsResult(offer.id, options, offer.optionsUpdatedAt)) {
+                    OfflineLibraryModel.ApplyOptionsResult.Applied -> {
+                        updated.add(offer.id)
+                        expected = withContext(Dispatchers.Main) { library.places[offer.id] }
+                    }
+                    OfflineLibraryModel.ApplyOptionsResult.KeptLocal -> {
+                        // Local options are newer: not an error, and do not skip applying the place.
+                        updated.add(offer.id)
+                    }
+                    OfflineLibraryModel.ApplyOptionsResult.MissingBook -> {
+                        bookMissing = true
+                        errors.add("${offer.title}: Reading options require the matching book.")
+                    }
+                }
             }
             if (choice.shelf && offer.shelf != null) attempt {
                 if (library.applyShelf(offer.id, offer.shelf)) shelfUpdated.add(offer.id)
@@ -1165,8 +1197,8 @@ internal class LanSyncModel(
             if (choice.savedItems && !offer.savedItems.isNullOrEmpty()) attempt {
                 if (library.mergeSavedItems(offer.id, offer.savedItems)) savedUpdated.add(offer.id)
             }
-            if (choice.place && (options == null || offer.id in updated)) attempt {
-                if (library.receivePlace(offer, expected)) relocated.add(offer.id)
+            if (choice.place && !bookMissing) attempt {
+                if (library.receivePlace(offer, expected, sourceDevice)) relocated.add(offer.id)
                 else errors.add("${offer.title}: The phone could not apply the offered reading position.")
             }
         }

@@ -225,7 +225,22 @@ fn in_its_own_profile() {
         ..Default::default()
     };
     store.settings.set_inputs_for(old, input);
+    let jieba = Some(hanstat::segment::SegmenterKind::Jieba);
+    store.settings.set_segmenter_for(old, jieba);
     store.settings.save().unwrap();
+    // A chapter was left out on another device.
+    let choice = lan::BookAnalysisOverrideSync {
+        language: "zh".into(),
+        segmenter: "jieba".into(),
+        excluded_sections: vec![from as u32],
+        updated_at: 7,
+        ..Default::default()
+    };
+    let choices = lan::AnalysisOverridesSync {
+        books: [(old.to_owned(), choice)].into(),
+    };
+    crate::sync_backend::merge_desktop_analysis_overrides(&mut store.settings, &choices);
+    store.settings.set_segmenter_for(old, jieba);
     store.left_out.insert(old.to_owned());
     let mut plan = hanstat::plan::Settings::default();
     store.save_left_out(&mut plan);
@@ -342,6 +357,14 @@ fn in_its_own_profile() {
     assert_eq!(store.known.read_book(new).unwrap().words, ["旅途"]);
     assert!(store.left_out.contains(new) && store.columns.value(new, field).is_some());
     assert!(store.settings.book_series.contains_key(new));
+    assert_eq!(store.settings.book_segmenter_override(new), jieba);
+    // The chapter left out is the one with the same text.
+    let input = store.settings.inputs_for(&is.path, Some(new));
+    let counted = crate::sync_backend::synced_sections(new, &is.path, input, None).unwrap();
+    let left_out: Vec<_> = (0..counted.len()).filter(|&i| !counted[i]).collect();
+    let book = hanstat::extract::InputOptions::load(input, &is.path, None).unwrap();
+    assert_eq!(left_out.len(), 1);
+    assert!(book.sections[left_out[0]].label.contains("第9章"));
     assert!(crate::script_view::SavedState::load().shown(new));
     rs::with(|s| {
         assert!(s.hidden_recent.contains(new) && s.started_day(new).is_some());

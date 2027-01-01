@@ -255,10 +255,17 @@ internal fun SetupWizardScreen(
                             .filter { code -> SetupWizardLogic.fontMatchesLanguages(spec.lang, setOf(code)) }
                             .map(BookLanguage::fromTag)
                         FontDownloads.start(context, spec) { info ->
-                            if (info != null) for (language in languages) {
-                                if (ReaderTypefaces.chosen(ReaderFontSlot.Serif, language) == null) ReaderTypefaces.choose(
-                                    context, ReaderFontSlot.Serif, language, ChosenFont(info.name, info.faces),
-                                )
+                            if (info != null) {
+                                var pickedAny = false
+                                for (language in languages) {
+                                    if (ReaderTypefaces.chosen(ReaderFontSlot.Serif, language) == null) {
+                                        ReaderTypefaces.choose(
+                                            context, ReaderFontSlot.Serif, language, ChosenFont(info.name, info.faces),
+                                        )
+                                        pickedAny = true
+                                    }
+                                }
+                                if (pickedAny) SyncHooks.touchSettingTs(context, "reader_prefs")
                             }
                         }
                     }

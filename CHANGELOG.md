@@ -1,5 +1,21 @@
 # Changelog
 
+## [2027.01.01.02] - 2027-01-01
+
+### Changed
+
+- **Reading places follow the device you read on last, with *Go back*:** when two devices read on from different places in a book without syncing in between, sync now moves to the later place automatically (and the opening page of a book gives way to a real place). The place left behind is kept for 30 days under *Moved by another device* in Sync on the computer and Android, where *Go back* returns to it and shares it with your other devices.
+- **Much higher sync limits and long notes preserved:** Wi-Fi and Dropbox sync now carry up to 20,000 books, 200,000 reading sessions, 500,000 vocabulary entries, 1,500,000 read-book words, and notes, saved passages and custom columns up to 256 KiB each (up from 4 KiB), while staying compatible with older versions. If a Dropbox snapshot still hits its size cap, 夜读 now says what was left out.
+- **More settings sync between the computer and Android:** quote picture options, mascot night-mode minutes, shuffle interval and Home position, Visual Novel mode settings, per-book backgrounds and gate positions, per-language read-aloud voices and speeds, reading plan options, reader bottom bar, Anki highlight statuses, Latin hyphenation and Korean indentation modes, built-in vs custom per-language fonts, popup colour palettes, and per-book Chinese segmenter choices.
+
+### Fixed
+
+- **Devices keep and relay each other’s settings across three or more devices:** a computer or phone now passes on phone/e-reader layouts, Android shortcuts, per-book Traditional Chinese choices, read-aloud speeds for other languages, and the order, enabled state and folded state of dictionaries not installed on that device.
+- **Review cards sync converges cleanly after deletions:** decks, notes and note kinds still referenced by a surviving card are preserved or restored on both devices regardless of sync order.
+- **Hidden books stay hidden from *Recent* when synced places arrive,** because synced places keep the time they were read instead of stamping the sync time.
+- **Per-book reader presets no longer overwrite global reader defaults during sync or backup,** and Visual Novel per-book backgrounds and gate positions follow a book when its file is replaced.
+- **Dropbox sync retries failed saves instead of skipping past them,** and Android writes sync state files atomically and wakes sync when standalone settings change.
+
 ## [2027.01.01.01] - 2027-01-01
 
 Your Library is analysed again once after this update.

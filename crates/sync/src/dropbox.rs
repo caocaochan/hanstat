@@ -188,6 +188,14 @@ pub struct DeviceExtraState {
     pub anki_known: Option<lan::AnkiKnownSync>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comics: Option<serde_json::Value>,
+    // What versions up to 2027.01.01.01 don't take in the first file, which
+    // they would refuse or cut down. They don't look for it here.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub books: BTreeMap<String, CloudBookState>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sessions: Vec<SyncSession>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub style_ratings: Option<lan::BookStyleRatingsSync>,
 }
 
 impl DeviceExtraState {
@@ -196,22 +204,135 @@ impl DeviceExtraState {
             && self.vocabulary.is_none()
             && self.anki_known.is_none()
             && self.comics.is_none()
+            && self.books.is_empty()
+            && self.sessions.is_empty()
+            && self.style_ratings.is_none()
+    }
+
+    /// Put everything back into the state it belongs to.
+    fn give_back(&mut self, state: &mut DeviceCloudState) {
+        let s = &mut state.settings;
+        s.saved_words = s.saved_words.take().or(self.saved_words.take());
+        s.vocabulary = s.vocabulary.take().or(self.vocabulary.take());
+        s.anki_known = s.anki_known.take().or(self.anki_known.take());
+        s.comics = s.comics.take().or(self.comics.take());
+        for (id, book) in std::mem::take(&mut self.books) {
+            state.books.entry(id).or_insert(book);
+        }
+        state.sessions.append(&mut self.sessions);
+        if let Some(more) = self.style_ratings.take() {
+            let ratings = s.book_style_ratings.get_or_insert_default();
+            ratings.merge(&more);
+        }
     }
 }
 
 pub struct DeviceUpload {
     pub main: Vec<u8>,
     pub extra: Option<Vec<u8>>,
+    /// What there was no room for.
+    pub left_out: Vec<String>,
 }
 
 /// Prepare both files before publishing either. A device that skips a large
 /// sidecar would advertise a successful sync without its vocabulary.
 pub fn device_upload(state: &mut DeviceCloudState) -> Result<DeviceUpload, String> {
-    pack_state(
+    fit_state(
         state,
         STATE_SIDECAR_THRESHOLD_BYTES,
         MAX_STATE_BYTES as usize,
     )
+}
+
+/// [`pack_state`], with less of what there is most of if it has no room.
+fn fit_state(
+    state: &mut DeviceCloudState,
+    threshold: usize,
+    limit: usize,
+) -> Result<DeviceUpload, String> {
+    let mut left_out = Vec::new();
+    let mut error = match pack_state(state, threshold, limit) {
+        Ok(upload) => return Ok(upload),
+        Err(e) => e,
+    };
+    // Sessions are left out first: every device that saw them has them.
+    let all = state.sessions.len();
+    while state.sessions.len() > lan::MAX_SYNC_SESSIONS {
+        let keep = (state.sessions.len() / 2).max(lan::MAX_SYNC_SESSIONS);
+        newest_first(&mut state.sessions);
+        state.sessions.truncate(keep);
+        match pack_state(state, threshold, limit) {
+            Ok(mut upload) => {
+                upload.left_out = vec![sessions_left_out(all - keep)];
+                return Ok(upload);
+            }
+            Err(e) => error = e,
+        }
+    }
+    if all > state.sessions.len() {
+        left_out.push(sessions_left_out(all - state.sessions.len()));
+    }
+    let words = lan::clean_settings_for(&mut state.settings, lan::WordLimits::OLD);
+    left_out.extend(
+        words
+            .iter()
+            .map(|w| format!("Dropbox had no room for {w}.")),
+    );
+    if let Ok(mut upload) = pack_state(state, threshold, limit) {
+        upload.left_out = left_out;
+        return Ok(upload);
+    }
+    Err(error)
+}
+
+fn sessions_left_out(n: usize) -> String {
+    format!("Dropbox had no room for the {n} oldest reading sessions.")
+}
+
+fn newest_first(sessions: &mut [SyncSession]) {
+    sessions.sort_by(|a, b| {
+        b.ended_secs
+            .cmp(&a.ended_secs)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+}
+
+/// The ids of the books that were read or added last.
+fn newest_books(books: &BTreeMap<String, CloudBookState>, max: usize) -> Vec<String> {
+    let at = |b: &CloudBookState| b.place.as_ref().map_or(0, |p| p.updated_at).max(b.added_at);
+    let mut ranked: Vec<_> = books.iter().map(|(id, b)| (at(b), id)).collect();
+    ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
+    ranked
+        .into_iter()
+        .take(max)
+        .map(|(_, id)| id.clone())
+        .collect()
+}
+
+/// Move what older versions don't take into the second file.
+fn overflow(state: &mut DeviceCloudState, extra: &mut DeviceExtraState) {
+    if state.books.len() > lan::MAX_BOOKS {
+        let all = std::mem::take(&mut state.books);
+        let first = newest_books(&all, lan::MAX_BOOKS);
+        let first: std::collections::BTreeSet<_> = first.into_iter().collect();
+        (state.books, extra.books) = all.into_iter().partition(|(id, _)| first.contains(id));
+    }
+    if state.sessions.len() > lan::MAX_SYNC_SESSIONS {
+        newest_first(&mut state.sessions);
+        extra.sessions = state.sessions.split_off(lan::MAX_SYNC_SESSIONS);
+    }
+    let old = lan::WordLimits::OLD.ratings;
+    if let Some(ratings) = &mut state.settings.book_style_ratings
+        && ratings.books.len() > old
+    {
+        let mut ranked: Vec<_> = std::mem::take(&mut ratings.books).into_iter().collect();
+        ranked.sort_by_key(|(_, r)| std::cmp::Reverse(r.updated_at));
+        let rest = ranked.split_off(old);
+        ratings.books = ranked.into_iter().collect();
+        extra.style_ratings = Some(lan::BookStyleRatingsSync {
+            books: rest.into_iter().collect(),
+        });
+    }
 }
 
 fn pack_state(
@@ -219,17 +340,40 @@ fn pack_state(
     threshold: usize,
     limit: usize,
 ) -> Result<DeviceUpload, String> {
-    let main = serde_json::to_vec(&state).map_err(|e| e.to_string())?;
-    if main.len() <= threshold {
-        return Ok(DeviceUpload { main, extra: None });
-    }
-    let mut fallback = (main.len() <= limit).then_some(DeviceUpload { main, extra: None });
     let mut extra = DeviceExtraState {
         version: state.version,
         device_id: state.device_id.clone(),
         updated_at: state.updated_at,
         ..Default::default()
     };
+    overflow(state, &mut extra);
+    let packed = split_state(state, &mut extra, threshold, limit);
+    extra.give_back(state);
+    packed
+}
+
+fn split_state(
+    state: &mut DeviceCloudState,
+    extra: &mut DeviceExtraState,
+    threshold: usize,
+    limit: usize,
+) -> Result<DeviceUpload, String> {
+    let done = |main, extra| DeviceUpload {
+        main,
+        extra,
+        left_out: Vec::new(),
+    };
+    let main = serde_json::to_vec(&state).map_err(|e| e.to_string())?;
+    let second = if extra.is_empty() {
+        None
+    } else {
+        Some(serde_json::to_vec(&extra).map_err(|e| e.to_string())?)
+    };
+    let fits = second.as_ref().is_none_or(|bytes| bytes.len() <= limit);
+    if main.len() <= threshold && fits {
+        return Ok(done(main, second));
+    }
+    let mut fallback = (main.len() <= limit && fits).then(|| done(main, second));
     // Try whole-section splits, considering Anki and saved words before
     // moving vocabulary or comics. Both files must fit the download limit.
     let s = &state.settings;
@@ -255,21 +399,21 @@ fn pack_state(
                 std::mem::swap(&mut s.comics, &mut e.comics);
             }
         };
-        swap(&mut state.settings, &mut extra);
+        swap(&mut state.settings, extra);
         let second = serde_json::to_vec(&extra);
         let first = second
             .as_ref()
             .is_ok_and(|bytes| bytes.len() <= limit)
             .then(|| serde_json::to_vec(&state));
-        swap(&mut state.settings, &mut extra);
+        swap(&mut state.settings, extra);
         let extra = Some(second.map_err(|e| e.to_string())?);
         let Some(first) = first else { continue };
         let main = first.map_err(|e| e.to_string())?;
         if main.len() <= threshold {
-            return Ok(DeviceUpload { main, extra });
+            return Ok(done(main, extra));
         }
         if main.len() <= limit && fallback.is_none() {
-            fallback = Some(DeviceUpload { main, extra });
+            fallback = Some(done(main, extra));
         }
     }
     fallback.ok_or_else(|| format!("Dropbox sync data cannot fit in two files of up to {limit} bytes each. No device state was published."))
@@ -329,13 +473,9 @@ pub fn read_device_state(
                         .to_owned(),
                 );
             }
-            Ok((extra, bad)) => {
+            Ok((mut extra, bad)) => {
                 entries += bad;
-                let settings = &mut state.settings;
-                settings.saved_words = settings.saved_words.take().or(extra.saved_words);
-                settings.vocabulary = settings.vocabulary.take().or(extra.vocabulary);
-                settings.anki_known = settings.anki_known.take().or(extra.anki_known);
-                settings.comics = settings.comics.take().or(extra.comics);
+                extra.give_back(&mut state);
             }
             Err(_) => notes.push("Its words could not be read.".to_owned()),
         }
@@ -396,27 +536,9 @@ pub fn sanitize_device_state(state: &mut DeviceCloudState) {
         book.analysis
             .take_if(|a| !crate::analysis::is_valid_analysis_meta(a));
     }
-    if state.books.len() > lan::MAX_BOOKS {
-        // Keep the most recently updated/added books deterministically.
-        let mut ranked: Vec<(u64, String)> = state
-            .books
-            .iter()
-            .map(|(id, b)| {
-                let ts = b
-                    .place
-                    .as_ref()
-                    .map(|p| p.updated_at)
-                    .unwrap_or(0)
-                    .max(b.added_at);
-                (ts, id.clone())
-            })
-            .collect();
-        ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-        let keep: std::collections::BTreeSet<String> = ranked
-            .into_iter()
-            .take(lan::MAX_BOOKS)
-            .map(|(_, id)| id)
-            .collect();
+    if state.books.len() > lan::MAX_ALL_BOOKS {
+        let keep = newest_books(&state.books, lan::MAX_ALL_BOOKS);
+        let keep: std::collections::BTreeSet<_> = keep.into_iter().collect();
         state.books.retain(|id, _| keep.contains(id));
     }
     state
@@ -443,13 +565,9 @@ pub fn sanitize_device_state(state: &mut DeviceCloudState) {
     for s in &mut state.sessions {
         lan::clean_session(s);
     }
-    if state.sessions.len() > lan::MAX_SYNC_SESSIONS {
-        state.sessions.sort_by(|a, b| {
-            b.ended_secs
-                .cmp(&a.ended_secs)
-                .then_with(|| a.id.cmp(&b.id))
-        });
-        state.sessions.truncate(lan::MAX_SYNC_SESSIONS);
+    if state.sessions.len() > lan::MAX_ALL_SESSIONS {
+        newest_first(&mut state.sessions);
+        state.sessions.truncate(lan::MAX_ALL_SESSIONS);
     }
     lan::clean_tombstones(&mut state.tombstones);
 }
@@ -788,7 +906,7 @@ pub fn validate_device_state(state: &DeviceCloudState) -> Result<(), &'static st
     if !is_device_id(&state.device_id) {
         return Err("Invalid Dropbox device identifier.");
     }
-    if state.books.len() > lan::MAX_BOOKS {
+    if state.books.len() > lan::MAX_ALL_BOOKS {
         return Err("Too many books in Dropbox state file.");
     }
     for (id, book) in &state.books {
@@ -873,6 +991,70 @@ mod tests {
         assert!(!notes.is_empty());
         assert!(pack_state(&mut state, 10, 30).is_err());
         assert_eq!(state, original);
+    }
+
+    /// Older versions take the first file as it is and find no more in it
+    /// than they can hold. This one gets everything back.
+    #[test]
+    fn what_older_versions_dont_take_is_in_the_second_file() {
+        let id = |n: usize| format!("{n:064x}");
+        let books = (0..lan::MAX_BOOKS + 30).map(|n| {
+            let book = serde_json::json!({"id": id(n), "title": "雾渡", "filename": "a.epub",
+                "format": "epub", "added_at": n + 1});
+            (id(n), serde_json::from_value(book).unwrap())
+        });
+        let sessions = (0..lan::MAX_SYNC_SESSIONS + 7).map(|n| {
+            let s = serde_json::json!({"id": format!("s{n}"), "book_id": id(1), "book_title": "雾渡",
+                "day_epoch": 1, "started_secs": n, "ended_secs": n + 1, "read_secs": 1,
+                "read_chars": 1});
+            serde_json::from_value(s).unwrap()
+        });
+        let rating = |n: u64| lan::BookStyleRatingSync {
+            score_hundredths: 500,
+            style_offset_hundredths: 0,
+            updated_at: n,
+        };
+        let old = lan::WordLimits::OLD.ratings;
+        let mut state = DeviceCloudState {
+            version: STATE_VERSION,
+            device_id: "desk".into(),
+            updated_at: 9,
+            books: books.collect(),
+            sessions: sessions.collect(),
+            ..Default::default()
+        };
+        state.settings.book_style_ratings = Some(lan::BookStyleRatingsSync {
+            books: (0..old + 3)
+                .map(|n| (id(n), rating(n as u64 + 1)))
+                .collect(),
+        });
+        newest_first(&mut state.sessions);
+        let original = state.clone();
+        let upload = device_upload(&mut state).unwrap();
+        assert!(state == original && upload.left_out.is_empty());
+
+        let first: DeviceCloudState = serde_json::from_slice(&upload.main).unwrap();
+        assert_eq!(first.books.len(), lan::MAX_BOOKS);
+        // The ones added last.
+        assert!(!first.books.contains_key(&id(29)) && first.books.contains_key(&id(30)));
+        assert_eq!(first.sessions.len(), lan::MAX_SYNC_SESSIONS);
+        assert_eq!(first.settings.book_style_ratings.unwrap().books.len(), old);
+        let (whole, notes) = read_device_state(&upload.main, upload.extra.as_deref()).unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        assert!(whole == original);
+
+        // No room for all of it: the newest sessions stay, and it says so.
+        let limit = upload.main.len() + upload.extra.unwrap().len();
+        for n in 0..3 * lan::MAX_SYNC_SESSIONS {
+            let mut s = original.sessions[0].clone();
+            (s.id, s.ended_secs) = (format!("old{n}"), 0);
+            state.sessions.push(s);
+        }
+        let upload = fit_state(&mut state, limit, limit).unwrap();
+        assert_eq!(upload.left_out.len(), 1, "{:?}", upload.left_out);
+        let (got, _) = read_device_state(&upload.main, upload.extra.as_deref()).unwrap();
+        assert!(got.sessions.len() >= lan::MAX_SYNC_SESSIONS);
+        assert!(got.sessions.iter().any(|s| s.id == original.sessions[0].id));
     }
 
     #[test]

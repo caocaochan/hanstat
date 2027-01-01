@@ -209,6 +209,32 @@ impl History {
         self.all().find(|e| e.id == id)
     }
 
+    /// Update book `id`'s included-sections mask (`None`: not chosen yet) and
+    /// clear its cached `inputs` fingerprint so the next Library refresh
+    /// re-analyses it.
+    pub fn set_sections(
+        &mut self,
+        id: &str,
+        sections: impl Into<Option<Vec<bool>>>,
+    ) -> Result<bool, String> {
+        let sections = sections.into();
+        let mut changed = false;
+        for list in &mut self.lists.0 {
+            if let Some(e) = list.iter_mut().find(|e| e.id == id) {
+                if e.sections != sections {
+                    e.sections = sections;
+                    e.inputs.clear();
+                    changed = true;
+                }
+                break;
+            }
+        }
+        if changed {
+            self.save()?;
+        }
+        Ok(changed)
+    }
+
     /// Every row, language by language (for what the languages share: the
     /// Library, Home, covers, copies).
     pub fn all(&self) -> impl Iterator<Item = &Entry> {

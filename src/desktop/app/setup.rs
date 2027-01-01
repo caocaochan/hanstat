@@ -642,19 +642,9 @@ impl YeduApp {
         let Some(mut srv) = self.lan_server.take() else {
             return false;
         };
-        // Not the open book's own layout.
-        let layout = self.reader_layout_main;
-        let theme_id = &self.reader_theme_id;
-        let font_size = self.reader_font_size;
-        let line_height = self.reader_line_height;
-        let prefs = &self.reader_prefs;
-        let outcome = srv.poll(&mut self.store, || LanReaderState {
-            layout,
-            theme_id: theme_id.clone(),
-            font_size,
-            line_height,
-            prefs: prefs.clone(),
-        });
+        // Not the open book's own layout or active book preset.
+        let global_reader = self.global_lan_reader_state();
+        let outcome = srv.poll(&mut self.store, || global_reader.clone());
         self.lan_server = Some(srv);
         if !outcome.changed {
             return false;
@@ -674,6 +664,7 @@ impl YeduApp {
                 self.sync_conflicts.push(c);
             }
         }
+        self.left_places = crate::sync_backend::left_places().0;
         if outcome.need_custom_themes_reload {
             self.custom_themes = crate::theme::load_custom_themes();
         }
@@ -694,17 +685,19 @@ impl YeduApp {
                 && ps.form_factor.as_deref() != Some("desktop")
             {
                 if let Some(dir) = &mut ps.direction {
-                    dir.spread = layout == ReaderLayoutMode::TwoPageSpread;
-                    dir.continuous_scroll = layout == ReaderLayoutMode::ContinuousScroll;
+                    dir.spread = global_reader.layout == ReaderLayoutMode::TwoPageSpread;
+                    dir.continuous_scroll =
+                        global_reader.layout == ReaderLayoutMode::ContinuousScroll;
                 }
                 if let Some(typo) = &mut ps.typography {
-                    typo.font_size = font_size.round() as u16;
-                    typo.line_spacing_hundredths = (line_height * 100.0).round() as u16;
-                    typo.paragraph_spacing_hundredths = self
-                        .reader_prefs
+                    typo.font_size = global_reader.font_size.round() as u16;
+                    typo.line_spacing_hundredths =
+                        (global_reader.line_height * 100.0).round() as u16;
+                    typo.paragraph_spacing_hundredths = global_reader
+                        .prefs
                         .paragraph_spacing
                         .map(|v| (v * 100.0).round() as u16);
-                    typo.margins_hundredths = (self.reader_prefs.margins * 100.0).round() as u16;
+                    typo.margins_hundredths = (global_reader.prefs.margins * 100.0).round() as u16;
                 }
             }
             self.apply_synced_reader_settings(&ps, choice, cx);

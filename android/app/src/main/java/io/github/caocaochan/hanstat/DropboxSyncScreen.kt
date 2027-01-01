@@ -51,6 +51,7 @@ internal fun DropboxSyncScreen(
     val config = model.config
     val busy = model.busyMessage
     val conflicts = model.pendingConflicts
+    val leftPlaces = model.leftPlaces
     val localIds = remember(localBooks) { localBooks.mapTo(hashSetOf()) { it.id } }
     val downloadable = remember(model.remoteBooks, localIds) {
         model.remoteBooks.filter { it.id !in localIds }
@@ -283,6 +284,46 @@ internal fun DropboxSyncScreen(
                                 }
                                 Button(onClick = { model.resolveConflict(c.bookId, useCloud = true, deviceName = c.deviceName) }) {
                                     Text("Other device")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (leftPlaces.isNotEmpty()) {
+            val hereLabel = if (BuildConfig.EREADER_BUILD) "This e-reader" else "This phone"
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Moved by another device (${leftPlaces.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = p.peach,
+                    )
+                    for (left in leftPlaces) {
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .pageGroup()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(p.surface)
+                                .border(1.dp, p.peach.soft(0.5f), RoundedCornerShape(14.dp))
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                "《${left.title}》: now at chapter ${left.chapter}, from ${left.device}. $hereLabel was at chapter ${left.place.position.spine.toInt() + 1}.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = p.text,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Button(onClick = { model.goBackToLeftPlace(left.bookId) }) {
+                                    Text("Go back")
+                                }
+                                OutlinedButton(onClick = { model.dismissLeftPlace(left.bookId) }) {
+                                    Text("Dismiss")
                                 }
                             }
                         }

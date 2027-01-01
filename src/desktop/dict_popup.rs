@@ -1338,12 +1338,11 @@ impl DictPopupEngine {
             guard.engine = Engine::empty();
         }
         let res = dict_manage::delete(&root, id);
-        if res.is_ok() {
-            if let Some(title) = title.filter(|t| !t.trim().is_empty()) {
-                let names = hanstat_sync::sync_assets::dict_mark_names(&title);
-                crate::sync_files::note_deleted("dict", &names, everywhere);
-            }
-            crate::sync_backend::touch_sync_settings(&["dict_manifest"]);
+        if res.is_ok()
+            && let Some(title) = title.filter(|t| !t.trim().is_empty())
+        {
+            let names = hanstat_sync::sync_assets::dict_mark_names(&title);
+            crate::sync_files::note_deleted("dict", &names, everywhere);
         }
         self.reload();
         res

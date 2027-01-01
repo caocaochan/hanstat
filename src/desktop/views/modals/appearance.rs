@@ -559,6 +559,7 @@ pub(super) fn render_settings_appearance(
                             let settings = &mut this.store.settings;
                             settings.seasonal_effects = !settings.seasonal_effects;
                             let _ = settings.save();
+                            crate::sync_backend::touch_sync_settings(&["app_appearance"]);
                             cx.notify();
                         })),
                     th,
@@ -1070,6 +1071,7 @@ pub(super) fn render_settings_appearance(
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.store.settings.mascot_pos = None;
                         let _ = this.store.settings.save();
+                        crate::sync_backend::touch_sync_settings(&["app_appearance"]);
                         this.push_toast("Reset mascot to lower-right corner", cx);
                     })),
                     th,

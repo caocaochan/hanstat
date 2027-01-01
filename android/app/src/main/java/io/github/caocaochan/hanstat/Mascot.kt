@@ -212,6 +212,12 @@ internal data class MascotPrefs(
 ) {
     val hasCustomPosition: Boolean get() = offsetXDp != 0f || offsetYDp != 0f
 
+    /** Where he stands, in tenths of the way from the upper left to the lower right corner, as the desktop has it. */
+    fun positionTenths(room: Pair<Float, Float>): Pair<Int, Int> {
+        fun tenths(offset: Float, room: Float) = ((1f + offset / room) * 10f).roundToInt().coerceIn(0, 10)
+        return tenths(offsetXDp, room.first) to tenths(offsetYDp, room.second)
+    }
+
     companion object {
         fun load(context: Context): MascotPrefs {
             val p = context.getSharedPreferences("reader", Context.MODE_PRIVATE)
@@ -228,6 +234,18 @@ internal data class MascotPrefs(
                 offsetYDp = p.getFloat("mascot_offset_y", 0f).coerceIn(-560f, 40f),
             )
         }
+
+        /** How far he can go to the left and up on Home, in dp; the same whichever way the phone is held. */
+        fun room(context: Context, scaleStep: Int): Pair<Float, Float> {
+            val screen = context.resources.configuration
+            val (short, long) = screen.run { minOf(screenWidthDp, screenHeightDp) to maxOf(screenWidthDp, screenHeightDp) }
+            val size = mascotDpPerPixel(scaleStep)
+            // The margins, and the navigation bar.
+            return (short - W * size - 24f).coerceIn(40f, 360f) to (long - H * size - 100f).coerceIn(40f, 560f)
+        }
+
+        fun offsetOf(tenths: Pair<Int, Int>, room: Pair<Float, Float>): Pair<Float, Float> =
+            (tenths.first / 10f - 1f) * room.first to (tenths.second / 10f - 1f) * room.second
 
         fun savePosition(context: Context, offsetXDp: Float, offsetYDp: Float) {
             context.getSharedPreferences("reader", Context.MODE_PRIVATE).edit()
@@ -692,9 +710,13 @@ internal fun MascotOnHome(modifier: Modifier = Modifier) {
                 )
             }
             .pointerInput(Unit) {
+                val save = {
+                    MascotPrefs.savePosition(context, dragOffsetX, dragOffsetY)
+                    SyncHooks.touchSettingTs(context, "app_appearance")
+                }
                 detectDragGestures(
-                    onDragEnd = { MascotPrefs.savePosition(context, dragOffsetX, dragOffsetY) },
-                    onDragCancel = { MascotPrefs.savePosition(context, dragOffsetX, dragOffsetY) },
+                    onDragEnd = save,
+                    onDragCancel = save,
                 ) { change, dragAmount ->
                     change.consume()
                     dragOffsetX = (dragOffsetX + with(density) { dragAmount.x.toDp().value }).coerceIn(-360f, 40f)

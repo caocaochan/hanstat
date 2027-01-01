@@ -1171,11 +1171,46 @@ fn merge_in_act(
         }
     }
 
+    // Decks, notes and kinds referenced by any surviving card (local or incoming)
+    // must be kept or brought back even if marked `gone` earlier, so both devices
+    // converge to the same state regardless of merge direction.
+    let local_cards_before = Card::all(act)?;
+    let local_notes_before = Note::all(act)?;
+    let mut needed_decks: HashSet<i64> = HashSet::new();
+    let mut needed_notes: HashSet<i64> = HashSet::new();
+    for c in &local_cards_before {
+        if !is_gone(c.id, "card", c.changed) {
+            needed_decks.insert(c.deck);
+            needed_notes.insert(c.note);
+        }
+    }
+    for state in states {
+        for c in &state.cards {
+            if !is_gone(c.id, "card", c.changed) {
+                needed_decks.insert(c.deck);
+                needed_notes.insert(c.note);
+            }
+        }
+    }
+    let mut needed_kinds: HashSet<i64> = HashSet::new();
+    for n in &local_notes_before {
+        if !is_gone(n.id, "note", n.changed) || needed_notes.contains(&n.id) {
+            needed_kinds.insert(n.kind);
+        }
+    }
+    for state in states {
+        for n in &state.notes {
+            if !is_gone(n.id, "note", n.changed) || needed_notes.contains(&n.id) {
+                needed_kinds.insert(n.kind);
+            }
+        }
+    }
+
     // 4. Merge Decks (per-part LWW via `times`).
     let mut decks: BTreeMap<i64, Deck> = Deck::all(act)?.into_iter().map(|d| (d.id, d)).collect();
     for state in states {
         for inc in &state.decks {
-            if is_gone(inc.id, "deck", inc.changed) {
+            if is_gone(inc.id, "deck", inc.changed) && !needed_decks.contains(&inc.id) {
                 continue;
             }
             let inc_deck = Deck {
@@ -1213,7 +1248,7 @@ fn merge_in_act(
     let mut kinds: BTreeMap<i64, Kind> = Kind::all(act)?.into_iter().map(|k| (k.id, k)).collect();
     for state in states {
         for inc in &state.kinds {
-            if is_gone(inc.id, "kind", inc.changed)
+            if (is_gone(inc.id, "kind", inc.changed) && !needed_kinds.contains(&inc.id))
                 || inc.fields.is_empty()
                 || inc.fields.len() != inc.roles.len()
             {
@@ -1276,7 +1311,7 @@ fn merge_in_act(
 
     // 6. Merge Notes (per-part LWW via `times`).
     let mut notes_by_id: BTreeMap<i64, Note> =
-        Note::all(act)?.into_iter().map(|n| (n.id, n)).collect();
+        local_notes_before.into_iter().map(|n| (n.id, n)).collect();
     let mut id_by_guid: HashMap<String, i64> = notes_by_id
         .values()
         .map(|n| (n.guid.clone(), n.id))
@@ -1284,7 +1319,9 @@ fn merge_in_act(
     let mut note_id_remap: HashMap<i64, i64> = HashMap::new();
     for state in states {
         for inc in &state.notes {
-            if is_gone(inc.id, "note", inc.changed) || !kinds.contains_key(&inc.kind) {
+            if (is_gone(inc.id, "note", inc.changed) && !needed_notes.contains(&inc.id))
+                || !kinds.contains_key(&inc.kind)
+            {
                 continue;
             }
             let inc_note = Note {
@@ -1337,7 +1374,7 @@ fn merge_in_act(
 
     // 7. Merge Cards (structural LWW + temporary scheduling before review replay).
     let mut cards_by_id: BTreeMap<i64, Card> =
-        Card::all(act)?.into_iter().map(|c| (c.id, c)).collect();
+        local_cards_before.into_iter().map(|c| (c.id, c)).collect();
     let mut card_by_note_ord: HashMap<(i64, u32), i64> = cards_by_id
         .values()
         .map(|c| ((c.note, c.ord), c.id))
@@ -1425,24 +1462,14 @@ fn merge_in_act(
         stats.deleted += 1;
     }
 
+    // Delete notes marked gone (only if no surviving card references them).
+    let used_notes: HashSet<i64> = cards_by_id.values().map(|c| c.note).collect();
     let del_notes: Vec<i64> = notes_by_id
         .values()
-        .filter(|n| is_gone(n.id, "note", n.changed))
+        .filter(|n| is_gone(n.id, "note", n.changed) && !used_notes.contains(&n.id))
         .map(|n| n.id)
         .collect();
     for id in del_notes {
-        let orphan_cards: Vec<i64> = cards_by_id
-            .values()
-            .filter(|c| c.note == id)
-            .map(|c| c.id)
-            .collect();
-        for cid in orphan_cards {
-            act.execute("DELETE FROM cards WHERE id=?1", [cid])?;
-            restored_gone.push((cid, "card"));
-            cards_by_id.remove(&cid);
-            cards_to_rebuild.remove(&cid);
-            touched_cards.push(cid);
-        }
         act.execute("DELETE FROM notes WHERE id=?1", [id])?;
         restored_gone.push((id, "note"));
         notes_by_id.remove(&id);
@@ -1540,6 +1567,15 @@ fn merge_in_act(
             }
         }
     }
+    // Keep `gone` free of tombstones for rows that survived the merge (whether
+    // kept locally or restored from a peer), matching the `*_back` triggers on
+    // insert so both merge directions converge identically.
+    act.execute_batch(
+        "DELETE FROM gone WHERE what='deck' AND id IN (SELECT id FROM decks);
+         DELETE FROM gone WHERE what='kind' AND id IN (SELECT id FROM kinds);
+         DELETE FROM gone WHERE what='note' AND id IN (SELECT id FROM notes);
+         DELETE FROM gone WHERE what='card' AND id IN (SELECT id FROM cards);",
+    )?;
 
     // 9. Merge Reviews from all packs (batch `put_reviews_inner`).
     for (cloud_pack_name, pack) in review_packs {

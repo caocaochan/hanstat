@@ -37,6 +37,9 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
     if !app.sync_conflicts.is_empty() {
         body = body.child(conflicts(app, th, cx));
     }
+    if !app.left_places.is_empty() {
+        body = body.child(left_places(app, th, cx));
+    }
     let body = match tab {
         SyncTab::AndroidLan => phones(app, body, th, cx),
         SyncTab::Dropbox => dropbox(app, body, th, cx),
@@ -1163,6 +1166,86 @@ fn conflicts(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
         );
     }
     ccard
+}
+
+fn left_places(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
+    let mut lcard = card(th)
+        .p(px(16.0))
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(kicker(
+            format!("MOVED BY ANOTHER DEVICE ({})", app.left_places.len()),
+            th.peach_ink,
+        ));
+    for (li, left) in app.left_places.iter().enumerate() {
+        let bid_go = left.book_id.clone();
+        let bid_dismiss = left.book_id.clone();
+        let local_ch = left.place.locator.spine + 1;
+        lcard = lcard.child(
+            div()
+                .p(px(10.0))
+                .rounded(px(8.0))
+                .bg(th.mantle)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(gpui::rems(12.0 / 16.0))
+                        .text_color(th.text)
+                        .child(format!(
+                            "《{}》: now at chapter {}, from {}. This computer was at chapter {}.",
+                            left.title, left.chapter, left.device, local_ch
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(6.0))
+                        .child(
+                            button(
+                                ("lp-back", li),
+                                "Go back",
+                                None,
+                                ButtonVariant::Primary,
+                                false,
+                                th,
+                            )
+                            .h(th.sz(24.0))
+                            .px(px(8.0))
+                            .text_size(gpui::rems(11.0 / 16.0))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.go_back_to_left_place_ui(bid_go.clone(), cx);
+                                },
+                            )),
+                        )
+                        .child(
+                            button(
+                                ("lp-dismiss", li),
+                                "Dismiss",
+                                None,
+                                ButtonVariant::Secondary,
+                                false,
+                                th,
+                            )
+                            .h(th.sz(24.0))
+                            .px(px(8.0))
+                            .text_size(gpui::rems(11.0 / 16.0))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.dismiss_left_place(bid_dismiss.clone(), cx);
+                                },
+                            )),
+                        ),
+                ),
+        );
+    }
+    lcard
 }
 
 /// The text of "Copy sync report".

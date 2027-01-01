@@ -225,7 +225,11 @@ impl YeduApp {
             }
         }
         let was_at = rs::left_at(&new);
-        let settings = self.store.settings.clone();
+        let mut settings = self.store.settings.clone();
+        if let Some(chosen) = settings.book_segmenters.get(&old).cloned() {
+            let segmenters = &mut settings.book_segmenters;
+            segmenters.entry(new.clone()).or_insert(chosen);
+        }
         let known = self.store.known.clone();
         let segmenter = self.default_segmenter;
         let title = r.title;
@@ -390,6 +394,10 @@ impl YeduApp {
             self.lib_selected_ids.insert(new.to_owned());
         }
         self.sync_conflicts.retain(|c| c.book_id != old);
+        crate::sync_backend::update_left_places(|places| {
+            places.remove(old);
+        });
+        self.left_places.retain(|l| l.book_id != old);
         if self.full_analysis.as_ref().is_some_and(|a| a.id == old) {
             self.full_analysis = None;
         }

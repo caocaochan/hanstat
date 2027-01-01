@@ -78,9 +78,10 @@ pub fn clean_saved_items(items: &mut Vec<SavedItem>) {
     items.truncate(MAX_SAVED_ITEMS_PER_BOOK);
     for i in items {
         if let Some(p) = &mut i.passage {
-            *p = truncate_utf8_bytes(p, 4096).to_owned();
+            p.truncate(truncate_utf8_bytes(p, MAX_TEXT_BYTES).len());
         }
-        i.note = truncate_utf8_bytes(&i.note, 4096).to_owned();
+        i.note
+            .truncate(truncate_utf8_bytes(&i.note, MAX_TEXT_BYTES).len());
     }
 }
 
@@ -161,40 +162,85 @@ pub fn clean_tombstones(t: &mut SyncTombstones) {
     t.prune_to_limit();
 }
 
-/// Take out what there is too much of. Nothing here reads a missing entry as a
-/// deleted one: deletions have marks of their own.
-fn fit(s: &mut PortableSettings) {
+/// How many words and ratings a device takes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WordLimits {
+    pub vocabulary: usize,
+    /// All read books' words together.
+    pub read: usize,
+    pub ratings: usize,
+}
+
+impl WordLimits {
+    pub const NOW: Self = Self {
+        vocabulary: MAX_VOCAB_WORDS,
+        read: MAX_READ_WORDS,
+        ratings: MAX_STYLE_RATINGS,
+    };
+    /// Versions up to 2026.12.28.00 refuse all of a device that has more.
+    pub const OLD: Self = Self {
+        vocabulary: 250_000,
+        read: 500_000,
+        ratings: 500,
+    };
+
+    fn hold(self, s: &PortableSettings) -> bool {
+        let words = s.vocabulary.as_ref().is_none_or(|v| {
+            vocabulary_words(v) <= self.vocabulary
+                && v.read_books.iter().map(|b| b.words.len()).sum::<usize>() <= self.read
+                && v.across.values().map(|s| s.words.len()).sum::<usize>() <= self.read
+        });
+        let ratings = s.book_style_ratings.as_ref();
+        words && ratings.is_none_or(|r| r.books.len() <= self.ratings)
+    }
+}
+
+/// The words of its lists and marks, as they count for the limit.
+pub(super) fn vocabulary_words(v: &VocabularyConfig) -> usize {
+    v.lists.iter().map(|l| l.words.len()).sum::<usize>()
+        + [&v.marked_zh, &v.unknown_zh, &v.names_zh]
+            .iter()
+            .chain(&[&v.marked_ko, &v.unknown_ko, &v.names_ko])
+            .map(|w| w.len())
+            .sum::<usize>()
+        + v.langs
+            .values()
+            .map(|b| b.marked.len() + b.unknown.len() + b.names.len())
+            .sum::<usize>()
+}
+
+/// Take out what there is too much of and say what. Nothing here reads a
+/// missing entry as a deleted one: deletions have marks of their own.
+fn fit(s: &mut PortableSettings, limits: WordLimits) -> Vec<String> {
+    let mut out = Vec::new();
     if let Some(v) = &mut s.vocabulary {
         // Whole lists and books: a part of one would look like a changed one.
-        let mut words: usize = v.lists.iter().map(|l| l.words.len()).sum::<usize>()
-            + [&v.marked_zh, &v.unknown_zh, &v.names_zh]
-                .iter()
-                .chain(&[&v.marked_ko, &v.unknown_ko, &v.names_ko])
-                .map(|w| w.len())
-                .sum::<usize>()
-            + v.langs
-                .values()
-                .map(|b| b.marked.len() + b.unknown.len() + b.names.len())
-                .sum::<usize>();
-        while words > MAX_VOCAB_WORDS {
+        let mut words = vocabulary_words(v);
+        while words > limits.vocabulary {
             let sizes = v.lists.iter().map(|l| l.words.len()).enumerate();
             let Some((longest, n)) = sizes.max_by_key(|(_, n)| *n).filter(|(_, n)| *n > 0) else {
                 break;
             };
-            v.lists.remove(longest);
+            let list = v.lists.remove(longest);
+            out.push(format!("the word list “{}” (too many words)", list.name));
             words -= n;
         }
         let mut words: usize = v.read_books.iter().map(|b| b.words.len()).sum();
-        if words > MAX_READ_WORDS {
+        if words > limits.read {
             v.read_books.sort_by_key(|b| std::cmp::Reverse(b.read));
-            while words > MAX_READ_WORDS
+            let all = v.read_books.len();
+            while words > limits.read
                 && let Some(oldest) = v.read_books.pop()
             {
                 words -= oldest.words.len();
                 v.across.remove(oldest.lang().tag());
             }
+            out.push(format!(
+                "the words of the {} books read longest ago (too many words)",
+                all - v.read_books.len()
+            ));
         }
-        if v.across.values().map(|s| s.words.len()).sum::<usize>() > MAX_READ_WORDS {
+        if v.across.values().map(|s| s.words.len()).sum::<usize>() > limits.read {
             v.across.clear();
         }
     }
@@ -230,8 +276,9 @@ fn fit(s: &mut PortableSettings) {
         keep_newest(&mut o.books, MAX_ANALYSIS_OVERRIDES, |o| o.updated_at);
     }
     if let Some(r) = &mut s.book_style_ratings {
-        keep_newest(&mut r.books, MAX_STYLE_RATINGS_SENT, |r| r.updated_at);
+        keep_newest(&mut r.books, limits.ratings, |r| r.updated_at);
     }
+    out
 }
 
 macro_rules! each_setting {
@@ -262,11 +309,13 @@ macro_rules! each_setting {
 
 /// Make the settings valid. Returns the names of what had to be left out.
 pub fn clean_settings(s: &mut PortableSettings) -> Vec<String> {
+    clean_settings_for(s, WordLimits::NOW)
+}
+
+/// [`clean_settings`] for a device that takes `limits`.
+pub fn clean_settings_for(s: &mut PortableSettings, limits: WordLimits) -> Vec<String> {
     let mut left_out = Vec::new();
-    // Older versions take fewer of these than this one.
-    let ratings = s.book_style_ratings.as_ref();
-    let many = ratings.is_some_and(|r| r.books.len() > MAX_STYLE_RATINGS_SENT);
-    if !many && validate_settings(s).is_ok() {
+    if limits.hold(s) && validate_settings(s).is_ok() {
         return left_out;
     }
     let theme = s.theme.is_some();
@@ -274,7 +323,7 @@ pub fn clean_settings(s: &mut PortableSettings) -> Vec<String> {
     if theme && s.theme.is_none() {
         left_out.push("theme".to_owned());
     }
-    fit(s);
+    left_out.extend(fit(s, limits));
     if validate_settings(s).is_err() {
         each_setting!(
             s,

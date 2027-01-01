@@ -470,12 +470,32 @@ class SyncHardeningTest {
 
         // V4 portable settings (`tts_prefs`, `app_appearance`, `book_style_ratings`) survive JSON round-trip.
         val payload = JSONObject()
-            .put("tts_prefs", JSONObject().put("pause_for_popup", false).put("updated_at", 1234L))
-            .put("app_appearance", JSONObject().put("theme", "yedu_night").put("updated_at", 2345L))
+            .put(
+                "tts_prefs",
+                JSONObject()
+                    .put(
+                        "langs",
+                        JSONObject()
+                            .put(
+                                "zh-Hans",
+                                JSONObject()
+                                    .put("azure_voice", "zh-CN-YunxiNeural")
+                                    .put("playback_speed_hundredths", 125)
+                                    .put("azure_rate", 10)
+                                    .put("pause_for_popup", false)
+                                    .put("prefer_duchinese_audio", true),
+                            ),
+                    )
+                    .put("updated_at", 1234L),
+            )
+            .put("app_appearance", JSONObject().put("app_theme", "yedu_night").put("updated_at", 2345L))
             .put("book_style_ratings", JSONObject().put("ratings", JSONObject().put("b".repeat(64), JSONObject().put("style_offset", 1.5))))
             .readPortableSettings()
-        assertEquals(false, payload.ttsPrefsJson?.optBoolean("pause_for_popup"))
-        assertEquals("yedu_night", payload.appAppearanceJson?.optString("theme"))
+        val zhTts = payload.ttsPrefsJson?.optJSONObject("langs")?.optJSONObject("zh-Hans")
+        assertEquals("zh-CN-YunxiNeural", zhTts?.optString("azure_voice"))
+        assertEquals(125, zhTts?.optInt("playback_speed_hundredths"))
+        assertEquals(false, zhTts?.optBoolean("pause_for_popup"))
+        assertEquals("yedu_night", payload.appAppearanceJson?.optString("app_theme"))
         assertEquals(
             1.5,
             payload.bookStyleRatingsJson?.optJSONObject("ratings")?.optJSONObject("b".repeat(64))?.optDouble("style_offset") ?: 0.0,
@@ -589,5 +609,216 @@ class SyncHardeningTest {
             }
         }
         assertEquals(144, seenClips.size)
+    }
+
+    @Test
+    fun ttsPrefsLangsAndRelayRoundTrip() {
+        val base = ReadAloudConfig(
+            voiceZhSimp = "zh-CN-XiaoxiaoNeural",
+            voiceKo = "ko-KR-SunHiNeural",
+            voiceJa = "ja-JP-NanamiNeural",
+            playbackSpeed = 1.0f,
+            playbackSpeedKo = 1.0f,
+            azureRate = 0,
+            azureRateKo = 0,
+            pauseOnLookup = true,
+            preferNativeAudio = true,
+        )
+        val desktopJson = JSONObject()
+            .put(
+                "langs",
+                JSONObject()
+                    .put(
+                        "zh-Hans",
+                        JSONObject()
+                            .put("azure_voice", "zh-CN-YunxiNeural")
+                            .put("playback_speed_hundredths", 125)
+                            .put("azure_rate", 15)
+                            .put("pause_for_popup", false)
+                            .put("prefer_duchinese_audio", false),
+                    )
+                    .put(
+                        "ko",
+                        JSONObject()
+                            .put("azure_voice", "ko-KR-InJoonNeural")
+                            .put("playback_speed_hundredths", 110)
+                            .put("azure_rate", 5),
+                    )
+                    .put(
+                        "ja",
+                        JSONObject()
+                            .put("azure_voice", "ja-JP-KeitaNeural")
+                            .put("playback_speed_hundredths", 140)
+                            .put("azure_rate", 20),
+                    )
+                    .put(
+                        "de",
+                        JSONObject()
+                            .put("azure_voice", "de-DE-ConradNeural")
+                            .put("playback_speed_hundredths", 85)
+                            .put("azure_rate", -10),
+                    ),
+            )
+            .put("updated_at", 5000L)
+
+        val (applied, relay) = parseTtsPrefsSyncJson(desktopJson, base)
+        assertEquals("zh-CN-YunxiNeural", applied.voiceZhSimp)
+        assertEquals("ko-KR-InJoonNeural", applied.voiceKo)
+        assertEquals("ja-JP-KeitaNeural", applied.voiceJa)
+        assertEquals(1.25f, applied.playbackSpeed, 1e-4f)
+        assertEquals(1.10f, applied.playbackSpeedKo, 1e-4f)
+        assertEquals(15, applied.azureRate)
+        assertEquals(5, applied.azureRateKo)
+        assertEquals(false, applied.pauseOnLookup)
+        assertEquals(false, applied.preferNativeAudio)
+
+        // Exporting without changing shared speed preserves ja=140 and de=85 for desktop.
+        val exportedUnchanged = buildTtsPrefsSyncJson(applied, 6000L, relay)
+        val langsUnchanged = exportedUnchanged.getJSONObject("langs")
+        assertEquals(125, langsUnchanged.getJSONObject("zh-Hans").getInt("playback_speed_hundredths"))
+        assertEquals(110, langsUnchanged.getJSONObject("ko").getInt("playback_speed_hundredths"))
+        assertEquals(140, langsUnchanged.getJSONObject("ja").getInt("playback_speed_hundredths"))
+        assertEquals(85, langsUnchanged.getJSONObject("de").getInt("playback_speed_hundredths"))
+
+        // Changing Android's shared speed sends the new speed across non-Korean slots.
+        val edited = applied.copy(playbackSpeed = 1.50f)
+        val exportedEdited = buildTtsPrefsSyncJson(edited, 7000L, relay)
+        val langsEdited = exportedEdited.getJSONObject("langs")
+        assertEquals(150, langsEdited.getJSONObject("zh-Hans").getInt("playback_speed_hundredths"))
+        assertEquals(150, langsEdited.getJSONObject("ja").getInt("playback_speed_hundredths"))
+        assertEquals(110, langsEdited.getJSONObject("ko").getInt("playback_speed_hundredths"))
+
+        // Legacy `slots` (`zh-hans`) format is still readable.
+        val legacyJson = JSONObject()
+            .put(
+                "slots",
+                JSONObject().put(
+                    "zh-hans",
+                    JSONObject().put("azure_voice", "zh-CN-XiaoyiNeural").put("playback_speed_hundredths", 130),
+                ),
+            )
+            .put("pause_for_popup", true)
+        val (fromLegacy, _) = parseTtsPrefsSyncJson(legacyJson, base)
+        assertEquals("zh-CN-XiaoyiNeural", fromLegacy.voiceZhSimp)
+        assertEquals(1.30f, fromLegacy.playbackSpeed, 1e-4f)
+        assertEquals(true, fromLegacy.pauseOnLookup)
+    }
+
+    @Test
+    fun longNotesPassagesAndColumnsSplitRoundTrip() {
+        val longNote = "注".repeat(2_500) // 7,500 UTF-8 bytes (> 4096)
+        val longPassage = "文".repeat(2_000) // 6,000 UTF-8 bytes (> 4096)
+        val item = LanSavedItem(
+            id = "n-long-1",
+            spine = 2,
+            start = 10,
+            end = 40,
+            passage = longPassage,
+            note = longNote,
+            updatedAt = 9_999L,
+        )
+        val wire = item.json()
+        assertTrue(wire.getString("note").encodeToByteArray().size <= 4096)
+        assertTrue(wire.getString("passage").encodeToByteArray().size <= 4096)
+        assertTrue(wire.getString("note_rest").isNotEmpty())
+        assertTrue(wire.getString("passage_rest").isNotEmpty())
+        val parsedItems = JSONArray().put(wire).readSavedItems()
+        assertEquals(1, parsedItems.size)
+        assertEquals(longNote, parsedItems[0].note)
+        assertEquals(longPassage, parsedItems[0].passage)
+
+        val bookId = "a".repeat(64)
+        val cols = LanCustomColumnsSync(
+            columns = listOf(LanCustomColumnDef("c1", "Notes", "text", createdAt = 100L)),
+            values = mapOf(bookId to mapOf("c1" to longNote)),
+        )
+        val colsWire = cols.json()
+        assertTrue(colsWire.getJSONObject("values").getJSONObject(bookId).getString("c1").encodeToByteArray().size <= 4096)
+        assertTrue(colsWire.getJSONObject("value_rests").getJSONObject(bookId).getString("c1").isNotEmpty())
+        val parsedCols = colsWire.readCustomColumnsSync()
+        assertEquals(longNote, parsedCols.values[bookId]?.get("c1"))
+    }
+
+    @Test
+    fun vnSettingsFullRoundTrip() {
+        val original = VnSettings(
+            grouping = VnGrouping.TwoSentences,
+            keepDialogue = false,
+            placement = VnPlacement.Center,
+            style = VnStyle.MoonGate,
+            nameplates = false,
+            transitions = false,
+            autoSeconds = 9,
+            autoVoice = true,
+            background = "lanterns",
+            contextLines = 2,
+            typewriter = false,
+            revealCps = 75f,
+            clickToAdvance = false,
+            sceneIllustrations = false,
+            voiceOnStep = true,
+        )
+        val bookBgs = mapOf("b".repeat(64) to "spring")
+        val gates = mapOf("b:spring" to 0.25f)
+        val wire = buildVnSettingsSyncJson(original, bookBgs, gates)
+        assertEquals("MoonGate", wire.getString("style"))
+        assertEquals("TwoSentences", wire.getString("grouping"))
+        assertEquals("Center", wire.getString("placement"))
+        assertEquals(9, wire.getInt("auto_seconds"))
+        assertEquals(true, wire.getBoolean("voice_on_step"))
+        val parsed = parseVnSettingsSyncJson(wire, VnSettings())
+        assertEquals(original, parsed.settings)
+        assertEquals(bookBgs, parsed.bookBackgrounds)
+        assertEquals(0.25f, parsed.gatePositions["b:spring"] ?: 0f, 1e-4f)
+    }
+
+    @Test
+    fun vnPicturesAreKeptByThePlainId() {
+        val context = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+        val prefs = context.getSharedPreferences("vn_keys_test", android.content.Context.MODE_PRIVATE)
+        val (a, b) = "a".repeat(64) to "b".repeat(64)
+        try {
+            prefs.edit().clear()
+                .putString("vn_background.book.$a/Auto", "moon")
+                .putString("vn_background.book.$b/Gb18030", "")
+                .putString("vn_background.book.$b", "spring")
+                .putFloat("vn_background.book.$a/Auto.gate.chapter:OPS/img/1.jpg", .25f)
+                .putFloat("vn_background.book.$a/Auto.gate.chapter:3:0", .75f)
+                .commit()
+            migrateVnBookKeys(prefs)
+            assertEquals(
+                mapOf(
+                    "vn_background.book.$a" to "moon", "vn_background.book.$b" to "spring",
+                    "vn_background.book.$a.gate.chapter:OPS/img/1.jpg" to .25f,
+                    "vn_background.book.$a.gate.chapter:3:0" to .75f,
+                ),
+                prefs.all,
+            )
+            val sent = exportVnSettingsFromPrefs(prefs)
+            assertEquals(setOf("$a:chapter:OPS/img/1.jpg"), sent.getJSONObject("gate_positions").keys().asSequence().toSet())
+            val c = "c".repeat(64)
+            rekeyVnSettings(prefs, a, c)
+            assertTrue(prefs.all.keys.none { a in it })
+            assertEquals("moon", prefs.getString("vn_background.book.$c", null))
+            // From a phone that still adds the encoding.
+            val old = JSONObject().put("book_backgrounds", JSONObject().put("$a/Auto", "desk"))
+                .put("gate_positions", JSONObject().put("$a/Auto:moon", .5))
+            val parsed = parseVnSettingsSyncJson(old, VnSettings())
+            assertEquals(mapOf(a to "desk"), parsed.bookBackgrounds)
+            assertEquals(mapOf("$a:moon" to .5f), parsed.gatePositions)
+        } finally {
+            context.deleteSharedPreferences("vn_keys_test")
+        }
+    }
+
+    @Test
+    fun mascotStandsInTheSamePartOfTheScreen() {
+        val room = 300f to 500f
+        for (tenths in listOf(10 to 10, 0 to 0, 3 to 7)) {
+            val (x, y) = MascotPrefs.offsetOf(tenths, room)
+            val there = MascotPrefs(1, false, 0, 0, 0, offsetXDp = x, offsetYDp = y)
+            assertEquals(tenths, there.positionTenths(room))
+            assertEquals(tenths != 10 to 10, there.hasCustomPosition)
+        }
     }
 }

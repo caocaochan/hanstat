@@ -1100,6 +1100,13 @@ impl YeduApp {
                 let (updated, entry) = cx
                     .background_executor()
                     .spawn(async move {
+                        crate::sync_backend::record_desktop_excluded_sections(
+                            &analysis_clone.id,
+                            &analysis_clone.path,
+                            &settings,
+                            &analysis_clone.book.sections,
+                            &analysis_clone.included,
+                        );
                         let entry =
                             rebuild_book_report(&mut analysis_clone, segmenter, &settings, &known);
                         (analysis_clone, entry)

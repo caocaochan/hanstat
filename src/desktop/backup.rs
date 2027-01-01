@@ -354,7 +354,7 @@ pub fn restore(
         }
     }
     if let Some(ref ak) = prepared.profile.settings.anki_known {
-        crate::sync_backend::merge_remote_anki_known(ak);
+        crate::sync_backend::merge_remote_anki_known(ak)?;
     }
     let outcome = crate::sync_backend::merge_backup(store, prepared.profile, files)?;
     restore_progress(&prepared.directory, replace.is_some())?;
@@ -492,13 +492,7 @@ fn backup_unix_secs() -> u64 {
 impl YeduApp {
     pub fn export_backup(&mut self, cx: &mut Context<Self>) {
         self.backup.busy = true;
-        let reader = crate::sync_backend::LanReaderState {
-            layout: self.reader_layout,
-            theme_id: self.reader_theme_id.clone(),
-            font_size: self.reader_font_size,
-            line_height: self.reader_line_height,
-            prefs: self.reader_prefs.clone(),
-        };
+        let reader = self.global_lan_reader_state();
         let profile = match crate::sync_backend::backup_snapshot(&self.store, &reader) {
             Ok(profile) => profile,
             Err(e) => {
@@ -621,13 +615,7 @@ impl YeduApp {
         let rollback_assets_dir = backups_dir.join(format!("pre-replace-assets-{ts}"));
 
         // 1. Always create an automatic rollback backup before touching local state.
-        let reader = crate::sync_backend::LanReaderState {
-            layout: self.reader_layout,
-            theme_id: self.reader_theme_id.clone(),
-            font_size: self.reader_font_size,
-            line_height: self.reader_line_height,
-            prefs: self.reader_prefs.clone(),
-        };
+        let reader = self.global_lan_reader_state();
         // Without it nothing is replaced.
         let current_profile = match crate::sync_backend::backup_snapshot(&self.store, &reader) {
             Ok(profile) => profile,

@@ -954,7 +954,7 @@ pub(super) fn render_aa_popover(
                                 .child(bb_chip("bb-pg", "Page", bb.page_number).on_click(
                                     cx.listener(|this, _, _, cx| {
                                         this.bottom_bar.page_number = !this.bottom_bar.page_number;
-                                        this.bottom_bar.save();
+                                        this.save_bottom_bar();
                                         cx.notify();
                                     }),
                                 ))
@@ -962,7 +962,7 @@ pub(super) fn render_aa_popover(
                                     cx.listener(|this, _, _, cx| {
                                         this.bottom_bar.session_time =
                                             !this.bottom_bar.session_time;
-                                        this.bottom_bar.save();
+                                        this.save_bottom_bar();
                                         cx.notify();
                                     }),
                                 ))
@@ -972,7 +972,7 @@ pub(super) fn render_aa_popover(
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.bottom_bar.session_chars =
                                                 !this.bottom_bar.session_chars;
-                                            this.bottom_bar.save();
+                                            this.save_bottom_bar();
                                             cx.notify();
                                         }))
                                 })
@@ -982,7 +982,7 @@ pub(super) fn render_aa_popover(
                                         cx.listener(|this, _, _, cx| {
                                             this.bottom_bar.session_speed =
                                                 !this.bottom_bar.session_speed;
-                                            this.bottom_bar.save();
+                                            this.save_bottom_bar();
                                             cx.notify();
                                         }),
                                     )
@@ -992,7 +992,7 @@ pub(super) fn render_aa_popover(
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.bottom_bar.chapter_time_left =
                                                 !this.bottom_bar.chapter_time_left;
-                                            this.bottom_bar.save();
+                                            this.save_bottom_bar();
                                             cx.notify();
                                         })),
                                 )
@@ -1001,7 +1001,7 @@ pub(super) fn render_aa_popover(
                                         cx.listener(|this, _, _, cx| {
                                             this.bottom_bar.book_time_left =
                                                 !this.bottom_bar.book_time_left;
-                                            this.bottom_bar.save();
+                                            this.save_bottom_bar();
                                             cx.notify();
                                         }),
                                     ),
@@ -1010,7 +1010,7 @@ pub(super) fn render_aa_popover(
                                     cx.listener(|this, _, _, cx| {
                                         this.bottom_bar.chapter_percent =
                                             !this.bottom_bar.chapter_percent;
-                                        this.bottom_bar.save();
+                                        this.save_bottom_bar();
                                         cx.notify();
                                     }),
                                 ))
@@ -1018,7 +1018,7 @@ pub(super) fn render_aa_popover(
                                     cx.listener(|this, _, _, cx| {
                                         this.bottom_bar.book_percent =
                                             !this.bottom_bar.book_percent;
-                                        this.bottom_bar.save();
+                                        this.save_bottom_bar();
                                         cx.notify();
                                     }),
                                 ))
@@ -1028,7 +1028,7 @@ pub(super) fn render_aa_popover(
                                         cx.listener(|this, _, _, cx| {
                                             this.bottom_bar.chapter_chars =
                                                 !this.bottom_bar.chapter_chars;
-                                            this.bottom_bar.save();
+                                            this.save_bottom_bar();
                                             cx.notify();
                                         }),
                                     )
@@ -1038,7 +1038,7 @@ pub(super) fn render_aa_popover(
                                     bb_chip("bb-bk-c", ul.book_chip, bb.book_chars).on_click(
                                         cx.listener(|this, _, _, cx| {
                                             this.bottom_bar.book_chars = !this.bottom_bar.book_chars;
-                                            this.bottom_bar.save();
+                                            this.save_bottom_bar();
                                             cx.notify();
                                         }),
                                     )
@@ -1046,7 +1046,7 @@ pub(super) fn render_aa_popover(
                                 .child(bb_chip("bb-goal", "Goal bar", bb.goal_bar).on_click(
                                     cx.listener(|this, _, _, cx| {
                                         this.bottom_bar.goal_bar = !this.bottom_bar.goal_bar;
-                                        this.bottom_bar.save();
+                                        this.save_bottom_bar();
                                         cx.notify();
                                     }),
                                 )),

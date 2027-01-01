@@ -96,6 +96,8 @@ internal class DropboxSyncModel(
     val pendingConflicts: List<DropboxPositionConflict>
         get() = conflicts.filterNot { library.lan.reports(it.bookId, it.cloudOffer.place?.revision) }
 
+    val leftPlaces: List<LeftPlace> get() = library.leftPlaces
+
     private var foregrounded = false
     private var lastAppDark = false
     private var debounceJob: Job? = null
@@ -305,6 +307,23 @@ internal class DropboxSyncModel(
             )
             syncNow(manual = false, appDark = lastAppDark)
         }
+    }
+
+    fun goBackToLeftPlace(bookId: String) {
+        val left = leftPlaces.firstOrNull { it.bookId == bookId } ?: return
+        scope.launch {
+            val error = library.goBackToLeftPlace(bookId)
+            if (error != null) {
+                fail("“${left.title}” was not changed: $error")
+                return@launch
+            }
+            say("“${left.title}” is back at chapter ${left.place.position.spine.toInt() + 1}.")
+            syncNow(manual = false, appDark = lastAppDark)
+        }
+    }
+
+    fun dismissLeftPlace(bookId: String) {
+        library.dismissLeftPlace(bookId)
     }
 
     private fun isDropbox(key: String) = key.startsWith(SyncJob.DropboxKey)
@@ -753,9 +772,15 @@ internal class DropboxSyncModel(
                     when (comparePlaces(localPlace, book.place)) {
                         LanPlaceChange.Apply -> {
                             val expected = withContext(Dispatchers.Main) { library.currentPlace(bookId) }
-                            if (dropbox.each(warnings, "The place in “${localBooks.getValue(bookId).title}” was not synced") { library.receivePlace(book.toOffer(), expected) } == true) {
+                            val title = localBooks.getValue(bookId).title
+                            val applied = dropbox.each(warnings, "The place in “$title” was not synced") {
+                                library.receivePlace(book.toOffer(), expected, sourceDevice = remote.deviceName)
+                            }
+                            if (applied == true) {
                                 placesUpdated++
                                 conflictsByBook.remove(bookId to remote.deviceId)
+                            } else if (applied == false) {
+                                warnings += "The place in “$title” could not be applied."
                             }
                         }
                         LanPlaceChange.Same -> {
@@ -777,8 +802,14 @@ internal class DropboxSyncModel(
                                 )
                             } else {
                                 val expected = withContext(Dispatchers.Main) { library.currentPlace(bookId) }
-                                if (dropbox.each(warnings, "The place in “${localBooks.getValue(bookId).title}” was not synced") { library.receivePlace(book.toOffer(), expected) } == true) {
+                                val title = localBooks.getValue(bookId).title
+                                val applied = dropbox.each(warnings, "The place in “$title” was not synced") {
+                                    library.receivePlace(book.toOffer(), expected, sourceDevice = remote.deviceName)
+                                }
+                                if (applied == true) {
                                     placesUpdated++
+                                } else if (applied == false) {
+                                    warnings += "The place in “$title” could not be applied."
                                 }
                             }
                         }
@@ -824,7 +855,9 @@ internal class DropboxSyncModel(
             }
 
             if (prefs.sessions && remote.sessions.isNotEmpty()) {
-                sessionsMerged += runCatching { library.mergeSyncSessions(remote.sessions) }.getOrDefault(0)
+                sessionsMerged += dropbox.each(warnings, "Reading sessions from “${remote.deviceName}” were not synced") {
+                    library.mergeSyncSessions(remote.sessions)
+                } ?: 0
             }
 
             // NEVER inflate scalar timestamps with remote.updatedAt (fallbackTs bug removed)!
@@ -936,9 +969,9 @@ internal class DropboxSyncModel(
         val marks = library.tombstonesStore.load()
         val sharedBooks = freshBooks.filterNot { it.id in freshPendingDeletes || marks.replacedBy(it.id) != null }
         // Other devices refuse a longer list.
-        val cappedBooks = if (sharedBooks.size <= MaxLanBooks) sharedBooks else {
-            warnings += "Positions and notes of ${sharedBooks.size - MaxLanBooks} books were left out: Dropbox sync has those of the $MaxLanBooks books you opened last."
-            sharedBooks.sortedByDescending { freshPlaces[it.id]?.openedAt ?: 0L }.take(MaxLanBooks)
+        val cappedBooks = if (sharedBooks.size <= MaxSyncBooks) sharedBooks else {
+            warnings += "Positions and notes of ${sharedBooks.size - MaxSyncBooks} books were left out: Dropbox sync has those of the $MaxSyncBooks books you opened last."
+            sharedBooks.sortedByDescending { freshPlaces[it.id]?.openedAt ?: 0L }.take(MaxSyncBooks)
         }
         if (prefs.bookFiles && booksListed) {
             val missing = sharedBooks.filter { it.id !in cloudFiles }.sortedBy { it.document.length() }
@@ -1126,7 +1159,7 @@ internal class DropboxSyncModel(
             )
         }
         val exportedSettings = library.exportPortableSettings(prefs.settingsChoice(), appDark, warnings)
-        val exportedSessions = if (prefs.sessions) library.exportSyncSessions() else emptyList()
+        val exportedSessions = if (prefs.sessions) library.exportSyncSessions(MaxSyncSessions) else emptyList()
         val localState = DeviceCloudState(
             version = DropboxStateVersion,
             deviceId = deviceId,
@@ -1140,6 +1173,7 @@ internal class DropboxSyncModel(
             voicesJson = ownPreviousState?.voicesJson,
         )
         val upload = io.github.caocaochan.hanstat.readerbridge.dropboxDeviceUpload(localState.json().toString())
+        warnings += upload.leftOut
         upload.extra?.let { dropbox.put(ownExtraPath, it) }
         dropbox.put(ownPath, upload.main)
         if (upload.extra == null && ownHadExtra) {

@@ -14,6 +14,7 @@ mod columns;
 mod features;
 mod items;
 mod keys;
+mod left_places;
 mod offers;
 mod pairing;
 mod settings;
@@ -26,6 +27,7 @@ pub use columns::*;
 pub use features::*;
 pub use items::*;
 pub use keys::*;
+pub use left_places::*;
 pub use offers::*;
 pub use pairing::*;
 pub use settings::*;
@@ -39,19 +41,28 @@ pub const MDNS_SERVICE_TYPE: &str = "_yedu._tcp.local.";
 pub const MDNS_PAIR_SERVICE_TYPE: &str = "_yedu-pair._tcp.local.";
 pub const MAX_PAKE_ATTEMPTS: usize = 5;
 pub const MAX_FRAME: usize = 16 * 1024 * 1024;
+/// What a device that knows neither `lan_wire` nor the rest of a Dropbox state
+/// takes. More books and sessions go where it doesn't look.
 pub const MAX_BOOKS: usize = 500;
 pub const MAX_SAVED_ITEMS_PER_BOOK: usize = 2_000;
 pub const MAX_SYNC_SESSIONS: usize = 5_000;
+/// What this version takes.
+pub const MAX_ALL_BOOKS: usize = 20_000;
+pub const MAX_ALL_SESSIONS: usize = 200_000;
 pub const MAX_DICTIONARIES: usize = 200;
-pub const MAX_VOCAB_WORDS: usize = 250_000;
+pub const MAX_VOCAB_WORDS: usize = 500_000;
 pub const MAX_VOCAB_LISTS: usize = 200;
 pub const MAX_READ_BOOKS: usize = 5_000;
 /// All read books' words together.
-pub const MAX_READ_WORDS: usize = 500_000;
+pub const MAX_READ_WORDS: usize = 1_500_000;
 pub const MAX_LOOKUPS: usize = 100_000;
 pub const MAX_CUSTOM_COLUMNS: usize = 64;
 pub const MAX_CUSTOM_COLUMN_BOOKS: usize = 5_000;
-pub const MAX_CUSTOM_COLUMN_VALUE_BYTES: usize = 4_096;
+pub const MAX_CUSTOM_COLUMN_VALUE_BYTES: usize = MAX_TEXT_BYTES;
+/// A note, a saved passage or the text in a custom column.
+pub const MAX_TEXT_BYTES: usize = 256 * 1024;
+/// What versions up to 2027.01.01.01 take of one. The rest is sent beside it.
+const OLD_TEXT_BYTES: usize = 4_096;
 pub const MAX_PLACE_HISTORY: usize = 128;
 pub const MAX_AUDIO_FILES_PER_BOOK: usize = 10_000;
 pub const MAX_AUDIO_FILE_BYTES: u64 = 64 * 1024 * 1024;
@@ -61,9 +72,7 @@ pub const MAX_SAVED_WORDS: usize = 100_000;
 pub const MAX_CUSTOM_THEMES: usize = 64;
 pub const MAX_CATALOGUE_ENTRIES: usize = 5_000;
 pub const MAX_ANALYSIS_OVERRIDES: usize = 5_000;
-/// How many style ratings are taken. Versions up to 2026.12.28.00 take 500.
 pub const MAX_STYLE_RATINGS: usize = 20_000;
-pub const MAX_STYLE_RATINGS_SENT: usize = 500;
 pub const MAX_UPDATED_AT_KEYS: usize = 128;
 
 fn is_zero(v: &u64) -> bool {
@@ -195,6 +204,36 @@ impl Place {
     }
 }
 
+/// Whether both devices read on from different places, and neither knows the
+/// place of the other.
+pub fn places_parted(local: &Place, incoming: &Place) -> bool {
+    local.locator != incoming.locator
+        && (local.revision == incoming.revision
+            || !incoming.has_ancestor(&local.revision) && !local.has_ancestor(&incoming.revision))
+}
+
+/// Which of two parted places a book goes on from: the later one. The first
+/// page, where a book is that was only looked at, gives way to any other.
+fn later_place(local: &Place, incoming: &Place) -> PlaceChange {
+    let is_start = |p: &Place| p.locator.spine == 0 && p.locator.source == 0 && !p.finished;
+    match (is_start(local), is_start(incoming)) {
+        (true, false) => return PlaceChange::Apply,
+        (false, true) => return PlaceChange::Older,
+        _ => {}
+    }
+    // A place from before places had times can't be compared.
+    match (local.updated_at, incoming.updated_at) {
+        (0, _) | (_, 0) => PlaceChange::Conflict,
+        (a, b) => match b.cmp(&a) {
+            std::cmp::Ordering::Greater => PlaceChange::Apply,
+            std::cmp::Ordering::Less => PlaceChange::Older,
+            std::cmp::Ordering::Equal => PlaceChange::Conflict,
+        },
+    }
+}
+
+/// What to do with the place of another device. One that was read on from the
+/// place here wins over it, and so does the later of two that parted.
 pub fn compare_places(local: Option<&Place>, incoming: &Place) -> PlaceChange {
     let Some(local) = local else {
         return PlaceChange::Apply;
@@ -206,14 +245,12 @@ pub fn compare_places(local: Option<&Place>, incoming: &Place) -> PlaceChange {
             (true, false) => PlaceChange::Older,
             _ => PlaceChange::Same,
         }
-    } else if local.revision == incoming.revision {
-        PlaceChange::Conflict
+    } else if places_parted(local, incoming) {
+        later_place(local, incoming)
     } else if incoming.has_ancestor(&local.revision) {
         PlaceChange::Apply
-    } else if local.has_ancestor(&incoming.revision) {
-        PlaceChange::Older
     } else {
-        PlaceChange::Conflict
+        PlaceChange::Older
     }
 }
 

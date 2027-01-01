@@ -222,21 +222,20 @@ pub fn synced_anki_summary() -> SyncedAnkiSummary {
 }
 
 /// Merge an incoming `AnkiKnownSync` received via LAN, Dropbox, or backup.
-pub fn merge_remote_anki_known(incoming: &AnkiKnownSync) -> bool {
+pub fn merge_remote_anki_known(incoming: &AnkiKnownSync) -> Result<bool, String> {
     if !incoming.any() {
-        return false;
+        return Ok(false);
     }
     let mut clean = incoming.clone();
     lan::sanitize_anki_known(&mut clean);
     let _g = STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = anki_known_store_path();
     let mut store = load_at(&path);
-    if lan::merge_anki_known(&mut store, &clean) {
-        let _ = save_at(&path, &store);
-        true
-    } else {
-        false
+    let changed = lan::merge_anki_known(&mut store, &clean);
+    if changed {
+        save_at(&path, &store)?;
     }
+    Ok(changed)
 }
 
 /// Forget the Anki words of other devices (user action from Settings). They

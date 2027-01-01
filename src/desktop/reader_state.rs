@@ -1574,12 +1574,6 @@ impl BottomBarConfig {
     pub fn load() -> Self {
         ReaderPrefs::load().bottom_bar
     }
-
-    pub fn save(&self) {
-        let mut prefs = ReaderPrefs::load();
-        prefs.bottom_bar = *self;
-        prefs.save();
-    }
 }
 
 /// Per-book display overrides stored inside `reader.json` (synced / remembered per book ID).
@@ -1611,6 +1605,8 @@ pub struct SavedQuotePrefs {
     pub style: String,
     pub quote_font: Option<String>,
     pub title_font: Option<String>,
+    /// A choice of the phones, passed on: here the author's field is emptied.
+    pub show_author: Option<bool>,
     pub show_chapter: bool,
     pub show_date: bool,
     pub show_seal: bool,
@@ -1625,6 +1621,7 @@ impl Default for SavedQuotePrefs {
             style: "classic".to_owned(),
             quote_font: None,
             title_font: None,
+            show_author: None,
             show_chapter: true,
             show_date: true,
             show_seal: true,

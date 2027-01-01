@@ -609,8 +609,8 @@ internal fun ReaderScreen(
     var quoteChapter by rememberSaveable { mutableStateOf("") }
     val quoteStore = remember(context) { QuoteOptionsStore(context) }
     var quoteOptions by remember { mutableStateOf(quoteStore.load()) }
-    val vnBookKey = book.imported?.positionKey ?: book.id
-    val vnStore = remember(context, vnBookKey) { VnSettingsStore(context, vnBookKey) }
+    val vnBookId = book.imported?.id ?: book.id
+    val vnStore = remember(context, vnBookId) { VnSettingsStore(context, vnBookId) }
     var vnSettings by remember(vnStore) { mutableStateOf(vnStore.load()) }
     var cardText by rememberSaveable { mutableStateOf("") }
     var cardMeaning by rememberSaveable { mutableStateOf("") }
@@ -3127,15 +3127,15 @@ internal fun ReaderScreen(
                     ankiMarks = vocabAnkiMarks,
                     onMode = {
                         vocabMode = it
-                        saveVocabHighlightPrefs(readerPrefs, it, vocabDecoration)
+                        saveVocabHighlightPrefs(readerPrefs, it, vocabDecoration, context)
                     },
                     onDecoration = {
                         vocabDecoration = it
-                        saveVocabHighlightPrefs(readerPrefs, vocabMode, it)
+                        saveVocabHighlightPrefs(readerPrefs, vocabMode, it, context)
                     },
                     onAnkiMarks = {
                         vocabAnkiMarks = it
-                        saveVocabAnkiMarks(readerPrefs, it)
+                        saveVocabAnkiMarks(readerPrefs, it, context)
                     },
                 ) { panel = ReaderPanel.Appearance }
                 ReaderPanel.Fonts -> ReaderFontPanel(

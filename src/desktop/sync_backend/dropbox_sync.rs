@@ -107,6 +107,8 @@ pub struct DropboxSyncOutcome {
     pub deleted_book_ids: Vec<String>,
     pub reset_book_ids: Vec<String>,
     pub applied_book_options: BTreeMap<String, BookOptions>,
+    pub applied_book_segmenters: BTreeMap<String, Option<hanstat::segment::SegmenterKind>>,
+    pub applied_book_sections: BTreeMap<String, Vec<bool>>,
     pub applied_shelf: BTreeMap<String, ShelfMeta>,
     pub applied_reader_settings: Option<(PortableSettings, SettingsChoice)>,
     pub applied_vocab: Vec<lan::VocabularyConfig>,
@@ -136,6 +138,16 @@ pub struct DropboxSyncOutcome {
 }
 
 impl DropboxSyncOutcome {
+    /// Say that something of another device could not be kept here. The next
+    /// sync tries it again.
+    fn not_saved(&mut self, what: &str, error: &str) -> bool {
+        let note = format!("Could not save {what} from another device: {error}");
+        if !self.warnings.contains(&note) {
+            self.warnings.push(note);
+        }
+        false
+    }
+
     /// UI settings are applied after the network job returns. Never attach a
     /// winning remote clock to the old value in the captured desktop snapshot.
     pub(super) fn reflect_pending_settings(&self, published: &mut PortableSettings) {
@@ -641,6 +653,8 @@ pub(super) fn sync_dropbox_with(
     let mut accepted_places: Vec<(String, lan::Place, usize)> = Vec::new();
     let mut forgotten_revs: Vec<String> = Vec::new();
     let mut acked_revs: Vec<(String, String)> = Vec::new();
+    let mut same_revs: Vec<(String, String)> = Vec::new();
+    let mut expected_places = std::mem::take(&mut input.expected_places);
     let prev_stats_reset = tombstones.synced.stats_reset_at;
     let prev_book_resets = tombstones.synced.book_resets.clone();
     let mut books_downloaded = 0usize;
@@ -915,7 +929,7 @@ pub(super) fn sync_dropbox_with(
                     &bstate.saved_items,
                     tombstones.synced.deleted_saved_items.get(bid),
                 )
-                .unwrap_or(false)
+                .unwrap_or_else(|e| outcome.not_saved("notes and bookmarks", &e))
             {
                 outcome.need_bookmarks_reload = true;
                 saved_merged += 1;
@@ -987,7 +1001,7 @@ pub(super) fn sync_dropbox_with(
                 && let Some(ref incoming) = bstate.place
                 && (reset_ts == 0 || incoming.updated_at > reset_ts)
             {
-                let expected_left = input.expected_places.get(bid).copied().flatten();
+                let expected_left = expected_places.get(bid).copied().flatten();
                 let current_left = reading_stats::left_at(bid);
                 let same_as_expected = match (expected_left, current_left) {
                     (Some(a), Some(b)) => a.same_location(b),
@@ -1015,7 +1029,20 @@ pub(super) fn sync_dropbox_with(
                                 bstate.options,
                             ) {
                                 Ok((offset, _)) => {
+                                    let left = lan::LeftPlace::of(
+                                        local_place.as_ref(),
+                                        incoming,
+                                        (bid, &bstate.title),
+                                        &remote.device_name,
+                                        now_unix_ms(),
+                                    );
                                     if revisions.accept(bid, incoming.clone(), offset).is_ok() {
+                                        // A third device may have a later place still.
+                                        expected_places
+                                            .insert(bid.clone(), reading_stats::left_at(bid));
+                                        if let Some(left) = left {
+                                            update_left_places(|places| places.add(left));
+                                        }
                                         accepted_places.push((
                                             bid.clone(),
                                             incoming.clone(),
@@ -1038,6 +1065,11 @@ pub(super) fn sync_dropbox_with(
                             if let Some(ref lp) = local_place {
                                 revisions.acknowledge(bid, &lp.revision);
                                 acked_revs.push((bid.clone(), lp.revision.clone()));
+                                // What is read on from there is later than that too.
+                                if lp.revision != incoming.revision {
+                                    revisions.note_same(bid, &incoming.revision);
+                                    same_revs.push((bid.clone(), incoming.revision.clone()));
+                                }
                             }
                             conflicts_by_book.remove(&(bid.clone(), remote.device_id.clone()));
                         }
@@ -1163,6 +1195,21 @@ pub(super) fn sync_dropbox_with(
 
         // Merge settings from this remote device (NEVER inflate with fallback_ts!)
         let rset = &remote.settings;
+        if let Err(e) = Relay::update(|r| {
+            r.take(rset, &prefs);
+            if prefs.shelf {
+                for (bid, bstate) in &remote.books {
+                    if !input.pending_delete_ids.contains(bid)
+                        && !tombstones.synced.is_book_deleted(bid, bstate.added_at)
+                        && let Some(opts) = bstate.options
+                    {
+                        r.take_options(bid, &opts);
+                    }
+                }
+            }
+        }) {
+            outcome.not_saved("the settings of other devices", &e);
+        }
         let rts = |key: &str| rset.updated_at.get(key).copied().unwrap_or(0);
         let remote_form = rset
             .form_factor
@@ -1306,11 +1353,12 @@ pub(super) fn sync_dropbox_with(
         if (prefs.dict_order || prefs.dict_enabled)
             && let Some(ref dcfg) = rset.dictionaries
         {
-            let do_order = prefs.dict_order && ts.should_apply("dict_order", rts("dict_order"));
-            let do_enabled =
-                prefs.dict_enabled && ts.should_apply("dict_enabled", rts("dict_enabled"));
+            let do_order = prefs.dict_order && ts.is_newer("dict_order", rts("dict_order"));
+            let do_enabled = prefs.dict_enabled && ts.is_newer("dict_enabled", rts("dict_enabled"));
             if (do_order || do_enabled)
-                && apply_dictionary_config(dcfg, do_order, do_enabled).is_ok()
+                && apply_dictionary_config(dcfg, do_order, do_enabled)
+                    .map(|_| true)
+                    .unwrap_or_else(|e| outcome.not_saved("the dictionary order", &e))
             {
                 if do_order {
                     ts.adopt("dict_order", rts("dict_order"));
@@ -1352,15 +1400,18 @@ pub(super) fn sync_dropbox_with(
         // Dated goals first: the current goal then adds a day only if it differs.
         if prefs.goal_history
             && let Some(ref gh) = rset.goal_history
-            && reading_stats::merge_goal_history_sync(gh).unwrap_or(false)
+            && reading_stats::merge_goal_history_sync(gh)
+                .unwrap_or_else(|e| outcome.not_saved("reading goals", &e))
         {
             outcome.need_recompute = true;
             settings_applied = true;
         }
         if prefs.tracker
             && let Some(ref tracker) = rset.tracker
-            && ts.should_apply("tracker", rts("tracker"))
-            && reading_stats::apply_tracker_sync_settings(tracker.clone(), rts("tracker")).is_ok()
+            && ts.is_newer("tracker", rts("tracker"))
+            && reading_stats::apply_tracker_sync_settings(tracker.clone(), rts("tracker"))
+                .map(|_| true)
+                .unwrap_or_else(|e| outcome.not_saved("the reading tracker", &e))
         {
             ts.adopt("tracker", rts("tracker"));
             settings_applied = true;
@@ -1405,8 +1456,8 @@ pub(super) fn sync_dropbox_with(
         }
         if prefs.lastingtales
             && let Some(ref lt_sync) = rset.lastingtales
-            && let Ok(lt_changed) = apply_lastingtales_sync(&mut input.settings, lt_sync, &mut ts)
-            && lt_changed
+            && apply_lastingtales_sync(&mut input.settings, lt_sync, &mut ts)
+                .unwrap_or_else(|e| outcome.not_saved("the Lasting Tales links", &e))
         {
             outcome.need_lt_reload = true;
             #[cfg(feature = "lastingtales")]
@@ -1426,7 +1477,8 @@ pub(super) fn sync_dropbox_with(
         // --- New v3 Default-ON categories ---
         if prefs.saved_words
             && let Some(ref sw) = rset.saved_words
-            && crate::saved_words::merge_sync(sw).unwrap_or(false)
+            && crate::saved_words::merge_sync(sw)
+                .unwrap_or_else(|e| outcome.not_saved("saved words", &e))
         {
             outcome.need_saved_words_reload = true;
             settings_applied = true;
@@ -1445,27 +1497,31 @@ pub(super) fn sync_dropbox_with(
         }
         if prefs.hidden_recent
             && let Some(ref hr) = rset.hidden_recent
-            && reading_stats::merge_hidden_recent_sync(hr).unwrap_or(false)
+            && reading_stats::merge_hidden_recent_sync(hr)
+                .unwrap_or_else(|e| outcome.not_saved("hidden books", &e))
         {
             settings_applied = true;
         }
         if prefs.custom_themes
             && let Some(ref ct) = rset.custom_themes
-            && merge_desktop_custom_themes(ct).unwrap_or(false)
+            && merge_desktop_custom_themes(ct)
+                .unwrap_or_else(|e| outcome.not_saved("your own themes", &e))
         {
             outcome.need_custom_themes_reload = true;
             settings_applied = true;
         }
         if prefs.reader_presets
             && let Some(ref rp) = rset.reader_presets
-            && merge_desktop_reader_presets(rp).unwrap_or(false)
+            && merge_desktop_reader_presets(rp)
+                .unwrap_or_else(|e| outcome.not_saved("reader presets", &e))
         {
             outcome.need_reader_presets_reload = true;
             settings_applied = true;
         }
         if prefs.reading_plan
             && let Some(ref rp) = rset.reading_plan
-            && merge_desktop_reading_plan(rp, &plan_languages).unwrap_or(false)
+            && merge_desktop_reading_plan(rp, &plan_languages)
+                .unwrap_or_else(|e| outcome.not_saved("the reading path", &e))
         {
             outcome.need_recompute = true;
             settings_applied = true;
@@ -1473,12 +1529,17 @@ pub(super) fn sync_dropbox_with(
         if prefs.analysis_overrides
             && let Some(ref ao) = rset.analysis_overrides
         {
-            let (ao_changed, applied_opts) =
-                merge_desktop_analysis_overrides(&mut input.settings, ao);
-            for (bid, opts) in applied_opts {
+            let merged = merge_desktop_analysis_overrides(&mut input.settings, ao);
+            for (bid, opts) in merged.applied_opts {
                 outcome.applied_book_options.insert(bid, opts);
             }
-            if ao_changed {
+            for (bid, seg) in merged.applied_segmenters {
+                outcome.applied_book_segmenters.insert(bid, seg);
+            }
+            for (bid, secs) in merged.applied_sections {
+                outcome.applied_book_sections.insert(bid, secs);
+            }
+            if merged.changed || !outcome.applied_book_sections.is_empty() {
                 outcome.need_recompute = true;
                 settings_applied = true;
             }
@@ -1497,7 +1558,9 @@ pub(super) fn sync_dropbox_with(
         {
             let (changed, rekeys) = merged_catalogues.merge_with_rekeys(cats);
             if changed {
-                let _ = save_desktop_catalogue_registry(&merged_catalogues);
+                if let Err(e) = save_desktop_catalogue_registry(&merged_catalogues) {
+                    outcome.not_saved("the catalogue books", &e);
+                }
                 settings_applied = true;
             }
             let now_ms = now_unix_ms();
@@ -1522,8 +1585,10 @@ pub(super) fn sync_dropbox_with(
         }
         if prefs.anki_settings
             && let Some(ref anki_sync) = rset.anki_config
-            && ts.should_apply("anki_config", rts("anki_config").max(anki_sync.updated_at))
-            && apply_desktop_anki_config(anki_sync).is_ok()
+            && ts.is_newer("anki_config", rts("anki_config").max(anki_sync.updated_at))
+            && apply_desktop_anki_config(anki_sync)
+                .map(|_| true)
+                .unwrap_or_else(|e| outcome.not_saved("the Anki settings", &e))
         {
             ts.adopt("anki_config", rts("anki_config").max(anki_sync.updated_at));
             settings_applied = true;
@@ -1531,13 +1596,14 @@ pub(super) fn sync_dropbox_with(
         if prefs.anki_known
             && let Some(ref anki_known) = rset.anki_known
             && merge_remote_anki_known(anki_known)
+                .unwrap_or_else(|e| outcome.not_saved("the words known in Anki", &e))
         {
             outcome.need_recompute = true;
             settings_applied = true;
         }
         if prefs.popup_settings
             && let Some(ref pop_sync) = rset.popup_settings
-            && ts.should_apply(
+            && ts.is_newer(
                 "popup_settings",
                 rts("popup_settings").max(pop_sync.updated_at),
             )
@@ -1580,7 +1646,7 @@ pub(super) fn sync_dropbox_with(
         // --- v4 categories ---
         if prefs.tts_prefs
             && let Some(ref tp) = rset.tts_prefs
-            && ts.should_apply("tts_prefs", rts("tts_prefs").max(tp.updated_at))
+            && ts.is_newer("tts_prefs", rts("tts_prefs").max(tp.updated_at))
         {
             if apply_desktop_tts_prefs(tp) {
                 outcome.need_tts_reload = true;
@@ -1591,13 +1657,7 @@ pub(super) fn sync_dropbox_with(
         if prefs.book_style_ratings
             && let Some(ref ratings) = rset.book_style_ratings
             && merge_desktop_book_style_ratings(ratings)
-        {
-            outcome.need_recompute = true;
-            settings_applied = true;
-        }
-        if prefs.user_dict_overrides
-            && let Some(ref ud) = rset.user_dict_overrides
-            && merge_desktop_user_dict_overrides(ud)?
+                .unwrap_or_else(|e| outcome.not_saved("style ratings", &e))
         {
             outcome.need_recompute = true;
             settings_applied = true;
@@ -1835,17 +1895,17 @@ pub(super) fn sync_dropbox_with(
     let covers = hanstat::covers::store().marks();
     let mut exported_revs: Vec<(String, String)> = Vec::new();
     let mut listed: Vec<_> = local_books.iter().collect();
-    if listed.len() > lan::MAX_BOOKS {
+    if listed.len() > lan::MAX_ALL_BOOKS {
         listed.sort_by_key(|(id, _)| {
             std::cmp::Reverse(reading_stats::left_at(id).map_or(0, |p| p.saved_ms_eff()))
         });
-        let left = listed.len() - lan::MAX_BOOKS;
+        let left = listed.len() - lan::MAX_ALL_BOOKS;
         outcome.warnings.push(format!(
             "Positions and notes of {} were left out: Dropbox sync has those of the {} books you opened last.",
             count(left, "book", "books"),
-            lan::MAX_BOOKS
+            lan::MAX_ALL_BOOKS
         ));
-        listed.truncate(lan::MAX_BOOKS);
+        listed.truncate(lan::MAX_ALL_BOOKS);
     }
     if prefs.places {
         for (id, (_, path)) in &listed {
@@ -1863,9 +1923,13 @@ pub(super) fn sync_dropbox_with(
         for (bid, rev) in &acked_revs {
             disk.acknowledge(bid, rev);
         }
+        for (bid, rev) in &same_revs {
+            disk.note_same(bid, rev);
+        }
         let place = |(id, _): &(&String, _)| Some(((*id).clone(), disk.get(id)?));
         listed.iter().filter_map(place).collect::<BTreeMap<_, _>>()
     })?;
+    let relay = Relay::load();
     for (id, (title, path)) in listed {
         let format = if path
             .extension()
@@ -1919,7 +1983,7 @@ pub(super) fn sync_dropbox_with(
                 Some(BookOptions {
                     encoding: inp.encoding,
                     language: inp.language,
-                    traditional: None,
+                    traditional: relay.traditional(id, opt_ts),
                     updated_at: opt_ts,
                 })
             } else {
@@ -2054,16 +2118,23 @@ pub(super) fn sync_dropbox_with(
             export_lastingtales_sync(&input.settings, ts.get("lastingtales"));
     }
     // Export new v3 Default-ON categories
-    if prefs.saved_words
-        && let Ok(sw) = crate::saved_words::export_sync()
-        && sw.any()
-    {
-        exported_settings.saved_words = Some(sw);
+    if prefs.saved_words {
+        match crate::saved_words::export_sync() {
+            Ok(sw) => exported_settings.saved_words = sw.any().then_some(sw),
+            Err(e) => {
+                let note = format!("Your saved words were not sent: {e}");
+                outcome.warnings.push(note);
+            }
+        }
     }
-    if prefs.comics
-        && let Ok(Some(comics)) = hanstat::comics::sync_out()
-    {
-        exported_settings.comics = Some(comics);
+    if prefs.comics {
+        match hanstat::comics::sync_out() {
+            Ok(comics) => exported_settings.comics = comics,
+            Err(e) => {
+                let note = format!("Your comics were not sent: {e}");
+                outcome.warnings.push(note);
+            }
+        }
     }
     if prefs.goal_history {
         let gh = reading_stats::export_goal_history_sync();
@@ -2145,9 +2216,6 @@ pub(super) fn sync_dropbox_with(
             ts.get("column_layout"),
         ));
     }
-    if prefs.dict_bundles {
-        exported_settings.dict_manifest = export_desktop_dict_manifest(ts.get("dict_manifest"));
-    }
     if prefs.tts_prefs {
         exported_settings.tts_prefs = Some(export_desktop_tts_prefs(ts.get("tts_prefs")));
     }
@@ -2158,12 +2226,6 @@ pub(super) fn sync_dropbox_with(
             exported_settings.book_style_ratings = Some(ratings);
         }
     }
-    if prefs.user_dict_overrides {
-        let ud = export_desktop_user_dict_overrides()?;
-        if ud.any() {
-            exported_settings.user_dict_overrides = Some(ud);
-        }
-    }
     if prefs.app_appearance {
         exported_settings.app_appearance = Some(export_desktop_app_appearance(
             &input.settings,
@@ -2171,10 +2233,24 @@ pub(super) fn sync_dropbox_with(
         ));
     }
     outcome.reflect_pending_settings(&mut exported_settings);
+    // These were read from their files just now, where a choice may be newer
+    // than this sync.
+    let live = SettingsSyncTimestamps::load();
+    for key in [
+        "dict_order",
+        "dict_enabled",
+        "tracker",
+        "anki_config",
+        "popup_settings",
+        "tts_prefs",
+    ] {
+        ts.adopt(key, live.get(key));
+    }
     exported_settings.updated_at = ts.0.updated_at;
+    relay.give(&mut exported_settings, &prefs);
 
     let exported_sessions = if prefs.sessions {
-        hanstat::reading_stats::export_sync_sessions()
+        hanstat::reading_stats::export_newest_sessions(lan::MAX_ALL_SESSIONS)
     } else {
         Vec::new()
     };
@@ -2366,7 +2442,7 @@ pub(super) fn sync_dropbox_with(
     let left_out = lan::clean_settings(&mut local_state.settings);
     if !left_out.is_empty() {
         outcome.warnings.push(format!(
-            "Settings that are not valid were not sent: {}.",
+            "Settings that are not valid or too long were not sent: {}.",
             left_out.join(", ")
         ));
     }
@@ -2376,7 +2452,8 @@ pub(super) fn sync_dropbox_with(
             "Refused to upload invalid Dropbox sync state: {reason}"
         ));
     }
-    let upload = dropbox::device_upload(&mut local_state)?;
+    let mut upload = dropbox::device_upload(&mut local_state)?;
+    outcome.warnings.append(&mut upload.left_out);
     if let Some(extra) = &upload.extra {
         client.put(&my_extra_path, extra)?;
     }

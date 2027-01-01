@@ -895,6 +895,8 @@ internal class LibraryMetadataStore(context: Context) {
             .put("read_min_count", p.minMeetings)
             .put("keep_series", p.keepSeries)
             .put("duchinese_out", p.duchineseOut != "nothing")
+            .put("duchinese_out_mode", p.duchineseOut)
+            .put("exact", true)
             .apply {
                 if (settingsUpdatedAt > 0L) put("settings_updated_at", settingsUpdatedAt)
                 if (excluded.length() > 0) put("excluded", excluded)
@@ -959,27 +961,37 @@ internal class LibraryMetadataStore(context: Context) {
                 }
             }
         }
+        val exact = merged.optBoolean("exact", false)
         val rawLookahead = merged.optInt("lookahead", -1)
         val mergedLookahead = when {
             rawLookahead < 0 -> cur.lookahead
-            rawLookahead <= 5 -> rawLookahead.toFloat()
+            !exact && rawLookahead <= 5 -> rawLookahead.toFloat()
             else -> (rawLookahead / 10f).coerceIn(0f, 5f)
         }
-        val mergedDuchineseOut = if (merged.has("duchinese_out")) {
-            if (merged.optBoolean("duchinese_out", false)) {
-                cur.duchineseOut.takeIf { it != "nothing" } ?: "articles"
-            } else {
-                "nothing"
+        val modeWire = merged.optString("duchinese_out_mode", "").trim().lowercase()
+        val mergedDuchineseOut = when {
+            modeWire in setOf("nothing", "articles", "courses", "all") -> modeWire
+            merged.has("duchinese_out") -> {
+                if (merged.optBoolean("duchinese_out", false)) {
+                    cur.duchineseOut.takeIf { it != "nothing" } ?: "articles"
+                } else {
+                    "nothing"
+                }
             }
-        } else {
-            cur.duchineseOut
+            else -> cur.duchineseOut
         }
+        val nextTargetPct = if (exact || merged.optInt("target_pct_tenths", 0) > 0) {
+            merged.optInt("target_pct_tenths", (cur.targetPercent * 10f).toInt()).coerceIn(0, 1000) / 10f
+        } else cur.targetPercent
+        val nextFixedWords = if (exact || merged.optInt("learn_words", 0) > 0) {
+            merged.optInt("learn_words", cur.fixedWordsCount).coerceAtLeast(0)
+        } else cur.fixedWordsCount
         val next = cur.copy(
             studyBeforeBook = if (mode.isNotEmpty()) mode == "study" else cur.studyBeforeBook,
             optimizeTotal = if (obj.isNotEmpty()) (obj == "total" || obj == "average") else cur.optimizeTotal,
             useFixedWords = merged.optInt("fixed_books", if (cur.useFixedWords) 1 else 0) != 0,
-            targetPercent = merged.optInt("target_pct_tenths", 0).takeIf { it > 0 }?.let { it / 10f } ?: cur.targetPercent,
-            fixedWordsCount = merged.optInt("learn_words", 0).takeIf { it > 0 } ?: cur.fixedWordsCount,
+            targetPercent = nextTargetPct,
+            fixedWordsCount = nextFixedWords,
             incidentalLearning = merged.optBoolean("incidental", cur.incidentalLearning),
             lookahead = mergedLookahead,
             retentionPercent = merged.optInt("read_percent", cur.retentionPercent).coerceIn(1, 100),

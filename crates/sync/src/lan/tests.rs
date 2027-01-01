@@ -495,7 +495,7 @@ fn compare_places_handles_backward_and_conflicts() {
         PlaceChange::Older
     );
 
-    // Divergent edit from an unrelated base is a conflict.
+    // Nobody knows which of two places without a time is the later one.
     let divergent = Place {
         locator: BookPosition {
             spine: 4,
@@ -511,6 +511,103 @@ fn compare_places_handles_backward_and_conflicts() {
     assert_eq!(
         compare_places(Some(&local), &divergent),
         PlaceChange::Conflict
+    );
+}
+
+#[test]
+fn the_later_of_two_places_read_apart_wins_on_both_devices() {
+    let place = |rev: char, spine: u32, source: u32, updated_at: u64| Place {
+        locator: BookPosition { spine, source },
+        revision: id(rev),
+        base: None,
+        passage: None,
+        history: Vec::new(),
+        updated_at,
+        finished: false,
+    };
+    let (phone, desk) = (place('1', 3, 500, 1_000), place('2', 9, 20, 2_000));
+    assert_eq!(compare_places(Some(&phone), &desk), PlaceChange::Apply);
+    assert_eq!(compare_places(Some(&desk), &phone), PlaceChange::Older);
+    // Opened for a look only, and later: that isn't where the reader is.
+    let looked = place('3', 0, 0, 9_000);
+    assert_eq!(compare_places(Some(&phone), &looked), PlaceChange::Older);
+    assert_eq!(compare_places(Some(&looked), &phone), PlaceChange::Apply);
+    // Back to the start from the shared place is meant, and the time doesn't
+    // count: one device read on from what the other has.
+    let mut back = place('4', 0, 0, 500);
+    back.history.push(phone.revision.clone());
+    assert_eq!(compare_places(Some(&phone), &back), PlaceChange::Apply);
+    let same_time = place('5', 4, 1, 1_000);
+    assert_eq!(
+        compare_places(Some(&phone), &same_time),
+        PlaceChange::Conflict
+    );
+
+    // The phone goes to the computer's place and can go back to its own.
+    let book = id('b');
+    let left = |from: &Place, to: &Place, at: u64| {
+        LeftPlace::of(Some(from), to, (&book, "雾渡"), "Desk", at)
+    };
+    assert!(left(&phone, &back, 1).is_none(), "nothing was left behind");
+    assert!(left(&looked, &desk, 1).is_none());
+    assert!(
+        left(&phone, &place('6', 3, 600, 3_000), 1).is_none(),
+        "near"
+    );
+    let mut places = LeftPlaces::default();
+    places.add(left(&phone, &desk, 5).unwrap());
+    places.add(left(&phone, &place('7', 11, 0, 4_000), 6).unwrap());
+    assert_eq!((places.0.len(), places.0[0].chapter), (1, 12));
+    places.prune(40 * 86_400_000);
+    assert!(places.0.is_empty());
+}
+
+#[test]
+fn long_notes_arrive_whole_and_older_versions_get_their_start() {
+    let note = "注".repeat(3_000);
+    let whole = SavedItem {
+        id: "n1".into(),
+        spine: 0,
+        start: 1,
+        end: 9,
+        passage: Some(format!("{note}文")),
+        note: note.clone(),
+        updated_at: 7,
+    };
+    let json = serde_json::to_value(&whole).unwrap();
+    // All that an older version reads.
+    assert!(json["note"].as_str().unwrap().len() <= 4096);
+    assert!(json["passage"].as_str().unwrap().len() <= 4096);
+    assert_eq!(
+        serde_json::from_value::<SavedItem>(json.clone()).unwrap(),
+        whole
+    );
+    let mut old = json;
+    for rest in ["note_rest", "passage_rest"] {
+        old.as_object_mut().unwrap().remove(rest);
+    }
+    let cut: SavedItem = serde_json::from_value(old).unwrap();
+    let mut here = vec![cut.clone()];
+    assert!(merge_saved_items(
+        &mut here,
+        std::slice::from_ref(&whole),
+        None
+    ));
+    assert_eq!(here, [whole]);
+    assert!(!merge_saved_items(&mut here, &[cut], None));
+
+    let columns = CustomColumnsSync {
+        values: BTreeMap::from([(
+            id('b'),
+            BTreeMap::from([("c".into(), note.clone()), ("d".into(), "x".into())]),
+        )]),
+        ..Default::default()
+    };
+    let json = serde_json::to_value(&columns).unwrap();
+    assert!(json["values"][id('b')]["c"].as_str().unwrap().len() <= 4096);
+    assert_eq!(
+        serde_json::from_value::<CustomColumnsSync>(json).unwrap(),
+        columns
     );
 }
 
@@ -1851,8 +1948,16 @@ fn too_much_of_one_setting_does_not_stop_the_others() {
         ..Default::default()
     };
     assert!(validate_settings(&s).is_err());
-    let left_out = clean_settings(&mut s);
-    assert_eq!(left_out, ["tts prefs"]);
+    // This version has room for all of it, older ones for less.
+    let mut now = s.clone();
+    assert_eq!(clean_settings(&mut now), ["tts prefs"]);
+    assert_eq!(now.vocabulary.unwrap().lists.len(), 3);
+    assert_eq!(now.book_style_ratings.unwrap().books.len(), 800);
+    let left_out = clean_settings_for(&mut s, WordLimits::OLD);
+    assert_eq!(
+        left_out,
+        ["the word list “200000” (too many words)", "tts prefs"]
+    );
     validate_settings(&s).unwrap();
     assert_eq!((s.skip_hapax, s.form_factor), (Some(true), None));
     let vocabulary = s.vocabulary.unwrap();
@@ -1860,7 +1965,7 @@ fn too_much_of_one_setting_does_not_stop_the_others() {
     let lists: Vec<&str> = vocabulary.lists.iter().map(|l| l.name.as_str()).collect();
     assert_eq!(lists, ["100000", "10"]);
     let ratings = s.book_style_ratings.unwrap().books;
-    // The newest, as many as older versions take.
+    // The newest.
     assert_eq!(ratings.len(), 500);
     assert!(ratings.values().all(|r| r.updated_at >= 300));
 

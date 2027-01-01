@@ -100,7 +100,7 @@ pub fn merge_backup(
         store,
         applied,
         &PeerSyncPrefs::default(),
-        &[],
+        ("a backup", &[]),
         &offers,
         &expected,
         &mut out,

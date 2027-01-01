@@ -31,19 +31,75 @@ pub fn canonical_column_key(kind: &str, name: &str) -> String {
     format!("{norm_kind}|{}", name.trim().to_lowercase())
 }
 
+type Cells<V> = BTreeMap<String, BTreeMap<String, V>>;
+
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(default)]
+#[serde(from = "CustomColumnsWire", into = "CustomColumnsWire")]
 pub struct CustomColumnsSync {
     pub columns: Vec<CustomColumnDefSync>,
     /// Book SHA-256 id -> (column id -> serialized string value).
-    pub values: BTreeMap<String, BTreeMap<String, String>>,
+    pub values: Cells<String>,
     /// Book SHA-256 id -> (column id -> Unix milliseconds when that cell was last edited or cleared).
     /// A timestamp present here with no matching entry in `values` represents a cleared cell.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub updated: BTreeMap<String, BTreeMap<String, u64>>,
+    pub updated: Cells<u64>,
     /// Canonical column key (`canonical_column_key`) -> Unix milliseconds when deleted.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub deleted_columns: BTreeMap<String, u64>,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+struct CustomColumnsWire {
+    columns: Vec<CustomColumnDefSync>,
+    values: Cells<String>,
+    /// The rest of long values.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    value_rests: Cells<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    updated: Cells<u64>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    deleted_columns: BTreeMap<String, u64>,
+}
+
+impl From<CustomColumnsWire> for CustomColumnsSync {
+    fn from(mut w: CustomColumnsWire) -> Self {
+        for (book, rests) in w.value_rests {
+            for (column, rest) in rests {
+                let row = w.values.get_mut(&book);
+                if let Some(value) = row.and_then(|r| r.get_mut(&column)) {
+                    value.push_str(&rest);
+                }
+            }
+        }
+        Self {
+            columns: w.columns,
+            values: w.values,
+            updated: w.updated,
+            deleted_columns: w.deleted_columns,
+        }
+    }
+}
+
+impl From<CustomColumnsSync> for CustomColumnsWire {
+    fn from(mut c: CustomColumnsSync) -> Self {
+        let mut value_rests = Cells::<String>::new();
+        for (book, row) in &mut c.values {
+            for (column, value) in row {
+                if value.len() > OLD_TEXT_BYTES {
+                    let (start, rest) = split_text(std::mem::take(value));
+                    *value = start;
+                    let rests = value_rests.entry(book.clone()).or_default();
+                    rests.insert(column.clone(), rest);
+                }
+            }
+        }
+        Self {
+            columns: c.columns,
+            values: c.values,
+            value_rests,
+            updated: c.updated,
+            deleted_columns: c.deleted_columns,
+        }
+    }
 }
 
 /// LWW merge decision for one custom column cell.

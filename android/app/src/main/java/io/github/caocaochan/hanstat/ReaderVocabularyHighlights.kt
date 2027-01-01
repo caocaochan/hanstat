@@ -1,5 +1,6 @@
 package io.github.caocaochan.hanstat
 
+import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -78,18 +79,28 @@ internal fun loadVocabAnkiMarks(prefs: SharedPreferences): Set<VocabularyMark> {
         .toSet()
 }
 
-internal fun saveVocabAnkiMarks(prefs: SharedPreferences, marks: Set<VocabularyMark>) {
+internal fun saveVocabAnkiMarks(prefs: SharedPreferences, marks: Set<VocabularyMark>, context: Context? = null) {
+    val prev = loadVocabAnkiMarks(prefs)
     prefs.edit { putString("vocab_anki_marks", marks.joinToString(",") { it.name }) }
+    if (context != null && marks != prev) {
+        SyncHooks.touchSettingTs(context, "reader_prefs")
+    }
 }
 
 internal fun saveVocabHighlightPrefs(
     prefs: SharedPreferences,
     mode: VocabularyHighlightMode,
     decoration: VocabularyDecoration,
+    context: Context? = null,
 ) {
+    val prevMode = loadVocabHighlightMode(prefs)
+    val prevDec = loadVocabHighlightDecoration(prefs)
     prefs.edit {
         putString("vocab_highlight_mode", mode.name)
         putString("vocab_highlight_decoration", decoration.name)
+    }
+    if (context != null && (mode != prevMode || decoration != prevDec)) {
+        SyncHooks.touchSettingTs(context, "reader_prefs")
     }
 }
 

@@ -242,6 +242,7 @@ impl YeduApp {
             style: "classic".to_owned(),
             quote_font: self.quote_font_name.clone(),
             title_font: self.quote_title_font_name.clone(),
+            show_author: (self.reader_prefs.quote_prefs.as_ref()).and_then(|q| q.show_author),
             show_chapter: self.quote_show_chapter,
             show_date: self.quote_show_date,
             show_seal: self.quote_show_seal,
@@ -269,13 +270,18 @@ impl YeduApp {
         } else {
             self.quote_vertical
         };
+        let quote_font_path = self.resolve_quote_font_path(self.quote_font_name.as_deref());
+        let title_font_path = match self.quote_title_font_name.as_deref() {
+            Some(hanstat_sync::lan::QUOTE_TITLE_SAME) => quote_font_path.clone(),
+            other => self.resolve_quote_font_path(other),
+        };
         QuoteOptions {
             vertical,
             author: self.quote_author_input.read(cx).value.trim().to_owned(),
             date: self.quote_date_input.read(cx).value.trim().to_owned(),
             use_sans: self.quote_use_sans,
-            quote_font_path: self.resolve_quote_font_path(self.quote_font_name.as_deref()),
-            title_font_path: self.resolve_quote_font_path(self.quote_title_font_name.as_deref()),
+            quote_font_path,
+            title_font_path,
             show_chapter: self.quote_show_chapter,
             show_date: self.quote_show_date,
             show_seal: self.quote_show_seal,

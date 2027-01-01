@@ -21,9 +21,13 @@ pub(super) fn export_dictionary_config() -> Option<DictionaryConfig> {
             }
         }
     }
-    (!ordered_titles.is_empty()).then_some(DictionaryConfig {
-        ordered_titles,
-        enabled_titles,
+    (!ordered_titles.is_empty()).then(|| {
+        let mut cfg = DictionaryConfig {
+            ordered_titles,
+            enabled_titles,
+        };
+        Relay::load().give_dictionaries(&mut cfg);
+        cfg
     })
 }
 
@@ -32,6 +36,7 @@ pub(super) fn apply_dictionary_config(
     apply_order: bool,
     apply_enabled: bool,
 ) -> Result<(), String> {
+    Relay::update(|relay| relay.take_dictionaries(cfg, apply_order, apply_enabled))?;
     let root = hanstat::dict::root();
     hanstat::dict::manage::apply_synced_config(
         &root,
@@ -864,25 +869,33 @@ pub(super) struct ReadingPlanMarksFile {
     pub(super) reinforce: BTreeMap<String, lan::ReinforceMark>,
 }
 
+/// The name of an enum's value as its settings file writes it.
+fn serde_name<T: Serialize>(value: &T) -> String {
+    match serde_json::to_value(value) {
+        Ok(serde_json::Value::String(name)) => name,
+        _ => String::new(),
+    }
+}
+
+fn from_serde_name<T: serde::de::DeserializeOwned>(name: &str) -> Option<T> {
+    let name = name.trim();
+    if name.is_empty() {
+        return None;
+    }
+    serde_json::from_value(serde_json::Value::String(name.to_owned())).ok()
+}
+
 pub(super) fn reading_plan_marks_path() -> PathBuf {
     hanstat::models::app_dir().join("reading-plan-marks.json")
 }
 
 pub(super) fn load_reading_plan_marks() -> ReadingPlanMarksFile {
-    std::fs::read_to_string(reading_plan_marks_path())
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    hanstat::saver::load_json(&reading_plan_marks_path()).unwrap_or_default()
 }
 
-pub(super) fn save_reading_plan_marks(m: &ReadingPlanMarksFile) {
-    let p = reading_plan_marks_path();
-    if let Some(d) = p.parent() {
-        let _ = std::fs::create_dir_all(d);
-    }
-    if let Ok(json) = serde_json::to_string_pretty(m) {
-        let _ = std::fs::write(&p, json);
-    }
+pub(super) fn save_reading_plan_marks(m: &ReadingPlanMarksFile) -> Result<(), String> {
+    let json = serde_json::to_vec_pretty(m).map_err(|e| e.to_string())?;
+    hanstat::saver::write(&reading_plan_marks_path(), json)
 }
 
 pub(super) fn export_desktop_reading_plan(
@@ -949,7 +962,7 @@ pub(super) fn export_desktop_reading_plan(
         }
     }
     if marks_dirty {
-        save_reading_plan_marks(&marks);
+        let _ = save_reading_plan_marks(&marks);
     }
     let mut orders = lan::ReadingPlanSync {
         manual_order: marks.manual_order,
@@ -979,6 +992,8 @@ pub(super) fn export_desktop_reading_plan(
         read_min_count: p.read_min_count,
         keep_series: p.keep_series,
         duchinese_out: p.duchinese_out != hanstat::plan::DuChineseOut::Nothing,
+        duchinese_out_mode: serde_name(&p.duchinese_out),
+        exact: true,
         settings_updated_at: SettingsSyncTimestamps::load().get("reading_plan"),
         excluded,
         excluded_by_lang: marks.excluded_by_lang,
@@ -1026,16 +1041,16 @@ pub(super) fn merge_desktop_reading_plan(
         };
     }
     p.fixed = local.fixed_books != 0;
-    if local.target_pct_tenths > 0 {
+    if local.exact || local.target_pct_tenths > 0 {
         p.target = f64::from(local.target_pct_tenths) / 10.0;
     }
-    if local.learn_words > 0 {
+    if local.exact || local.learn_words > 0 {
         p.learn = local.learn_words as usize;
     }
     p.incidental_on = local.incidental;
     // `lookahead` is encoded in tenths (0..=50 -> 0.0..=5.0x) on v4, or legacy 0..=5 integers.
-    if local.lookahead > 0 {
-        p.lookahead = if local.lookahead <= 5 {
+    if local.exact || local.lookahead > 0 {
+        p.lookahead = if !local.exact && local.lookahead <= 5 {
             local.lookahead as f32
         } else {
             (local.lookahead as f32 / 10.0).clamp(0.0, 5.0)
@@ -1044,7 +1059,9 @@ pub(super) fn merge_desktop_reading_plan(
     p.read_percent = local.read_percent.clamp(1, 100);
     p.read_min_count = local.read_min_count.max(1);
     p.keep_series = local.keep_series;
-    p.duchinese_out = if local.duchinese_out {
+    p.duchinese_out = if let Some(mode) = from_serde_name(&local.duchinese_out_mode) {
+        mode
+    } else if local.duchinese_out {
         hanstat::plan::DuChineseOut::Articles
     } else {
         hanstat::plan::DuChineseOut::Nothing
@@ -1071,17 +1088,18 @@ pub(super) fn merge_desktop_reading_plan(
             p.left_out.retain(|x| x != bid);
         }
     }
+    // The plan first: a mark without its book left out would read as taken back here.
+    p.save()?;
     save_reading_plan_marks(&ReadingPlanMarksFile {
         excluded_by_lang: local.excluded_by_lang.clone(),
         manual_order: local.manual_order.clone(),
         reinforce: local.reinforce.clone(),
-    });
+    })?;
     if local.settings_updated_at > 0 {
         let mut ts = SettingsSyncTimestamps::load();
         ts.adopt("reading_plan", local.settings_updated_at);
         ts.merge_and_save();
     }
-    p.save()?;
     Ok(true)
 }
 
@@ -1092,21 +1110,15 @@ pub(super) fn catalogue_sync_cache_path() -> PathBuf {
 pub(super) fn save_desktop_catalogue_registry(
     reg: &lan::CatalogueRegistrySync,
 ) -> Result<(), String> {
-    let p = catalogue_sync_cache_path();
-    if let Some(d) = p.parent() {
-        let _ = std::fs::create_dir_all(d);
-    }
-    let json = serde_json::to_string_pretty(reg).map_err(|e| e.to_string())?;
-    std::fs::write(&p, json).map_err(|e| e.to_string())
+    let json = serde_json::to_vec_pretty(reg).map_err(|e| e.to_string())?;
+    hanstat::saver::write(&catalogue_sync_cache_path(), json)
 }
 
 pub(super) fn load_desktop_catalogue_registry(
     local_books: &BTreeMap<String, (String, PathBuf)>,
 ) -> lan::CatalogueRegistrySync {
-    let mut reg: lan::CatalogueRegistrySync = std::fs::read_to_string(catalogue_sync_cache_path())
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
+    let mut reg: lan::CatalogueRegistrySync =
+        hanstat::saver::load_json(&catalogue_sync_cache_path()).unwrap_or_default();
     let mut installed = lan::CatalogueRegistrySync::default();
     let dc = hanstat::duchinese_core::store::Records::load();
     for rec in &dc.books {
@@ -1406,9 +1418,51 @@ pub(super) fn apply_desktop_anki_config(incoming: &lan::AnkiSyncConfig) -> Resul
     }
     anki_changed |= apply_anki_sources(&mut anki_s, incoming);
     if anki_changed {
-        let _ = anki_s.save();
+        anki_s.save()?;
     }
     Ok(popup_changed || anki_changed)
+}
+
+type Rgb = [u8; 3];
+
+/// The pitch and gender colours that the settings offer besides the theme's.
+pub(super) const PITCH_PASTEL: [Rgb; 4] = [
+    [137, 180, 250],
+    [243, 139, 168],
+    [250, 179, 135],
+    [166, 227, 161],
+];
+pub(super) const PITCH_BRIGHT: [Rgb; 4] =
+    [[38, 139, 210], [220, 50, 47], [230, 140, 30], [46, 160, 67]];
+pub(super) const GENDER_PASTEL: [Rgb; 3] = [[116, 168, 232], [232, 128, 148], [122, 198, 144]];
+pub(super) const GENDER_BRIGHT: [Rgb; 3] = [[37, 99, 235], [220, 38, 38], [22, 163, 74]];
+
+/// Empty for colours that are none of these.
+pub(super) fn palette_name<const N: usize>(
+    colors: Option<[Rgb; N]>,
+    pastel: [Rgb; N],
+    bright: [Rgb; N],
+) -> &'static str {
+    match colors {
+        None => "theme",
+        Some(c) if c == pastel => "pastel",
+        Some(c) if c == bright => "bright",
+        Some(_) => "",
+    }
+}
+
+/// `None` for a name that is none of these.
+pub(super) fn palette_colors<const N: usize>(
+    name: &str,
+    pastel: [Rgb; N],
+    bright: [Rgb; N],
+) -> Option<Option<[Rgb; N]>> {
+    match name {
+        "theme" => Some(None),
+        "pastel" => Some(Some(pastel)),
+        "bright" => Some(Some(bright)),
+        _ => None,
+    }
 }
 
 pub(super) fn export_desktop_popup_settings(updated_at: u64) -> lan::PopupSyncSettings {
@@ -1422,11 +1476,18 @@ pub(super) fn export_desktop_popup_settings(updated_at: u64) -> lan::PopupSyncSe
         })
         .unwrap_or_default();
     let dict_root = hanstat::dict::root();
-    let collapsed_dicts: Vec<String> = hanstat::dict::manage::list(&dict_root)
-        .into_iter()
-        .filter(|(entry, _)| entry.collapsed)
-        .filter_map(|(_, meta)| meta.map(|m| m.title))
-        .collect();
+    let mut collapsed_dicts = Vec::new();
+    let mut here = HashSet::new();
+    for (entry, meta) in hanstat::dict::manage::list(&dict_root) {
+        let Some(meta) = meta else { continue };
+        here.insert(lan::dict_title_key(&meta.title).to_owned());
+        if entry.collapsed {
+            collapsed_dicts.push(meta.title);
+        }
+    }
+    Relay::load().give_collapsed(&mut collapsed_dicts, |t| {
+        here.contains(lan::dict_title_key(t))
+    });
     lan::PopupSyncSettings {
         show_counts: p.show_counts,
         show_lookups: p.show_lookups,
@@ -1444,7 +1505,9 @@ pub(super) fn export_desktop_popup_settings(updated_at: u64) -> lan::PopupSyncSe
         gender_colors_word: Some(p.gender_colors_word),
         pitch_colors: p.pitch_colors,
         gender_colors: p.gender_colors,
-        gender_palette: p.gender_palette,
+        gender_palette: palette_name(p.custom_gender_colors, GENDER_PASTEL, GENDER_BRIGHT)
+            .to_owned(),
+        pitch_palette: palette_name(p.custom_pitch_colors, PITCH_PASTEL, PITCH_BRIGHT).to_owned(),
         popup_theme_id: p.popup_theme,
         freq_sort_dict: p.freq_sort.unwrap_or_default(),
         collapsed_dicts,
@@ -1486,9 +1549,11 @@ pub(super) fn apply_desktop_popup_settings(incoming: &lan::PopupSyncSettings) ->
         set_if!(p.gender_colors_word, on);
     }
     set_if!(p.gender_colors, incoming.gender_colors);
-    if !incoming.gender_palette.is_empty() && p.gender_palette != incoming.gender_palette {
-        p.gender_palette = incoming.gender_palette.clone();
-        changed = true;
+    if let Some(colors) = palette_colors(&incoming.gender_palette, GENDER_PASTEL, GENDER_BRIGHT) {
+        set_if!(p.custom_gender_colors, colors);
+    }
+    if let Some(colors) = palette_colors(&incoming.pitch_palette, PITCH_PASTEL, PITCH_BRIGHT) {
+        set_if!(p.custom_pitch_colors, colors);
     }
     if !incoming.popup_theme_id.is_empty() && p.popup_theme != incoming.popup_theme_id {
         p.popup_theme = incoming.popup_theme_id.clone();
@@ -1537,8 +1602,10 @@ pub(super) fn apply_desktop_popup_settings(incoming: &lan::PopupSyncSettings) ->
         .map(|t| lan::dict_title_key(t).to_owned())
         .collect();
     let dict_root = hanstat::dict::root();
+    let mut here = HashSet::new();
     for (entry, meta) in hanstat::dict::manage::list(&dict_root) {
         if let Some(m) = meta {
+            here.insert(lan::dict_title_key(&m.title).to_owned());
             let want = collapsed_keys.contains(lan::dict_title_key(&m.title));
             if entry.collapsed != want {
                 let _ = hanstat::dict::manage::set_collapsed(&dict_root, &entry.id, want);
@@ -1546,6 +1613,11 @@ pub(super) fn apply_desktop_popup_settings(incoming: &lan::PopupSyncSettings) ->
             }
         }
     }
+    let _ = Relay::update(|relay| {
+        relay.take_collapsed(&incoming.collapsed_dicts, |t| {
+            here.contains(lan::dict_title_key(t))
+        });
+    });
     if changed {
         p.save_from_sync();
     }
@@ -1569,6 +1641,9 @@ pub(super) fn export_desktop_mascot_sound(
         in_reader: settings.mascot_in_reader,
         night_start_hour: (settings.mascot_night / 60).min(23) as u8,
         night_end_hour: (settings.mascot_night_end / 60).min(23) as u8,
+        night_start_mins: Some(settings.mascot_night.min(1439)),
+        night_end_mins: Some(settings.mascot_night_end.min(1439)),
+        shuffle_every: Some(settings.mascot_shuffle_every),
         goal_sound_name,
         updated_at,
     }
@@ -1696,8 +1771,13 @@ pub fn apply_desktop_mascot_sound(
     }
     settings.mascot_shuffle = ms.shuffle;
     settings.mascot_in_reader = ms.in_reader;
-    settings.mascot_night = u16::from(ms.night_start_hour.min(23)) * 60;
-    settings.mascot_night_end = u16::from(ms.night_end_hour.min(23)) * 60;
+    let minutes =
+        |exact: Option<u16>, hour: u8| exact.map_or(u16::from(hour.min(23)) * 60, |m| m.min(1439));
+    settings.mascot_night = minutes(ms.night_start_mins, ms.night_start_hour);
+    settings.mascot_night_end = minutes(ms.night_end_mins, ms.night_end_hour);
+    if let Some(every) = ms.shuffle_every {
+        settings.mascot_shuffle_every = every;
+    }
     true
 }
 
@@ -1767,56 +1847,155 @@ pub fn apply_desktop_column_layout(cols: &mut Columns, cl: &lan::ColumnLayoutSyn
     changed
 }
 
+/// The synced form of the saved options of quote pictures.
+fn quote_out(q: &crate::reader_state::SavedQuotePrefs) -> lan::QuoteSync {
+    lan::QuoteSync {
+        layout: match q.ratio.as_str() {
+            "horizontal" => "landscape",
+            "square" => "square",
+            _ => "portrait",
+        }
+        .to_owned(),
+        direction: q.direction.clone(),
+        theme: q.theme.clone(),
+        quote_font: q.quote_font.clone().unwrap_or_default(),
+        title_font: q.title_font.clone().unwrap_or_default(),
+        show_author: q.show_author,
+        show_chapter: Some(q.show_chapter),
+        show_date: Some(q.show_date),
+        show_seal: Some(q.show_seal),
+    }
+}
+
+fn quote_in(q: &lan::QuoteSync, own: &mut crate::reader_state::SavedQuotePrefs) {
+    match q.layout.as_str() {
+        "landscape" => own.ratio = "horizontal".to_owned(),
+        "portrait" | "square" => own.ratio.clone_from(&q.layout),
+        _ => {}
+    }
+    if !q.direction.is_empty() {
+        own.direction.clone_from(&q.direction);
+    }
+    if !q.theme.is_empty() {
+        own.theme.clone_from(&q.theme);
+    }
+    let font = |f: &String| (!f.trim().is_empty()).then(|| f.clone());
+    own.quote_font = font(&q.quote_font);
+    own.title_font = font(&q.title_font);
+    own.show_author = q.show_author.or(own.show_author);
+    own.show_chapter = q.show_chapter.unwrap_or(own.show_chapter);
+    own.show_date = q.show_date.unwrap_or(own.show_date);
+    own.show_seal = q.show_seal.unwrap_or(own.show_seal);
+}
+
+/// `json` over `own`, field by field: a phone may not know all of them.
+/// Adds what another device keeps per book to `own`: theirs counts where both
+/// have something. Phones up to 2027.01.01.01 put the encoding behind the id.
+fn merge_vn_books(own: Option<&serde_json::Value>, new: serde_json::Value) -> serde_json::Value {
+    let serde_json::Value::Object(new) = new else {
+        return new;
+    };
+    let mut all = own
+        .and_then(|own| own.as_object())
+        .cloned()
+        .unwrap_or_default();
+    let plain = |key: &str| -> Option<String> {
+        let (id, rest) = key.split_at_checked(64)?;
+        let behind = rest.strip_prefix('/')?;
+        let rest = behind.find(':').map_or("", |at| &behind[at..]);
+        lan::is_book_id(id).then(|| format!("{id}{rest}"))
+    };
+    let (old, now): (Vec<_>, Vec<_>) = new.into_iter().partition(|(key, _)| plain(key).is_some());
+    for (key, value) in old {
+        all.insert(plain(&key).unwrap_or(key), value);
+    }
+    all.extend(now);
+    serde_json::Value::Object(all)
+}
+
+pub(super) fn merge_vn(own: &mut crate::vn::VnSettings, json: &str) {
+    let (Ok(serde_json::Value::Object(mut all)), Ok(serde_json::Value::Object(new))) =
+        (serde_json::to_value(&*own), serde_json::from_str(json))
+    else {
+        return;
+    };
+    for (key, mut value) in new {
+        if matches!(key.as_str(), "book_backgrounds" | "gate_positions") {
+            value = merge_vn_books(all.get(&key), value);
+        }
+        let old = all.insert(key.clone(), value);
+        match serde_json::from_value(serde_json::Value::Object(all.clone())) {
+            Ok(vn) => *own = vn,
+            Err(_) => {
+                match old {
+                    Some(old) => all.insert(key, old),
+                    None => all.remove(&key),
+                };
+            }
+        }
+    }
+}
+
 pub fn export_desktop_reader_prefs(
     reader: &LanReaderState,
     updated_at: u64,
 ) -> lan::ReaderLearningSync {
+    export_reader_learning_from_prefs(&reader.prefs, updated_at)
+}
+
+pub(super) fn export_reader_learning_from_prefs(
+    prefs: &ReaderPrefs,
+    updated_at: u64,
+) -> lan::ReaderLearningSync {
     let mut lang_fonts = BTreeMap::new();
+    let mut default_fonts = Vec::new();
     for (key, val) in [
-        ("serif", &reader.prefs.serif),
-        ("sans", &reader.prefs.sans),
-        ("kai", &reader.prefs.kai),
-        ("ko_serif", &reader.prefs.ko_serif),
-        ("ko_sans", &reader.prefs.ko_sans),
-        ("ja_serif", &reader.prefs.ja_serif),
-        ("ja_sans", &reader.prefs.ja_sans),
-        ("ja_kai", &reader.prefs.ja_kai),
-        ("latin_serif", &reader.prefs.latin_serif),
-        ("latin_sans", &reader.prefs.latin_sans),
+        ("serif", &prefs.serif),
+        ("sans", &prefs.sans),
+        ("kai", &prefs.kai),
+        ("zh_hant_serif", &prefs.zh_hant_serif),
+        ("zh_hant_sans", &prefs.zh_hant_sans),
+        ("zh_hant_kai", &prefs.zh_hant_kai),
+        ("ko_serif", &prefs.ko_serif),
+        ("ko_sans", &prefs.ko_sans),
+        ("ja_serif", &prefs.ja_serif),
+        ("ja_sans", &prefs.ja_sans),
+        ("ja_kai", &prefs.ja_kai),
+        ("latin_serif", &prefs.latin_serif),
+        ("latin_sans", &prefs.latin_sans),
     ] {
         if let Some(f) = val.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             lang_fonts.insert(key.to_owned(), f.to_owned());
+        } else {
+            default_fonts.push(key.to_owned());
         }
     }
-    let ja_furigana = reader
-        .prefs
+    let ja_furigana = prefs
         .extra
         .get("ja_furigana")
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_owned();
-    let word_highlights = reader
-        .prefs
+    let word_highlights = prefs
         .extra
         .get("marks")
         .and_then(|v| v.get("mode"))
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_owned();
-    let layout_ja = reader
-        .prefs
+    let layout_ja = prefs
         .extra
         .get("layout_ja")
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_owned();
-    let bottom_bar = serde_json::to_string(&reader.prefs.bottom_bar).unwrap_or_default();
-    let vn_settings_json = serde_json::to_string(&reader.prefs.vn).unwrap_or_default();
-    let translation_target = serde_json::to_string(&reader.prefs.translation_target)
+    let bottom_bar = serde_json::to_string(&prefs.bottom_bar).unwrap_or_default();
+    let vn_settings_json = serde_json::to_string(&prefs.vn).unwrap_or_default();
+    let translation_target = serde_json::to_string(&prefs.translation_target)
         .unwrap_or_default()
         .trim_matches('"')
         .to_owned();
-    let ko_breaks = serde_json::to_string(&reader.prefs.ko_breaks)
+    let ko_breaks = serde_json::to_string(&prefs.ko_breaks)
         .unwrap_or_default()
         .trim_matches('"')
         .to_owned();
@@ -1824,20 +2003,91 @@ pub fn export_desktop_reader_prefs(
         ja_furigana,
         word_highlights,
         bottom_bar,
-        official_forms: reader.prefs.official_forms,
+        official_forms: prefs.official_forms,
         translation_target,
         layout_ja,
         vn_settings_json,
         lang_fonts,
-        latin_hyphenation: reader.prefs.latin_hyphenation
+        default_fonts,
+        hyphenation: serde_name(&prefs.latin_hyphenation),
+        latin_hyphenation: prefs.latin_hyphenation
             != hanstat_reading_core::typeset::HyphenationMode::Off,
-        latin_optical_margins: reader.prefs.latin_optical_margins,
-        squeeze_punct: reader.prefs.squeeze_punct,
-        latin_gap: reader.prefs.latin_gap,
+        latin_optical_margins: prefs.latin_optical_margins,
+        squeeze_punct: prefs.squeeze_punct,
+        latin_gap: prefs.latin_gap,
         ko_breaks,
-        ko_indent: reader.prefs.ko_indent != hanstat_reading_core::typeset::KoIndent::None,
+        ko_indent: prefs.ko_indent != hanstat_reading_core::typeset::KoIndent::None,
+        ko_indent_mode: serde_name(&prefs.ko_indent),
+        show_ruby: Some(prefs.show_ruby),
+        highlight_underline: Some(prefs.highlight_underline),
+        highlight_statuses: Some(
+            (0..)
+                .zip(lan::HIGHLIGHT_STATUSES)
+                .filter(|(bit, _)| prefs.highlight_statuses & (1 << bit) != 0)
+                .map(|(_, name)| name.to_owned())
+                .collect(),
+        ),
+        quote: prefs.quote_prefs.as_ref().map(quote_out),
         updated_at,
     }
+}
+
+fn normalized_view_mode(prefs: &ReaderPrefs) -> &'static str {
+    match prefs.extra.get("view_mode").and_then(|v| v.as_str()) {
+        Some("Scroll" | "scroll") => "Scroll",
+        Some("VisualNovel" | "visual_novel") => "VisualNovel",
+        _ => "Pages",
+    }
+}
+
+fn normalized_reader_learning(prefs: &ReaderPrefs) -> lan::ReaderLearningSync {
+    let mut out = export_reader_learning_from_prefs(prefs, 0);
+    if out.ja_furigana.trim().is_empty() {
+        out.ja_furigana = crate::reader_state::FuriganaMode::from_pref(None)
+            .pref_str()
+            .to_owned();
+    }
+    if out.word_highlights.trim().is_empty() {
+        out.word_highlights = "Off".to_owned();
+    }
+    if out.layout_ja.trim().is_empty() {
+        out.layout_ja = "Vertical".to_owned();
+    }
+    out
+}
+
+/// Which sync setting categories changed between `old` (loaded from disk) and `new`.
+pub fn changed_reader_settings(old: &ReaderPrefs, new: &ReaderPrefs) -> Vec<&'static str> {
+    let mut keys = Vec::new();
+    if old.theme != new.theme {
+        keys.push("theme");
+    }
+    let dir_changed = old.vertical != new.vertical
+        || old.spread != new.spread
+        || normalized_view_mode(old) != normalized_view_mode(new);
+    if dir_changed {
+        keys.push("direction");
+    }
+    let approx_opt = |a: Option<f32>, b: Option<f32>| match (a, b) {
+        (Some(x), Some(y)) => (x - y).abs() <= 0.001,
+        (None, None) => true,
+        _ => false,
+    };
+    let typo_changed = old.sans_default != new.sans_default
+        || (old.size - new.size).abs() > 0.01
+        || (old.line_spacing - new.line_spacing).abs() > 0.001
+        || !approx_opt(old.paragraph_spacing, new.paragraph_spacing)
+        || (old.margins - new.margins).abs() > 0.001;
+    if typo_changed {
+        keys.push("typography");
+    }
+    if dir_changed || typo_changed {
+        keys.push("layout:desktop");
+    }
+    if normalized_reader_learning(old) != normalized_reader_learning(new) {
+        keys.push("reader_prefs");
+    }
+    keys
 }
 
 pub fn apply_reader_learning_to_prefs(prefs: &mut ReaderPrefs, rp: &lan::ReaderLearningSync) {
@@ -1870,10 +2120,21 @@ pub fn apply_reader_learning_to_prefs(prefs: &mut ReaderPrefs, rp: &lan::ReaderL
     {
         prefs.bottom_bar = bb;
     }
-    if !rp.vn_settings_json.trim().is_empty()
-        && let Ok(vn) = serde_json::from_str::<crate::vn::VnSettings>(&rp.vn_settings_json)
-    {
-        prefs.vn = vn;
+    merge_vn(&mut prefs.vn, &rp.vn_settings_json);
+    if let Some(on) = rp.show_ruby {
+        prefs.show_ruby = on;
+    }
+    if let Some(on) = rp.highlight_underline {
+        prefs.highlight_underline = on;
+    }
+    if let Some(names) = &rp.highlight_statuses {
+        prefs.highlight_statuses = (0..)
+            .zip(lan::HIGHLIGHT_STATUSES)
+            .filter(|(_, name)| names.iter().any(|n| n == name))
+            .fold(0, |mask, (bit, _)| mask | 1 << bit);
+    }
+    if let Some(quote) = &rp.quote {
+        quote_in(quote, prefs.quote_prefs.get_or_insert_default());
     }
     prefs.official_forms = rp.official_forms;
     if !rp.translation_target.trim().is_empty()
@@ -1883,13 +2144,14 @@ pub fn apply_reader_learning_to_prefs(prefs: &mut ReaderPrefs, rp: &lan::ReaderL
     {
         prefs.translation_target = tt;
     }
-    for (k, v) in &rp.lang_fonts {
-        let trimmed = v.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let val = Some(trimmed.to_owned());
+    let chosen = rp.lang_fonts.iter().map(|(k, v)| (k, v.trim()));
+    let chosen = chosen.filter(|(_, v)| !v.is_empty());
+    let chosen = chosen.map(|(k, v)| (k, Some(v.to_owned())));
+    for (k, val) in rp.default_fonts.iter().map(|k| (k, None)).chain(chosen) {
         match k.as_str() {
+            "zh_hant_serif" => prefs.zh_hant_serif = val,
+            "zh_hant_sans" => prefs.zh_hant_sans = val,
+            "zh_hant_kai" => prefs.zh_hant_kai = val,
             "serif" => prefs.serif = val,
             "sans" => prefs.sans = val,
             "kai" => prefs.kai = val,
@@ -1903,7 +2165,9 @@ pub fn apply_reader_learning_to_prefs(prefs: &mut ReaderPrefs, rp: &lan::ReaderL
             _ => {}
         }
     }
-    prefs.latin_hyphenation = if rp.latin_hyphenation {
+    prefs.latin_hyphenation = if let Some(mode) = from_serde_name(&rp.hyphenation) {
+        mode
+    } else if rp.latin_hyphenation {
         if prefs.latin_hyphenation == hanstat_reading_core::typeset::HyphenationMode::Off {
             hanstat_reading_core::typeset::HyphenationMode::Auto
         } else {
@@ -1922,7 +2186,9 @@ pub fn apply_reader_learning_to_prefs(prefs: &mut ReaderPrefs, rp: &lan::ReaderL
     {
         prefs.ko_breaks = kb;
     }
-    prefs.ko_indent = if rp.ko_indent {
+    prefs.ko_indent = if let Some(mode) = from_serde_name(&rp.ko_indent_mode) {
+        mode
+    } else if rp.ko_indent {
         if prefs.ko_indent == hanstat_reading_core::typeset::KoIndent::None {
             hanstat_reading_core::typeset::KoIndent::EveryParagraph
         } else {
@@ -1989,6 +2255,204 @@ pub(super) fn parse_language_wire(s: &str) -> hanstat::extract::LanguageChoice {
     }
 }
 
+pub(super) fn segmenter_to_wire(seg: Option<hanstat::segment::SegmenterKind>) -> String {
+    match seg {
+        Some(hanstat::segment::SegmenterKind::Ltp) => "ltp".to_owned(),
+        Some(hanstat::segment::SegmenterKind::Jieba) => "jieba".to_owned(),
+        _ => String::new(),
+    }
+}
+
+pub(super) fn parse_segmenter_wire(s: &str) -> Option<hanstat::segment::SegmenterKind> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "ltp" => Some(hanstat::segment::SegmenterKind::Ltp),
+        "jieba" => Some(hanstat::segment::SegmenterKind::Jieba),
+        _ => None,
+    }
+}
+
+fn map_section_to_spine(
+    sec: &hanstat::extract::Section,
+    i: usize,
+    total: usize,
+    spine: Option<&[String]>,
+) -> Option<u32> {
+    if let Some(sp) = spine {
+        sec.href
+            .as_deref()
+            .and_then(|h| sp.iter().position(|p| p.eq_ignore_ascii_case(h)))
+            .or_else(|| (sec.href.is_none() && sp.len() == total).then_some(i))
+            .map(|n| n as u32)
+    } else {
+        Some(i as u32)
+    }
+}
+
+pub fn sections_to_excluded_spines(
+    sections: &[hanstat::extract::Section],
+    included: &[bool],
+    spine: Option<&[String]>,
+) -> Vec<u32> {
+    let mut out: Vec<u32> = sections
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !included.get(*i).copied().unwrap_or(true))
+        .filter_map(|(i, sec)| map_section_to_spine(sec, i, sections.len(), spine))
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+pub fn excluded_spines_to_sections(
+    sections: &[hanstat::extract::Section],
+    excluded_spines: &[u32],
+    spine: Option<&[String]>,
+) -> Vec<bool> {
+    sections
+        .iter()
+        .enumerate()
+        .map(|(i, sec)| {
+            !map_section_to_spine(sec, i, sections.len(), spine)
+                .is_some_and(|s| excluded_spines.contains(&s))
+        })
+        .collect()
+}
+
+/// Which `sections` of the book at `path` count when those at spine places
+/// `excluded` don't.
+fn included_sections(
+    path: &std::path::Path,
+    input: hanstat::extract::InputOptions,
+    sections: &[hanstat::extract::Section],
+    excluded: &[u32],
+) -> Vec<bool> {
+    let epub = hanstat_reading_core::epub::Epub::open(path, input.encoding, input.language).ok();
+    excluded_spines_to_sections(
+        sections,
+        excluded,
+        epub.as_ref().map(|e| e.spine.as_slice()),
+    )
+}
+
+/// The sections of book `id` that count by a choice made on any device, if
+/// some were left out. For a book that came after the choice or got another
+/// file. `sections` are those of the file at `path`, read here if `None`.
+pub fn synced_sections(
+    id: &str,
+    path: &std::path::Path,
+    input: hanstat::extract::InputOptions,
+    sections: Option<&[hanstat::extract::Section]>,
+) -> Option<Vec<bool>> {
+    let store: lan::AnalysisOverridesSync =
+        hanstat::saver::load_json(&analysis_overrides_path()).unwrap_or_default();
+    let excluded = &store.books.get(id)?.excluded_sections;
+    if excluded.is_empty() {
+        return None;
+    }
+    if let Some(sections) = sections {
+        return Some(included_sections(path, input, sections, excluded));
+    }
+    let book = hanstat::extract::InputOptions::load(input, path, None).ok()?;
+    Some(included_sections(path, input, &book.sections, excluded))
+}
+
+/// Chapters left out up to 2027.01.01.01 are only in the Library: notes them
+/// for [`rekey_analysis_overrides`].
+pub fn keep_own_sections(entry: &hanstat::history::Entry, settings: &hanstat::settings::Settings) {
+    let Some(included) = entry.sections.as_ref().filter(|s| s.contains(&false)) else {
+        return;
+    };
+    let store: lan::AnalysisOverridesSync =
+        hanstat::saver::load_json(&analysis_overrides_path()).unwrap_or_default();
+    if store.books.contains_key(&entry.id) {
+        return;
+    }
+    let books = hanstat::books::dir_in(&hanstat::history::History::path());
+    let path = hanstat::books::stored(&books, &entry.id).unwrap_or_else(|| entry.path.clone());
+    let input = settings.inputs_for(&path, Some(&entry.id));
+    let Ok(book) = hanstat::extract::InputOptions::load(input, &path, None) else {
+        return;
+    };
+    let chosen = included.len() == book.sections.len()
+        && (book.sections.iter().zip(included)).any(|(s, &i)| s.default_included() != i);
+    if chosen {
+        record_desktop_excluded_sections(&entry.id, &path, settings, &book.sections, included);
+    }
+}
+
+/// Book `old` got the file `new`: its choices go along, unless `new` has its
+/// own. `chapter` gives the new place of a chapter, `None` if its text is gone.
+/// Returns whether chapters are left out of `new` now.
+pub fn rekey_analysis_overrides(
+    old: &str,
+    new: &str,
+    other_text: bool,
+    chapter: impl Fn(u32) -> Option<u32>,
+) -> bool {
+    let path = analysis_overrides_path();
+    let mut store: lan::AnalysisOverridesSync =
+        hanstat::saver::load_json(&path).unwrap_or_default();
+    let Some(mut moved) = store.books.remove(old) else {
+        return false;
+    };
+    if other_text {
+        // The encoding was that of the old file.
+        moved.encoding.clear();
+    }
+    moved.excluded_sections = moved
+        .excluded_sections
+        .iter()
+        .filter_map(|&n| chapter(n))
+        .collect();
+    moved.excluded_sections.sort_unstable();
+    moved.excluded_sections.dedup();
+    let now = store.books.entry(new.to_owned()).or_insert(moved);
+    let left_out = !now.excluded_sections.is_empty();
+    if let Ok(bytes) = serde_json::to_vec(&store) {
+        let _ = hanstat::saver::write(&path, bytes);
+    }
+    left_out
+}
+
+pub fn record_desktop_excluded_sections(
+    book_id: &str,
+    path: &std::path::Path,
+    settings: &hanstat::settings::Settings,
+    sections: &[hanstat::extract::Section],
+    included: &[bool],
+) {
+    if !lan::is_book_id(book_id) {
+        return;
+    }
+    let inp = settings.inputs_for(path, Some(book_id));
+    let epub = hanstat_reading_core::epub::Epub::open(path, inp.encoding, inp.language).ok();
+    let excluded = sections_to_excluded_spines(
+        sections,
+        included,
+        epub.as_ref().map(|e| e.spine.as_slice()),
+    );
+    let mut store: lan::AnalysisOverridesSync =
+        hanstat::saver::load_json(&analysis_overrides_path()).unwrap_or_default();
+    let now_ms = now_unix_ms().max(1);
+    let entry = store.books.entry(book_id.to_owned()).or_default();
+    entry.encoding = encoding_to_wire(inp.encoding);
+    entry.language = language_to_wire(inp.language);
+    entry.segmenter = segmenter_to_wire(settings.book_segmenter_override(book_id));
+    entry.excluded_sections = excluded;
+    entry.updated_at = now_ms.max(entry.updated_at + 1);
+    if let Ok(bytes) = serde_json::to_vec(&store) {
+        let _ = hanstat::saver::write(&analysis_overrides_path(), bytes);
+    }
+}
+
+pub struct AnalysisOverrideMerge {
+    pub changed: bool,
+    pub applied_opts: BTreeMap<String, BookOptions>,
+    pub applied_segmenters: BTreeMap<String, Option<hanstat::segment::SegmenterKind>>,
+    pub applied_sections: BTreeMap<String, Vec<bool>>,
+}
+
 pub fn export_desktop_analysis_overrides(
     settings: &hanstat::settings::Settings,
 ) -> lan::AnalysisOverridesSync {
@@ -2002,15 +2466,14 @@ pub(super) fn overlay_analysis_inputs(
     settings: &hanstat::settings::Settings,
     out: &mut lan::AnalysisOverridesSync,
 ) {
-    // Returning to Auto removes book_inputs, but the edit time must still travel.
-    let ids = settings.book_inputs.keys().chain(
-        settings
-            .book_inputs_updated
-            .keys()
-            .filter(|id| !settings.book_inputs.contains_key(*id)),
-    );
+    // Returning to Auto removes book_inputs / book_segmenters, but the edit time must still travel.
+    let mut ids: BTreeSet<&String> = BTreeSet::new();
+    ids.extend(settings.book_inputs.keys());
+    ids.extend(settings.book_segmenters.keys());
+    ids.extend(settings.book_inputs_updated.keys());
     for bid in ids {
         let inp = settings.book_inputs.get(bid).copied().unwrap_or_default();
+        let seg = settings.book_segmenter_override(bid);
         if !lan::is_book_id(bid) {
             continue;
         }
@@ -2019,6 +2482,7 @@ pub(super) fn overlay_analysis_inputs(
         if ts > entry.updated_at {
             entry.encoding = encoding_to_wire(inp.encoding);
             entry.language = language_to_wire(inp.language);
+            entry.segmenter = segmenter_to_wire(seg);
             entry.updated_at = ts.max(entry.updated_at);
         }
     }
@@ -2027,16 +2491,21 @@ pub(super) fn overlay_analysis_inputs(
 pub fn merge_desktop_analysis_overrides(
     settings: &mut hanstat::settings::Settings,
     incoming: &lan::AnalysisOverridesSync,
-) -> (bool, BTreeMap<String, BookOptions>) {
+) -> AnalysisOverrideMerge {
     let mut local = export_desktop_analysis_overrides(settings);
+    let before = local.clone();
     let changed = local.merge(incoming);
     if changed && let Ok(bytes) = serde_json::to_vec(&local) {
         let _ = hanstat::saver::write(&analysis_overrides_path(), bytes);
     }
     let mut applied_opts = BTreeMap::new();
+    let mut applied_segmenters = BTreeMap::new();
+    let mut applied_sections = BTreeMap::new();
+    let mut hist_cache: Option<(hanstat::history::History, PathBuf)> = None;
     for (bid, ov) in &local.books {
         let local_ts = settings.book_inputs_updated.get(bid).copied().unwrap_or(0);
-        let missing = !settings.book_inputs.contains_key(bid);
+        let missing =
+            !settings.book_inputs.contains_key(bid) && !settings.book_segmenters.contains_key(bid);
         // local.merge already resolved ties. Apply its winner even at an equal timestamp.
         if missing || local_ts <= ov.updated_at {
             let inp = hanstat::extract::InputOptions {
@@ -2061,45 +2530,45 @@ pub fn merge_desktop_analysis_overrides(
                     },
                 );
             }
+            let seg = parse_segmenter_wire(&ov.segmenter);
+            if settings.book_segmenter_override(bid) != seg {
+                settings.set_segmenter_for(bid, seg);
+                applied_segmenters.insert(bid.clone(), seg);
+            }
+        }
+        let prev_ov = before.books.get(bid);
+        let sections_updated = prev_ov.map(|b| (&b.excluded_sections, b.updated_at))
+            != Some((&ov.excluded_sections, ov.updated_at));
+        let has_section_intent = !ov.excluded_sections.is_empty()
+            || prev_ov.is_some_and(|b| !b.excluded_sections.is_empty());
+        if sections_updated && has_section_intent {
+            let (hist, books_dir) = hist_cache.get_or_insert_with(|| {
+                let (h, _) = hanstat::history::History::load();
+                let dir = hanstat::books::dir_in(&hanstat::history::History::path());
+                (h, dir)
+            });
+            if let Some(entry) = hist.find(bid) {
+                let path =
+                    hanstat::books::stored(books_dir, bid).unwrap_or_else(|| entry.path.clone());
+                if path.is_file() {
+                    let inp = settings.inputs_for(&path, Some(bid));
+                    if let Ok(book) = hanstat::extract::InputOptions::load(inp, &path, None) {
+                        let included =
+                            included_sections(&path, inp, &book.sections, &ov.excluded_sections);
+                        if entry.sections.as_ref() != Some(&included) {
+                            applied_sections.insert(bid.clone(), included);
+                        }
+                    }
+                }
+            }
         }
     }
-    (changed, applied_opts)
-}
-
-pub fn export_desktop_dict_manifest(updated_at: u64) -> Option<lan::DictManifestSync> {
-    let root = hanstat::dict::root();
-    let rows = hanstat::dict::manage::list(&root);
-    let mut entries = Vec::new();
-    for (entry, meta) in rows {
-        let Some(m) = meta else {
-            continue;
-        };
-        let title = m.title.trim().to_owned();
-        if title.is_empty() {
-            continue;
-        }
-        let lang = entry
-            .lang
-            .or(m.detected_lang)
-            .map(|l| l.tag().to_owned())
-            .or(m.source_language)
-            .unwrap_or_default();
-        let update_url = m
-            .update
-            .as_ref()
-            .map(|u| u.index_url.clone())
-            .unwrap_or_default();
-        entries.push(lan::DictManifestEntrySync {
-            title,
-            revision: m.revision,
-            update_url,
-            lang,
-        });
+    AnalysisOverrideMerge {
+        changed,
+        applied_opts,
+        applied_segmenters,
+        applied_sections,
     }
-    (!entries.is_empty()).then_some(lan::DictManifestSync {
-        entries,
-        updated_at,
-    })
 }
 
 pub(super) fn export_desktop_shortcuts(
@@ -2172,7 +2641,7 @@ pub(super) fn prune_local_audio_for_tombstones(tombstones: &lan::SyncTombstones)
 
 /// Export portable per-language TTS prefs (Azure voice, playback speed, Azure rate,
 /// `pause_for_popup`, `prefer_duchinese_audio`). Never exports API keys or engine choice.
-pub(super) fn export_desktop_tts_prefs(updated_at: u64) -> lan::TtsPrefsSync {
+pub fn export_desktop_tts_prefs(updated_at: u64) -> lan::TtsPrefsSync {
     let mut langs = BTreeMap::new();
     for slot in crate::tts_engine::VoiceLangSlot::ALL {
         let cfg = crate::tts_engine::TtsConfig::load_for_slot(slot);
@@ -2301,9 +2770,11 @@ pub(super) fn export_desktop_book_style_ratings(
     lan::BookStyleRatingsSync { books: ratings }
 }
 
-pub(super) fn merge_desktop_book_style_ratings(incoming: &lan::BookStyleRatingsSync) -> bool {
+pub(super) fn merge_desktop_book_style_ratings(
+    incoming: &lan::BookStyleRatingsSync,
+) -> Result<bool, String> {
     if !incoming.any() {
-        return false;
+        return Ok(false);
     }
     let (mut style_store, _) = hanstat::style::Store::load();
     let mut changed = false;
@@ -2330,55 +2801,9 @@ pub(super) fn merge_desktop_book_style_ratings(incoming: &lan::BookStyleRatingsS
         }
     }
     if changed {
-        let _ = style_store.save();
+        style_store.save()?;
     }
-    changed
-}
-
-pub(super) fn user_dict_overrides_sync_path() -> PathBuf {
-    hanstat::models::app_dir().join("user-dict-sync.json")
-}
-
-pub(super) fn export_desktop_user_dict_overrides() -> Result<lan::UserDictOverridesSync, String> {
-    let path = user_dict_overrides_sync_path();
-    let mut sync = match hanstat::saver::read(&path) {
-        Ok(raw) => serde_json::from_slice(&raw).map_err(|e| format!("Word corrections: {e}"))?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => lan::UserDictOverridesSync::default(),
-        Err(e) => return Err(format!("Word corrections: {e}")),
-    };
-    // This legacy file is a projection of the sync store. Regenerating a timestamp
-    // on every export would make stale words newer than a peer's deletion.
-    let legacy = hanstat::models::app_dir().join("user-dict.txt");
-    if let Ok(text) = std::fs::read_to_string(legacy) {
-        add_legacy_corrections(&mut sync, &text);
-    }
-    Ok(sync)
-}
-
-pub(super) fn add_legacy_corrections(sync: &mut lan::UserDictOverridesSync, text: &str) {
-    for word in text
-        .lines()
-        .map(str::trim)
-        .filter(|w| !w.is_empty() && !w.starts_with('#'))
-    {
-        sync.entries
-            .entry("zh".into())
-            .or_default()
-            .entry(word.into())
-            .or_insert(lan::BookBoolMark { value: true, at: 1 });
-    }
-}
-
-pub(super) fn merge_desktop_user_dict_overrides(
-    incoming: &lan::UserDictOverridesSync,
-) -> Result<bool, String> {
-    let mut local = export_desktop_user_dict_overrides()?;
-    if !local.merge(incoming) {
-        return Ok(false);
-    }
-    let bytes = serde_json::to_vec_pretty(&local).map_err(|e| e.to_string())?;
-    hanstat::saver::write(&user_dict_overrides_sync_path(), bytes)?;
-    Ok(true)
+    Ok(changed)
 }
 
 pub(super) fn export_desktop_app_appearance(
@@ -2395,16 +2820,31 @@ pub(super) fn export_desktop_app_appearance(
         hanstat::settings::Theme::Macchiato => "macchiato",
         hanstat::settings::Theme::Dark => "dark",
     };
+    let mascot_pos = mascot_pos_tenths(settings.mascot_pos);
     lan::AppAppearanceSync {
         app_theme: app_theme.to_owned(),
         seasonal_effects: Some(settings.seasonal_effects),
-        mascot_pos_x_tenths: settings.mascot_pos.map(|[x, _]| (x * 10.0).round() as i32),
-        mascot_pos_y_tenths: settings.mascot_pos.map(|[_, y]| (y * 10.0).round() as i32),
-        mascot_scale_hundredths: Some(u16::from(settings.mascot_scale).clamp(50, 250)),
+        mascot_pos_x_tenths: Some(mascot_pos[0]),
+        mascot_pos_y_tenths: Some(mascot_pos[1]),
+        mascot_scale_hundredths: Some(
+            (u16::from(settings.mascot_scale.clamp(
+                hanstat::settings::MASCOT_SCALE_MIN,
+                hanstat::settings::MASCOT_SCALE_MAX,
+            )) * 50)
+                .clamp(50, 250),
+        ),
         mascot_night_mins: Some(settings.mascot_night.min(1439)),
         mascot_night_end_mins: Some(settings.mascot_night_end.min(1439)),
         updated_at,
     }
+}
+
+/// Where the mascot stands, in tenths of the way from the upper left to the
+/// lower right corner, which is his place by default.
+fn mascot_pos_tenths(pos: Option<[f32; 2]>) -> [i32; 2] {
+    pos.map_or([10, 10], |p| {
+        p.map(|f| (f.clamp(0.0, 1.0) * 10.0).round() as i32)
+    })
 }
 
 pub fn apply_desktop_app_appearance(
@@ -2436,31 +2876,24 @@ pub fn apply_desktop_app_appearance(
         dirty = true;
     }
     if let (Some(x), Some(y)) = (app.mascot_pos_x_tenths, app.mascot_pos_y_tenths) {
-        let pos = Some([x as f32 / 10.0, y as f32 / 10.0]);
-        if settings.mascot_pos != pos {
-            settings.mascot_pos = pos;
+        // Only tenths travel: a place that rounds to them is the same one.
+        let tenths = [x.clamp(0, 10), y.clamp(0, 10)];
+        if mascot_pos_tenths(settings.mascot_pos) != tenths {
+            settings.mascot_pos = (tenths != [10, 10]).then(|| tenths.map(|t| t as f32 / 10.0));
             dirty = true;
         }
     }
     if let Some(s) = app.mascot_scale_hundredths {
-        let scale = s.clamp(50, 250) as u8;
+        let scale = ((s.clamp(50, 250) + 25) / 50).clamp(
+            u16::from(hanstat::settings::MASCOT_SCALE_MIN),
+            u16::from(hanstat::settings::MASCOT_SCALE_MAX),
+        ) as u8;
         if settings.mascot_scale != scale {
             settings.mascot_scale = scale;
             dirty = true;
         }
     }
-    if let Some(m) = app.mascot_night_mins
-        && settings.mascot_night != m.min(1439)
-    {
-        settings.mascot_night = m.min(1439);
-        dirty = true;
-    }
-    if let Some(m) = app.mascot_night_end_mins
-        && settings.mascot_night_end != m.min(1439)
-    {
-        settings.mascot_night_end = m.min(1439);
-        dirty = true;
-    }
+    // The night comes with `mascot_sound`, which is dated by it.
     dirty
 }
 

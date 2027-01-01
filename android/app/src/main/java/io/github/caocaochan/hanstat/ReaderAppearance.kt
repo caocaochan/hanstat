@@ -514,10 +514,21 @@ internal class ReaderDefaultsStore(context: Context) {
         )
     }
 
-    private val syncTsPrefs = context.applicationContext.getSharedPreferences("sync_settings_ts", Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val syncTsPrefs = appContext.getSharedPreferences("sync_settings_ts", Context.MODE_PRIVATE)
 
-    private fun touchSyncTs(key: String) {
-        syncTsPrefs.edit { putLong(key, maxOf(System.currentTimeMillis(), syncTsPrefs.getLong(key, 0L) + 1L)) }
+    private fun localFormKey(): String =
+        if (BuildConfig.EREADER_BUILD) "layout:ereader" else "layout:mobile"
+
+    private fun touchSyncTs(vararg keys: String) {
+        if (keys.isEmpty()) return
+        val now = System.currentTimeMillis()
+        syncTsPrefs.edit {
+            for (key in keys) {
+                putLong(key, maxOf(now, syncTsPrefs.getLong(key, 0L) + 1L))
+            }
+        }
+        SyncHooks.notifyLocalChange()
     }
 
     fun desktopThemeId(): String? = preferences.getString("default_theme_id", null)
@@ -528,12 +539,15 @@ internal class ReaderDefaultsStore(context: Context) {
         continuousScroll: Boolean = false,
         recordSyncTs: Boolean = true,
     ) {
+        val prev = if (recordSyncTs) get().layout else null
         preferences.edit {
             putBoolean("default_vertical", vertical)
             putBoolean("default_spread", spread)
             putBoolean("default_continuous_scroll", continuousScroll)
         }
-        if (recordSyncTs) touchSyncTs("direction")
+        if (recordSyncTs && (prev == null || prev.vertical != vertical || prev.spread != spread || prev.continuousScroll != continuousScroll)) {
+            touchSyncTs("direction", localFormKey())
+        }
     }
 
     fun saveTypography(
@@ -547,24 +561,44 @@ internal class ReaderDefaultsStore(context: Context) {
         marginV: Int = margins.vertical,
         recordSyncTs: Boolean = true,
     ) {
+        val prev = if (recordSyncTs) get().layout else null
+        val clampedSize = fontSize.coerceIn(ReaderTextSizes)
+        val clampedLine = lineSpacing.coerceIn(1.2f, 2.6f)
+        val clampedPara = if (paragraphSpacing < 0f) -1f else paragraphSpacing.coerceIn(0f, 2.0f)
+        val clampedMarginH = marginH.coerceIn(4, 64)
+        val clampedMarginV = marginV.coerceIn(4, 48)
         preferences.edit {
             putString("default_font", font.name)
-            putFloat("default_font_size", fontSize.coerceIn(ReaderTextSizes))
+            putFloat("default_font_size", clampedSize)
             putString("default_spacing", spacing.name)
             putString("default_margins", margins.name)
-            putFloat("default_line_spacing", lineSpacing.coerceIn(1.2f, 2.6f))
-            putFloat("default_paragraph_spacing", if (paragraphSpacing < 0f) -1f else paragraphSpacing.coerceIn(0f, 2.0f))
-            putInt("default_margin_h", marginH.coerceIn(4, 64))
-            putInt("default_margin_v", marginV.coerceIn(4, 48))
+            putFloat("default_line_spacing", clampedLine)
+            putFloat("default_paragraph_spacing", clampedPara)
+            putInt("default_margin_h", clampedMarginH)
+            putInt("default_margin_v", clampedMarginV)
         }
-        if (recordSyncTs) touchSyncTs("typography")
+        val changed = prev == null ||
+            prev.font != font ||
+            kotlin.math.abs(prev.fontSize - clampedSize) > 0.01f ||
+            prev.spacing != spacing ||
+            prev.margins != margins ||
+            kotlin.math.abs(prev.effectiveLineSpacing - clampedLine) > 0.005f ||
+            (prev.bookDefaultParagraphSpacing != (clampedPara < 0f)) ||
+            (clampedPara >= 0f && kotlin.math.abs(prev.effectiveParagraphSpacing - clampedPara) > 0.005f) ||
+            prev.effectiveMarginH != clampedMarginH ||
+            prev.effectiveMarginV != clampedMarginV
+        if (recordSyncTs && changed) {
+            touchSyncTs("typography", localFormKey())
+        }
     }
 
     fun saveLayout(layout: ReaderLayout) {
-        saveDirection(layout.vertical, layout.spread, layout.continuousScroll)
+        val prev = get().layout
+        saveDirection(layout.vertical, layout.spread, layout.continuousScroll, recordSyncTs = false)
         saveTypography(
             layout.font, layout.fontSize, layout.spacing, layout.margins,
             layout.lineSpacing, layout.paragraphSpacing, layout.marginH, layout.marginV,
+            recordSyncTs = false,
         )
         preferences.edit {
             putBoolean("default_ruby", layout.showRuby)
@@ -580,7 +614,33 @@ internal class ReaderDefaultsStore(context: Context) {
             putBoolean("default_latin_optical_margins", layout.latinOpticalMargins)
             putBoolean("default_force_spread", layout.forceSpread)
         }
-        touchSyncTs("reader_prefs")
+        val dirChanged = prev.vertical != layout.vertical ||
+            prev.spread != layout.spread ||
+            prev.continuousScroll != layout.continuousScroll
+        val typoChanged = prev.font != layout.font ||
+            kotlin.math.abs(prev.fontSize - layout.fontSize.coerceIn(ReaderTextSizes)) > 0.01f ||
+            prev.spacing != layout.spacing ||
+            prev.margins != layout.margins ||
+            kotlin.math.abs(prev.effectiveLineSpacing - layout.effectiveLineSpacing) > 0.005f ||
+            prev.bookDefaultParagraphSpacing != layout.bookDefaultParagraphSpacing ||
+            (!layout.bookDefaultParagraphSpacing && kotlin.math.abs(prev.effectiveParagraphSpacing - layout.effectiveParagraphSpacing) > 0.005f) ||
+            prev.effectiveMarginH != layout.effectiveMarginH ||
+            prev.effectiveMarginV != layout.effectiveMarginV
+        val learningChanged = prev.showRuby != layout.showRuby ||
+            prev.squeezePunct != layout.squeezePunct ||
+            prev.latinGap != layout.latinGap ||
+            prev.koBreaks != layout.koBreaks ||
+            prev.koIndent != layout.koIndent ||
+            prev.furiganaMode != layout.furiganaMode ||
+            prev.latinHyphenation != layout.latinHyphenation ||
+            prev.latinOpticalMargins != layout.latinOpticalMargins
+        val keys = buildList {
+            if (dirChanged) add("direction")
+            if (typoChanged) add("typography")
+            if (dirChanged || typoChanged) add(localFormKey())
+            if (learningChanged) add("reader_prefs")
+        }
+        if (keys.isNotEmpty()) touchSyncTs(*keys.toTypedArray())
     }
 
     fun saveTheme(display: ReaderDisplay) {
@@ -601,6 +661,8 @@ internal class ReaderDefaultsStore(context: Context) {
         customColors: CustomReaderColors? = null,
         recordSyncTs: Boolean = true,
     ) {
+        val prev = if (recordSyncTs) get() else null
+        val prevId = if (recordSyncTs) desktopThemeId() else null
         preferences.edit {
             putString("default_theme", theme.name)
             putString("default_paper", paper)
@@ -608,7 +670,13 @@ internal class ReaderDefaultsStore(context: Context) {
             if (desktopThemeId == null) remove("default_theme_id") else putString("default_theme_id", desktopThemeId)
             if (customColors == null) remove("default_custom_colors") else putString("default_custom_colors", customColors.toJson().toString())
         }
-        if (recordSyncTs) touchSyncTs("theme")
+        val changed = prev == null ||
+            prev.theme != theme ||
+            !prev.paper.equals(paper, ignoreCase = true) ||
+            !prev.ink.equals(ink, ignoreCase = true) ||
+            prevId != desktopThemeId ||
+            prev.customColors != customColors
+        if (recordSyncTs && changed) touchSyncTs("theme")
     }
 }
 

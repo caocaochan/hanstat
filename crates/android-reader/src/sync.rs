@@ -981,6 +981,7 @@ pub fn dropbox_read_device_state(
 pub struct DropboxUpload {
     pub main: Vec<u8>,
     pub extra: Option<Vec<u8>>,
+    pub left_out: Vec<String>,
 }
 
 #[uniffi::export]
@@ -994,6 +995,7 @@ pub fn dropbox_device_upload(raw_json: String) -> Result<DropboxUpload, ReaderEr
     Ok(DropboxUpload {
         main: upload.main,
         extra: upload.extra,
+        left_out: upload.left_out,
     })
 }
 

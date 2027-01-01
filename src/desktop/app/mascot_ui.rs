@@ -358,7 +358,7 @@ impl YeduApp {
                     mv.state.set_dragging(false);
                 });
                 let _ = self.store.settings.save();
-                touch_sync_settings(&["mascot_sound"]);
+                touch_sync_settings(&["app_appearance"]);
             } else {
                 let dismissed = self.mascot_view.update(cx, |mv, cx| {
                     mv.state.set_dragging(false);

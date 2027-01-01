@@ -768,21 +768,8 @@ pub fn validate_settings(settings: &PortableSettings) -> Result<(), &'static str
         if vocab.lists.len() > MAX_VOCAB_LISTS {
             return Err("Too many vocabulary lists in this transfer.");
         }
-        let lang_words: usize = vocab
-            .langs
-            .values()
-            .map(|b| b.marked.len() + b.unknown.len() + b.names.len())
-            .sum();
         let lang_taken: usize = vocab.langs.values().map(|b| b.taken_back.len()).sum();
-        let total_words = vocab.marked_zh.len()
-            + vocab.unknown_zh.len()
-            + vocab.names_zh.len()
-            + vocab.marked_ko.len()
-            + vocab.unknown_ko.len()
-            + vocab.names_ko.len()
-            + lang_words
-            + vocab.lists.iter().map(|l| l.words.len()).sum::<usize>();
-        if total_words > MAX_VOCAB_WORDS {
+        if vocabulary_words(vocab) > MAX_VOCAB_WORDS {
             return Err("Too many vocabulary entries in this transfer.");
         }
         let bad_word = vocab

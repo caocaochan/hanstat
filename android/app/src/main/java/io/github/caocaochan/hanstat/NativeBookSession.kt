@@ -74,6 +74,8 @@ internal data class ChapterIllustration(
     val insetEnd: Float = 0f,
     val insetStartPct: Float = 0f,
     val insetEndPct: Float = 0f,
+    /** Its file in the book. */
+    val path: String = "",
 )
 
 /** How the book's CSS sets a run of text (Rust `TextLook`). */
@@ -472,6 +474,7 @@ internal class NativeBookSession(val reader: ReaderBook, private val cachePrefix
                             insetEnd = img.insetEnd,
                             insetStartPct = img.insetStartPct,
                             insetEndPct = img.insetEndPct,
+                            path = img.path,
                         ),
                     )
                 }

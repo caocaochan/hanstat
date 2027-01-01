@@ -85,7 +85,7 @@ pub fn is_book_id(text: &str) -> bool {
 }
 
 pub fn validate_sessions(sessions: &[SyncSession]) -> Result<(), &'static str> {
-    if sessions.len() > MAX_SYNC_SESSIONS {
+    if sessions.len() > MAX_ALL_SESSIONS {
         return Err("Too many reading sessions in this transfer.");
     }
     let mut ids = BTreeSet::new();
@@ -118,7 +118,7 @@ pub fn validate_sessions(sessions: &[SyncSession]) -> Result<(), &'static str> {
 }
 
 pub fn validate_offers(offers: &[Offer]) -> Result<(), &'static str> {
-    if offers.len() > MAX_BOOKS {
+    if offers.len() > MAX_ALL_BOOKS {
         return Err("Too many books in this transfer.");
     }
     let mut ids = BTreeSet::new();
@@ -160,8 +160,11 @@ pub fn validate_offers(offers: &[Offer]) -> Result<(), &'static str> {
                             || item.id.len() > 64
                             || item.id.chars().any(char::is_control)
                             || item.end < item.start
-                            || item.passage.as_ref().is_some_and(|p| p.len() > 4096)
-                            || item.note.len() > 4096
+                            || item
+                                .passage
+                                .as_ref()
+                                .is_some_and(|p| p.len() > MAX_TEXT_BYTES)
+                            || item.note.len() > MAX_TEXT_BYTES
                     })
             })
             || offer.audio_files.len() > MAX_AUDIO_FILES_PER_BOOK

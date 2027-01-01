@@ -1800,6 +1800,9 @@ impl YeduStore {
         let _ = crate::script_view::SavedState::rekey(old, new);
         // Migrate settings overrides (book_inputs, book_series, timestamps) without touching history/row.rs.
         let mut settings_changed = false;
+        if let Some(entry) = self.history.find(old) {
+            crate::sync_backend::keep_own_sections(entry, &self.settings);
+        }
         if let Some(mut inp) = self.settings.book_inputs.remove(old) {
             if let crate::replace::Moved::Text(_) = moved {
                 // The encoding was that of the old file.
@@ -1810,6 +1813,17 @@ impl YeduStore {
                 .entry(new.to_owned())
                 .or_insert(inp);
             settings_changed = true;
+        }
+        if let Some(segmenter) = self.settings.book_segmenters.remove(old) {
+            let segmenters = &mut self.settings.book_segmenters;
+            segmenters.entry(new.to_owned()).or_insert(segmenter);
+            settings_changed = true;
+        }
+        let other_text = matches!(moved, crate::replace::Moved::Text(_));
+        let chapter = |n| moved.chapter(n);
+        if crate::sync_backend::rekey_analysis_overrides(old, new, other_text, chapter) {
+            // Analysed before the chapters left out were known.
+            let _ = self.history.set_sections(new, None);
         }
         if let Some(ser) = self.settings.book_series.remove(old) {
             self.settings
