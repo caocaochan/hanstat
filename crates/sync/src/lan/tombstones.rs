@@ -197,7 +197,7 @@ impl SyncTombstones {
                 continue;
             }
             match self.rekeyed_books.get_mut(old_id) {
-                Some(cur) if rekey.at > cur.at => {
+                Some(cur) if (rekey.at, &rekey.new_id) > (cur.at, &cur.new_id) => {
                     *cur = rekey.clone();
                     changed = true;
                 }

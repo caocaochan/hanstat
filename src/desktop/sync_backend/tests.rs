@@ -1,6 +1,210 @@
 use super::*;
 
 #[test]
+fn sync_layout_tracks_renamed_columns_across_different_local_ids() {
+    let mut left = Columns::default();
+    let series = left.add_field("My cycle", FieldType::Text);
+    left.add_field("Publication year", FieldType::Number);
+    let mut right = Columns::default();
+    let private = right.add_field("Local", FieldType::Text);
+    assert!(merge_custom_columns_sync(
+        &mut right,
+        &export_custom_columns_sync(&left).unwrap()
+    ));
+    let mut mobile = export_desktop_column_layout(&left, 20);
+    mobile.column_order.retain(|key| key.starts_with("uid:"));
+    assert_eq!(mobile.column_order.len(), 2);
+    mobile.column_order.reverse();
+    mobile.hidden_columns = vec![mobile.column_order[1].clone()];
+    assert!(left.rename_field(series, "Collection"));
+    assert!(merge_custom_columns_sync(
+        &mut right,
+        &export_custom_columns_sync(&left).unwrap()
+    ));
+    let local_slot = right
+        .order
+        .iter()
+        .position(|(col, _)| *col == HistCol::Field(private))
+        .unwrap();
+    // Force the opposite order, independently of the schema's sort order.
+    let mut first = mobile.clone();
+    first.column_order.reverse();
+    apply_desktop_column_layout(&mut right, &first);
+    assert!(apply_desktop_column_layout(&mut right, &mobile));
+    assert!(!apply_desktop_column_layout(&mut right, &mobile));
+    assert_eq!(right.order[local_slot], (HistCol::Field(private), true));
+    let again = export_desktop_column_layout(&right, 20);
+    assert!(again.column_order.ends_with(&mobile.column_order));
+    assert!(again.hidden_columns.contains(&mobile.hidden_columns[0]));
+    mobile.hidden_columns.clear();
+    assert!(apply_desktop_column_layout(&mut right, &mobile));
+}
+
+#[test]
+fn sync_analysis_auto_and_word_correction_clear_survive_reexport() {
+    let id = "a".repeat(64);
+    let mut settings = hanstat::settings::Settings::default();
+    for value in ["Simplified", "Traditional", "zh-Hant"] {
+        assert_eq!(
+            parse_language_wire(value),
+            hanstat::extract::LanguageChoice::Chinese
+        );
+    }
+    let mut wire = lan::AnalysisOverridesSync::default();
+    settings.set_inputs_for(
+        &id,
+        hanstat::extract::InputOptions {
+            language: hanstat::extract::LanguageChoice::English,
+            ..Default::default()
+        },
+    );
+    settings.book_inputs_updated.insert(id.clone(), 42);
+    overlay_analysis_inputs(&settings, &mut wire);
+    let old = wire.clone();
+    assert!(!old.books[&id].language.is_empty());
+    settings.set_inputs_for(&id, Default::default());
+    settings.book_inputs_updated.insert(id.clone(), 43);
+    overlay_analysis_inputs(&settings, &mut wire);
+    assert!(wire.books[&id].language.is_empty());
+    assert!(!wire.merge(&old));
+
+    let mut corrections = lan::UserDictOverridesSync::default();
+    add_legacy_corrections(&mut corrections, "# old\n苹果");
+    let mut cleared = corrections.clone();
+    cleared.entries.get_mut("zh").unwrap().insert(
+        "苹果".into(),
+        lan::BookBoolMark {
+            value: false,
+            at: 2,
+        },
+    );
+    assert!(corrections.merge(&cleared));
+    add_legacy_corrections(&mut corrections, "苹果");
+    assert_eq!(corrections, cleared);
+}
+
+#[test]
+fn dropbox_republishes_pending_settings_and_preserves_a_concurrent_local_edit() {
+    let mut result = DropboxSyncOutcome {
+        applied_reading_speeds: Some(lan::ReadingSpeedsSync {
+            cleared_speeds: vec!["zh".into()],
+            updated_at: 20,
+            ..Default::default()
+        }),
+        applied_mascot_sound: Some(lan::MascotSyncSettings {
+            enabled: true,
+            updated_at: 20,
+            ..Default::default()
+        }),
+        applied_column_layout: Some(lan::ColumnLayoutSync {
+            column_order: vec!["uid:a".into()],
+            updated_at: 20,
+            ..Default::default()
+        }),
+        applied_shortcuts: Some(lan::ShortcutsSync {
+            updated_at: 20,
+            ..Default::default()
+        }),
+        applied_app_appearance: Some(lan::AppAppearanceSync {
+            app_theme: "dark".into(),
+            updated_at: 20,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let mut state = DeviceCloudState {
+        device_id: "desktop".into(),
+        version: STATE_VERSION,
+        platform: "desktop".into(),
+        ..Default::default()
+    };
+    state.settings.reading_speeds = Some(lan::ReadingSpeedsSync {
+        speeds: BTreeMap::from([("zh".into(), 250)]),
+        ..Default::default()
+    });
+    for key in [
+        "reading_speeds",
+        "mascot_sound",
+        "column_layout",
+        "shortcuts",
+        "app_appearance",
+    ] {
+        result.settings_at.adopt(key, 20);
+        state.settings.updated_at.insert(key.into(), 20);
+    }
+    result.reflect_pending_settings(&mut state.settings);
+    let upload = dropbox::device_upload(&mut state).unwrap();
+    let (third, notes) = dropbox::read_device_state(&upload.main, upload.extra.as_deref()).unwrap();
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(third.settings.reading_speeds, result.applied_reading_speeds);
+    assert_eq!(third.settings.mascot_sound, result.applied_mascot_sound);
+    assert_eq!(third.settings.column_layout, result.applied_column_layout);
+    assert_eq!(third.settings.shortcuts, result.applied_shortcuts);
+    assert_eq!(third.settings.app_appearance, result.applied_app_appearance);
+    let mut now = result.settings_at.clone();
+    now.touch_at("reading_speeds", 20);
+    result.keep_newer_settings(&now);
+    assert!(result.applied_reading_speeds.is_none());
+    assert!(result.applied_column_layout.is_some());
+}
+
+#[test]
+fn upgraded_vocabulary_repairs_identical_marks_and_keeps_languages_separate() {
+    use hanstat_reading_core::lang::Lang;
+    let mut source = hanstat::known::Settings::default();
+    for (lang, words, ids) in [
+        (Lang::Zh, "共同", ["a", "b"]),
+        (Lang::Ja, "図書館", ["c", "d"]),
+    ] {
+        for id in ids {
+            let mut mark = hanstat::known::ReadBook {
+                id: id.repeat(64),
+                read: 100,
+                percent: 90,
+                min_count: 10,
+                words: vec!["一".to_owned()],
+                ..Default::default()
+            };
+            mark.set_lang(lang);
+            source.read.push(mark);
+        }
+        source.set_across(lang, vec![words.to_owned()]);
+    }
+    let mut device = hanstat::known::Settings {
+        read: source.read.clone(),
+        ..Default::default()
+    };
+    let export =
+        |s: &hanstat::known::Settings| export_vocabulary_config_with(s, vec![], vec![]).unwrap();
+    let old = export(&device);
+    let transfer = export(&source);
+    assert!(merge_vocabulary_config_with(
+        &mut device,
+        &mut vec![],
+        &transfer
+    ));
+    assert_eq!(
+        device.learned_reading_words(Lang::Zh, true, false),
+        ["一", "共同"]
+    );
+    assert_eq!(
+        device.learned_reading_words(Lang::Ja, false, false),
+        ["一", "図書館"]
+    );
+    assert!(!merge_vocabulary_config_with(
+        &mut device,
+        &mut vec![],
+        &old
+    ));
+    assert!(!merge_vocabulary_config_with(
+        &mut device,
+        &mut vec![],
+        &transfer
+    ));
+    assert_eq!(export(&device).across, transfer.across);
+}
+
+#[test]
 fn anki_sources_sync_by_language() {
     use hanstat::anki;
     let deck = |name: &str| anki::DeckRef {
@@ -241,6 +445,61 @@ fn dropbox_v1_to_v3_migration_preserves_existing_off_and_enables_new_defaults() 
     assert!(!cfg.prefs.shortcuts);
     assert!(!cfg.prefs.sync_layout_across_form_factors);
     assert!(!cfg.prefs.dict_bundles);
+}
+
+#[test]
+fn manual_marks_and_folded_restores_survive_stale_vocabulary() {
+    use hanstat_reading_core::lang::Lang;
+    let mut a = hanstat::known::Settings::default();
+    a.set_manual_mark(Lang::Ja, "昨日", true, false);
+    a.set_manual_mark(Lang::Zh, "學習", true, true);
+    a.set_taken_back(["寶劍"], true, true);
+    let stale = export_vocabulary_config_with(&a, vec![], vec![]).unwrap();
+    assert_eq!(stale.langs["ja"].unknown, ["昨日"]);
+    a.set_manual_mark(Lang::Ja, "昨日", false, false);
+    a.set_manual_mark(Lang::Zh, "学习", false, true);
+    a.set_taken_back(["宝剑"], false, true);
+    merge_vocabulary_config_with(&mut a, &mut vec![], &stale);
+    assert_eq!(a.marked, ["学习"]);
+    assert!(a.unknown.is_empty() && a.taken_back.is_empty());
+    assert!(a.lang_words(Lang::Ja).unwrap().unknown.is_empty());
+    assert_eq!(a.lang_words(Lang::Ja).unwrap().marked, ["昨日"]);
+}
+
+#[test]
+fn disabled_replaced_and_removed_lists_and_last_level_propagate() {
+    use hanstat_reading_core::lang::Lang;
+    let mut a = hanstat::known::Settings::default();
+    let mut b = a.clone();
+    let export =
+        |s: &hanstat::known::Settings| export_vocabulary_config_with(s, vec![], vec![]).unwrap();
+    let list = |word: &str| hanstat::known::WordList {
+        name: "test".into(),
+        words: vec![word.into()],
+        path: "test.txt".into(),
+        ..Default::default()
+    };
+    a.import_list(Lang::Ja, list("梅"));
+    a.set_language_level(Lang::Ja, 1, true);
+    let stale = export(&a);
+    let id = stale.lists[0].id.clone();
+    let merge = |b: &mut hanstat::known::Settings, data: &lan::VocabularyConfig| {
+        merge_vocabulary_config_with(b, &mut vec![], data);
+    };
+    merge(&mut b, &stale);
+    a.import_list(Lang::Ja, list("雪"));
+    a.toggle_list(Lang::Ja, 0, &id);
+    a.set_language_level(Lang::Ja, 1, false);
+    merge(&mut b, &export(&a));
+    merge(&mut b, &stale);
+    let ja = b.lang_words(Lang::Ja).unwrap();
+    assert!(ja.levels.is_empty());
+    assert_eq!(ja.lists[0].words, ["雪"]);
+    assert!(!ja.lists[0].enabled);
+    a.remove_list(Lang::Ja, 0, &id);
+    merge(&mut b, &export(&a));
+    merge(&mut b, &stale);
+    assert!(b.lang_words(Lang::Ja).unwrap().lists.is_empty());
 }
 
 #[test]

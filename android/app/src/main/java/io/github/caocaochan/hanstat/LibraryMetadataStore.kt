@@ -48,6 +48,8 @@ internal data class CustomColumnDef(
     val uid: String = "",
     val renamedAt: Long = 0L,
 ) {
+    fun layoutKey(): String = if (uid.isBlank()) canonicalKey() else "uid:$uid"
+
     fun canonicalKey(): String = canonicalColumnKey(
         if (type == CustomColumnType.YesNo) "bool" else type.wire,
         name,
@@ -278,10 +280,35 @@ internal class LibraryMetadataStore(context: Context) {
     private val overridesFile = File(dir, "analysis_overrides.json")
 
     fun loadAllBookAnalysisOverrides(): Map<String, BookAnalysisOverrides> = synchronized(lock) {
-        if (!overridesFile.isFile) return emptyMap()
-        val raw = runCatching { overridesFile.readText(Charsets.UTF_8) }.getOrNull() ?: return emptyMap()
-        val json = runCatching { JSONObject(raw) }.getOrNull() ?: return emptyMap()
-        val out = LinkedHashMap<String, BookAnalysisOverrides>()
+        runCatching { readAnalysisOverrides().activeOverrides() }.getOrDefault(emptyMap())
+    }
+
+    // Keep clears in the same file as active overrides. Legacy entries have no clock.
+    private data class DatedOverride(val value: BookAnalysisOverrides, val at: Long)
+
+
+    // Keep the received spelling on disk for re-export. The reader uses enum names
+    // and Android encoding labels, while desktop writes lowercase language names.
+    private fun Map<String, DatedOverride>.activeOverrides() =
+        filterValues { !it.value.isEmpty }.mapValues { (_, record) ->
+            val ov = record.value
+            val language = ov.languageOverride?.let { raw ->
+                BookLanguage.entries.firstOrNull { it.name.equals(raw, ignoreCase = true) }?.name
+                    ?: when (val key = raw.lowercase()) {
+                        "chinese" -> BookLanguage.Simplified.name
+                        "zh-hant", "zh-hans", in BookLanguage.supportedCodeSet -> BookLanguage.fromTag(key).name
+                        else -> raw
+                    }
+            }
+            ov.copy(
+                languageOverride = language,
+                encodingOverride = if (ov.encodingOverride == "windows1252") "windows-1252" else ov.encodingOverride,
+            )
+        }
+    private fun readAnalysisOverrides(): MutableMap<String, DatedOverride> {
+        val out = linkedMapOf<String, DatedOverride>()
+        if (!overridesFile.isFile) return out
+        val json = JSONObject(overridesFile.readText(Charsets.UTF_8))
         val keys = json.keys()
         while (keys.hasNext()) {
             val bookId = keys.next()
@@ -296,9 +323,9 @@ internal class LibraryMetadataStore(context: Context) {
                 }
             }.distinct().sorted()
             val item = BookAnalysisOverrides(lang, seg, excl, enc)
-            if (!item.isEmpty) out[bookId] = item
+            out[bookId] = DatedOverride(item, o.optLong("updated_at", 1L))
         }
-        out
+        return out
     }
 
     fun loadBookAnalysisOverrides(bookId: String): BookAnalysisOverrides =
@@ -306,31 +333,35 @@ internal class LibraryMetadataStore(context: Context) {
 
     fun saveBookAnalysisOverrides(bookId: String, overrides: BookAnalysisOverrides): Map<String, BookAnalysisOverrides> =
         synchronized(lock) {
-            val cur = loadAllBookAnalysisOverrides().toMutableMap()
-            if (overrides.isEmpty) cur.remove(bookId) else cur[bookId] = overrides
-            persistBookAnalysisOverrides(cur)
-            cur
+            val cur = readAnalysisOverrides()
+            val old = cur[bookId]
+            if (old?.value != overrides) {
+                cur[bookId] = DatedOverride(overrides, maxOf(System.currentTimeMillis(), (old?.at ?: 0L) + 1))
+                persistBookAnalysisOverrides(cur)
+            }
+            cur.activeOverrides()
         }
 
     /** [chapters]: for each old chapter, the new one with its text. */
     fun rekeyBookAnalysisOverrides(oldId: String, newId: String, chapters: List<Int?>): Map<String, BookAnalysisOverrides> =
         synchronized(lock) {
-            val cur = loadAllBookAnalysisOverrides().toMutableMap()
-            val existing = cur.remove(oldId) ?: return cur
-            val moved = existing.copy(
-                excludedSections = existing.excludedSections.mapNotNull(chapters::getOrNull).sorted(),
+            val cur = readAnalysisOverrides()
+            val existing = cur.remove(oldId) ?: return loadAllBookAnalysisOverrides()
+            val moved = existing.value.copy(
+                excludedSections = existing.value.excludedSections.mapNotNull(chapters::getOrNull).sorted(),
                 encodingOverride = null,
             )
-            if (newId !in cur && !moved.isEmpty) cur[newId] = moved
+            if (newId !in cur) cur[newId] = existing.copy(value = moved)
             persistBookAnalysisOverrides(cur)
-            cur
+            cur.activeOverrides()
         }
 
-    private fun persistBookAnalysisOverrides(map: Map<String, BookAnalysisOverrides>) {
+    private fun persistBookAnalysisOverrides(map: Map<String, DatedOverride>) {
         dir.mkdirs()
         val root = JSONObject()
-        map.forEach { (bookId, item) ->
-            val obj = JSONObject()
+        map.forEach { (bookId, record) ->
+            val item = record.value
+            val obj = JSONObject().put("updated_at", record.at)
             item.languageOverride?.let { obj.put("language", it) }
             item.segmenterOverride?.let { obj.put("segmenter", it) }
             item.encodingOverride?.let { obj.put("encoding", it) }
@@ -448,6 +479,21 @@ internal class LibraryMetadataStore(context: Context) {
         )
         saveCustomColumns(next)
         next
+    }
+
+    fun applyColumnLayout(order: List<String>, hidden: Set<String>): CustomColumnsState? = synchronized(lock) {
+        val cur = loadCustomColumns()
+        val columns = cur.columns.toMutableList()
+        fun CustomColumnDef.matches(key: String) = layoutKey() == key || canonicalKey() == key ||
+            key == name || key == id || key == "Field:$id"
+        val ranked = columns.mapIndexedNotNull { i, col ->
+            val rank = order.indexOfFirst { col.matches(it) }
+            val hide = hidden.any { col.matches(it) }
+            if (rank < 0 && !hide) null else Triple(i, if (rank < 0) i else rank, col.copy(showOnShelf = !hide))
+        }
+        ranked.zip(ranked.sortedBy { it.second }).forEach { (slot, item) -> columns[slot.first] = item.third }
+        if (columns == cur.columns) return null
+        cur.copy(columns = columns).also(::saveCustomColumns)
     }
 
     fun setColumnVisible(columnId: String, visible: Boolean): CustomColumnsState = synchronized(lock) {
@@ -948,12 +994,13 @@ internal class LibraryMetadataStore(context: Context) {
         true
     }
 
-    fun exportAnalysisOverridesSyncJson(): JSONObject? {
-        val all = loadAllBookAnalysisOverrides()
+    fun exportAnalysisOverridesSyncJson(): JSONObject? = synchronized(lock) {
+        val all = readAnalysisOverrides()
         if (all.isEmpty()) return null
         val booksObj = JSONObject()
-        all.forEach { (bookId, ov) ->
-            if (bookId.length == 64 && !ov.isEmpty) {
+        all.forEach { (bookId, record) ->
+            val ov = record.value
+            if (bookId.length == 64) {
                 booksObj.put(
                     bookId,
                     JSONObject().apply {
@@ -961,7 +1008,7 @@ internal class LibraryMetadataStore(context: Context) {
                         ov.segmenterOverride?.let { put("segmenter", it) }
                         ov.encodingOverride?.let { put("encoding", it) }
                         if (ov.excludedSections.isNotEmpty()) put("excluded_sections", JSONArray(ov.excludedSections))
-                        put("updated_at", 1L)
+                        put("updated_at", record.at)
                     },
                 )
             }
@@ -976,7 +1023,7 @@ internal class LibraryMetadataStore(context: Context) {
         if (!res.changed) return null
         val merged = JSONObject(res.json)
         val booksObj = merged.optJSONObject("books") ?: return null
-        val next = loadAllBookAnalysisOverrides().toMutableMap()
+        val next = readAnalysisOverrides()
         val keys = booksObj.keys()
         while (keys.hasNext()) {
             val bid = keys.next()
@@ -987,10 +1034,10 @@ internal class LibraryMetadataStore(context: Context) {
             val exclArr = o.optJSONArray("excluded_sections")
             val excl = if (exclArr != null) List(exclArr.length()) { exclArr.optInt(it) }.distinct().sorted() else emptyList()
             val item = BookAnalysisOverrides(lang, seg, excl, enc)
-            if (item.isEmpty) next.remove(bid) else next[bid] = item
+            next[bid] = DatedOverride(item, o.optLong("updated_at", 0L))
         }
         persistBookAnalysisOverrides(next)
-        next
+        next.activeOverrides()
     }
 
     private fun serializeReadingPathPlan(p: ReadingPathPlanPrefs): JSONObject = JSONObject()

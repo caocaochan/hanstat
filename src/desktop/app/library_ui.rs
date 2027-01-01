@@ -834,6 +834,12 @@ impl YeduApp {
                     b.title.clone_from(&book.title);
                     b.lang = book.lang;
                     b.finished = Some(crate::store::now_unix());
+                    let at = st
+                        .sync_meta
+                        .finished_updated_at
+                        .entry(id.clone())
+                        .or_default();
+                    *at = crate::sync_backend::now_unix_ms().max(at.saturating_add(1));
                 });
                 rs::book_changed(id);
                 let _ = rs::save();
@@ -968,18 +974,20 @@ impl YeduApp {
             let update = cx
                 .background_executor()
                 .spawn(async move {
-                    crate::store::compute_read_rule_update(
+                    let update = crate::store::compute_read_rule_update(
                         &hist_path,
                         &snapshots,
                         percent,
                         min_count,
                         fold_zh,
                         reselect_books,
-                    )
+                    );
+                    (snapshots, update)
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
-                if app.read_rule_gen != run_gen {
+                let (snapshots, update) = update;
+                if app.read_rule_gen != run_gen || snapshots != app.store.read_book_snapshots() {
                     return;
                 }
                 let changed = app.store.apply_read_rule_update(update).unwrap_or(false);
@@ -1036,6 +1044,7 @@ impl YeduApp {
         if let Some(lw) = self.store.known.lang_words_mut(lang) {
             if !lw.names.iter().any(|w| w == word) {
                 lw.names.push(word.to_owned());
+                self.store.known.record_name_state(lang, word, true);
                 let _ = self.store.known.save();
             }
         } else {
@@ -1043,6 +1052,8 @@ impl YeduApp {
             if !words.iter().any(|w| w == word) {
                 words.push(word.to_owned());
                 let _ = hanstat::save_user_dict(&words);
+                self.store.known.record_name_state(lang, word, true);
+                let _ = self.store.known.save();
                 crate::views::vocab_modal::invalidate_user_dict_cache();
             }
         }

@@ -25,6 +25,7 @@ internal data class GoalHistoryEntry(
     val fromDay: Long,
     val minutes: Int,
     val chars: Int,
+    val updatedAt: Long = 0L,
 )
 
 /**
@@ -112,7 +113,8 @@ internal data class ReadingTrackerSettings(
             base += GoalHistoryEntry(0L, previous.dailyGoalMinutes, previous.dailyGoalChars)
         }
         val existingIdx = base.indexOfLast { it.fromDay == todayEpoch }
-        val entry = GoalHistoryEntry(todayEpoch, dailyGoalMinutes, dailyGoalChars)
+        val prior = base.getOrNull(existingIdx)?.updatedAt ?: 0L
+        val entry = GoalHistoryEntry(todayEpoch, dailyGoalMinutes, dailyGoalChars, maxOf(System.currentTimeMillis(), prior + 1))
         if (existingIdx >= 0) base[existingIdx] = entry else base += entry
         return copy(goalHistory = base.sortedBy { it.fromDay })
     }
@@ -135,6 +137,43 @@ internal data class ReaderBottomBarSettings(
     val bookPercent: Boolean = false,
 )
 
+internal fun ReadingTrackerSettings.syncSpeeds(): JSONObject {
+    val speeds = JSONObject()
+    val cleared = JSONArray()
+    fun record(key: String, value: Int) {
+        if (value > 0) speeds.put(key, value) else cleared.put(key)
+    }
+    record("zh", manualChineseCpm)
+    record("ko", manualKoreanCpm)
+    record("ja", manualJapaneseCpm)
+    record("en", manualEnglishWpm)
+    record("de", manualGermanWpm)
+    record("fr", manualFrenchWpm)
+    record("es", manualSpanishWpm)
+    record("id", manualIndonesianWpm)
+    return JSONObject().put("speeds", speeds).put("cleared_speeds", cleared)
+}
+
+internal fun ReadingTrackerSettings.withSyncedSpeeds(incoming: JSONObject): ReadingTrackerSettings {
+    // All-auto snapshots omit speeds entirely. Missing tags in older snapshots are untouched.
+    val speeds = incoming.optJSONObject("speeds") ?: JSONObject()
+    val cleared = incoming.optJSONArray("cleared_speeds") ?: JSONArray()
+    fun sp(key: String, fallback: Int): Int {
+        val current = if ((0 until cleared.length()).any { cleared.optString(it) == key }) 0 else fallback
+        return speeds.optInt(key, current).coerceIn(0, 5_000)
+    }
+    return copy(
+        manualChineseCpm = sp("zh", manualChineseCpm),
+        manualKoreanCpm = sp("ko", manualKoreanCpm),
+        manualJapaneseCpm = sp("ja", manualJapaneseCpm),
+        manualEnglishWpm = sp("en", manualEnglishWpm),
+        manualGermanWpm = sp("de", manualGermanWpm),
+        manualFrenchWpm = sp("fr", manualFrenchWpm),
+        manualSpanishWpm = sp("es", manualSpanishWpm),
+        manualIndonesianWpm = sp("id", manualIndonesianWpm),
+    )
+}
+
 internal class ReadingTrackerSettingsStore(context: Context) {
     private val prefs = context.getSharedPreferences("reader", Context.MODE_PRIVATE)
 
@@ -152,6 +191,7 @@ internal class ReadingTrackerSettingsStore(context: Context) {
                                 fromDay = o.optLong("fromDay", 0L),
                                 minutes = o.optInt("minutes", 0).coerceIn(0, 600),
                                 chars = o.optInt("chars", 0).coerceIn(0, 200_000),
+                                updatedAt = o.optLong("updatedAt", 0L).coerceAtLeast(0L),
                             ),
                         )
                     }
@@ -196,7 +236,8 @@ internal class ReadingTrackerSettingsStore(context: Context) {
                     JSONObject()
                         .put("fromDay", e.fromDay)
                         .put("minutes", e.minutes.coerceIn(0, 600))
-                        .put("chars", e.chars.coerceIn(0, 200_000)),
+                        .put("chars", e.chars.coerceIn(0, 200_000))
+                        .put("updatedAt", e.updatedAt),
                 )
             }
         }.toString()

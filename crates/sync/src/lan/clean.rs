@@ -191,7 +191,11 @@ fn fit(s: &mut PortableSettings) {
                 && let Some(oldest) = v.read_books.pop()
             {
                 words -= oldest.words.len();
+                v.across.remove(oldest.lang().tag());
             }
+        }
+        if v.across.values().map(|s| s.words.len()).sum::<usize>() > MAX_READ_WORDS {
+            v.across.clear();
         }
     }
     if let Some(l) = &mut s.lastingtales {

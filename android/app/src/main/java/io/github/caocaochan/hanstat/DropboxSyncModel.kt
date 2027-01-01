@@ -1139,57 +1139,16 @@ internal class DropboxSyncModel(
             tombstones = latestTombstones.synced,
             voicesJson = ownPreviousState?.voicesJson,
         )
-        // Sanitize & validate before uploading so caps/invariants never corrupt our list.
-        var stateToUpload = localState
-        var uploadPayload = DropboxSyncClient.sanitizeAndValidateDeviceState(stateToUpload.json().toString())
-        var uploadBytes = uploadPayload.toByteArray(Charsets.UTF_8)
-        val extraObj = JSONObject()
-        if (uploadBytes.size > DropboxStateSidecarThresholdBytes) {
-            stateToUpload.settings.ankiKnownJson?.let { ak ->
-                extraObj.put("anki_known", ak)
-                stateToUpload = stateToUpload.copy(settings = stateToUpload.settings.copy(ankiKnownJson = null))
-                uploadPayload = DropboxSyncClient.sanitizeAndValidateDeviceState(stateToUpload.json().toString())
-                uploadBytes = uploadPayload.toByteArray(Charsets.UTF_8)
-            }
-            if (uploadBytes.size > DropboxStateSidecarThresholdBytes) {
-                stateToUpload.settings.savedWordsJson?.let { sw ->
-                    extraObj.put("saved_words", sw)
-                    stateToUpload = stateToUpload.copy(settings = stateToUpload.settings.copy(savedWordsJson = null))
-                    uploadPayload = DropboxSyncClient.sanitizeAndValidateDeviceState(stateToUpload.json().toString())
-                    uploadBytes = uploadPayload.toByteArray(Charsets.UTF_8)
-                }
-            }
-            val vocabForSidecar = stateToUpload.settings.vocabulary
-            if (uploadBytes.size > DropboxStateSidecarThresholdBytes && vocabForSidecar != null) {
-                extraObj.put("vocabulary", vocabForSidecar.json())
-                stateToUpload = stateToUpload.copy(settings = stateToUpload.settings.copy(vocabulary = null))
-                uploadPayload = DropboxSyncClient.sanitizeAndValidateDeviceState(stateToUpload.json().toString())
-                uploadBytes = uploadPayload.toByteArray(Charsets.UTF_8)
-            }
-            val comics = stateToUpload.settings.comicsJson
-            if (uploadBytes.size > DropboxStateSidecarThresholdBytes && comics != null) {
-                extraObj.put("comics", comics)
-                stateToUpload = stateToUpload.copy(settings = stateToUpload.settings.copy(comicsJson = null))
-                uploadPayload = DropboxSyncClient.sanitizeAndValidateDeviceState(stateToUpload.json().toString())
-                uploadBytes = uploadPayload.toByteArray(Charsets.UTF_8)
-            }
-        }
-        if (extraObj.length() > 0) {
-            extraObj.put("version", DropboxStateVersion)
-            extraObj.put("device_id", deviceId)
-            extraObj.put("updated_at", stateToUpload.updatedAt)
-            val extraBytes = extraObj.toString().toByteArray(Charsets.UTF_8)
-            if (extraBytes.size.toLong() <= DropboxMaxStateBytes) {
-                dropbox.put(ownExtraPath, extraBytes)
-            }
-        } else if (ownHadExtra) {
+        val upload = io.github.caocaochan.hanstat.readerbridge.dropboxDeviceUpload(localState.json().toString())
+        upload.extra?.let { dropbox.put(ownExtraPath, it) }
+        dropbox.put(ownPath, upload.main)
+        if (upload.extra == null && ownHadExtra) {
             quietly { dropbox.delete(ownExtraPath) }
         }
-        dropbox.put(ownPath, uploadBytes)
         // Analyses replaced by newer ones, or of books deleted everywhere. Only when every device's
         // list was read: what one of them names is in use.
         if (prefs.bookAnalysis && analysesListed && allRead) {
-            val kept = (remotes + stateToUpload).flatMap { device ->
+            val kept = (remotes + localState).flatMap { device ->
                 device.books.values.mapNotNull { b ->
                     b.analysisMetaJson?.optString("hash")?.takeIf { it.isNotEmpty() }?.let { DropboxSyncClient.cloudAnalysisPath(b.id, it) }
                 }

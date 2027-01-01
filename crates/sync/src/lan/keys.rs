@@ -102,7 +102,7 @@ impl SettingsSyncTimestamps {
 
     pub fn touch_at(&mut self, key: &str, now_ms: u64) {
         let entry = self.updated_at.entry(key.to_owned()).or_insert(0);
-        *entry = (*entry).max(now_ms);
+        *entry = entry.saturating_add(1).max(now_ms);
     }
 
     pub fn adopt(&mut self, key: &str, ts: u64) {

@@ -504,7 +504,7 @@ pub struct ReadingStats {
     #[serde(skip)]
     pub lookups: BTreeMap<String, LookedUp>,
     /// LWW sync metadata for forgotten lookups, hidden-recent, goals, and finished dates.
-    #[serde(skip)]
+    #[serde(default, skip_serializing_if = "StatsSyncMeta::is_empty")]
     pub sync_meta: StatsSyncMeta,
 }
 
@@ -516,16 +516,31 @@ impl ReadingStats {
 
     /// Change the goal from `today` on; days before keep theirs.
     pub fn set_goal(&mut self, today: i32, minutes: u32, chars: u64) {
-        self.goals.retain(|g| g.from_day < today);
-        let g = Goal {
+        let old = self
+            .sync_meta
+            .goal_updated_at
+            .get(&today)
+            .copied()
+            .unwrap_or_default();
+        self.set_goal_at(today, minutes, chars, now_ms().max(old.saturating_add(1)));
+    }
+
+    fn set_goal_at(&mut self, today: i32, minutes: u32, chars: u64, at: u64) {
+        // Keep an explicit entry even when changing back to yesterday's goal.
+        // Otherwise another device can bring back the superseded value.
+        let previous = self.sync_meta.goal_updated_at.entry(today).or_default();
+        if *previous > at {
+            return;
+        }
+        *previous = at;
+        let goal = Goal {
             from_day: today,
             minutes,
             chars,
         };
-        if self.goals.last().map(|l| (l.minutes, l.chars)) != Some((minutes, chars))
-            || self.goals.is_empty()
-        {
-            self.goals.push(g);
+        match self.goals.binary_search_by_key(&today, |g| g.from_day) {
+            Ok(i) => self.goals[i] = goal,
+            Err(i) => self.goals.insert(i, goal),
         }
     }
 
@@ -1016,9 +1031,14 @@ pub fn reset_book(id: &str) {
     s.stats.places.remove(id);
     s.places_dirty.remove(id);
     s.places_removed.insert(id.to_owned());
-    if s.stats.hidden_recent.remove(id) {
-        s.meta_dirty = true;
-    }
+    s.stats.hidden_recent.remove(id);
+    let at = now_ms().max(1);
+    s.stats.sync_meta.hidden_recent_marks.insert(
+        id.into(),
+        hanstat_sync::lan::BookBoolMark { value: false, at },
+    );
+    s.stats.sync_meta.finished_updated_at.insert(id.into(), at);
+    s.meta_dirty = true;
     s.revision += 1;
     drop(s);
     for sid in erased {
@@ -2075,6 +2095,7 @@ pub fn export_tracker_sync_settings() -> hanstat_sync::lan::TrackerSyncSettings 
 
 pub fn apply_tracker_sync_settings(
     incoming: hanstat_sync::lan::TrackerSyncSettings,
+    edited_at: u64,
 ) -> Result<(), String> {
     if let Some(error) = problem() {
         return Err(error);
@@ -2093,11 +2114,11 @@ pub fn apply_tracker_sync_settings(
         set.session_summary_popup = incoming.session_summary_popup;
         set.apply_reminder_sync(incoming.reminders.as_ref());
         let today = local_day(now(), set.day_start_hour);
-        s.stats.set_goal(
-            today,
-            incoming.daily_goal_minutes.min(600),
-            u64::from(incoming.daily_goal_chars.min(200_000)),
-        );
+        let minutes = incoming.daily_goal_minutes.min(600);
+        let chars = u64::from(incoming.daily_goal_chars.min(200_000));
+        if s.stats.goal_on(today).map(|g| (g.minutes, g.chars)) != Some((minutes, chars)) {
+            s.stats.set_goal_at(today, minutes, chars, edited_at);
+        }
         s.meta_dirty = true;
         s.revision += 1;
     }
@@ -2656,6 +2677,17 @@ pub fn export_goal_history_sync() -> hanstat_sync::lan::GoalHistorySync {
                     at,
                 },
             );
+        }
+    }
+    // A reset or a clear may have no remaining book row to export.
+    for (id, &at) in &s.stats.sync_meta.finished_updated_at {
+        if at > 0 && hanstat_sync::lan::is_book_id(id) {
+            book_finished
+                .entry(id.clone())
+                .or_insert(hanstat_sync::lan::BookFinishedMark {
+                    finished_secs: None,
+                    at,
+                });
         }
     }
     let mut book_started = s.stats.sync_meta.started_marks.clone();
@@ -4276,6 +4308,21 @@ mod tests {
         assert_eq!(v, 1);
     }
 
+    #[test]
+    fn synced_goal_revert_survives_stale_replay_and_preserves_later_days() {
+        let mut s = ReadingStats::default();
+        s.set_goal_at(1, 20, 0, 100);
+        s.set_goal_at(2, 40, 0, 200);
+        s.set_goal_at(3, 10, 0, 300);
+        s.set_goal_at(2, 20, 0, 400);
+        s.set_goal_at(2, 40, 0, 200);
+        assert_eq!(
+            s.goals.iter().map(|g| g.minutes).collect::<Vec<_>>(),
+            [20, 20, 10]
+        );
+        assert_eq!(s.sync_meta.goal_updated_at[&2], 400);
+    }
+
     fn sample() -> ReadingStats {
         let mut s = ReadingStats::default();
         s.settings.idle_mins = 7;
@@ -4341,7 +4388,7 @@ mod tests {
             books: s.books.clone().into_iter().collect(),
             removed: vec![],
             meta: Some((s.settings.clone(), s.goals.clone(), s.hidden_recent.clone())),
-            sync_meta: None,
+            sync_meta: Some(s.sync_meta.clone()),
             places: s.places.clone().into_iter().collect(),
             places_removed: vec![],
             lookups: vec![],

@@ -1116,6 +1116,20 @@ fn index_text(
     }
 }
 
+/// A table row before its cells are built.
+struct PlannedRow<'e> {
+    style: Style,
+    /// The ids of the row, and of its group if it is the first there.
+    ids: Vec<String>,
+    cells: Vec<PlannedCell<'e>>,
+}
+
+enum PlannedCell<'e> {
+    Element(scraper::ElementRef<'e>, Box<Style>),
+    /// Content that is in no cell, for one of its own.
+    Loose(Vec<ego_tree::NodeRef<'e, scraper::Node>>),
+}
+
 /// Where a link is and what it was taken for.
 struct LinkOrigin {
     /// The characters of text before it, as in [`Chapter::anchors`].
@@ -1597,16 +1611,22 @@ impl Builder<'_> {
         block
     }
 
-    /// Build a structured `BlockKind::Table` from an HTML `<table>` / `display: table`.
+    /// The block for an HTML `<table>` or an element with `display: table`.
     fn table_block(&mut self, el: &scraper::ElementRef, style: Style) -> Block {
+        let mut plan = Vec::new();
+        self.plan_rows(el, &style, &mut plan);
+        // Books place a single block on the page with `display: table`. With
+        // nothing side by side it is laid out as any other block is.
+        if el.value().name() != "table" && plan.iter().all(|r| r.cells.len() < 2) {
+            return self.block(el, style);
+        }
         let id = el.value().id().map(str::to_owned);
         if let Some(id) = &id {
             self.anchors
                 .push((id.clone(), self.text_len, self.han_seen));
         }
         let sid = self.push(style.clone());
-        let mut rows = Vec::new();
-        self.collect_table_rows(el, &style, &mut rows);
+        let mut rows: Vec<TableRow> = plan.into_iter().map(|r| self.table_row(r)).collect();
         fill_row_spans(&mut rows);
         if let Some(caption) = self.table_caption(el, &style, &rows) {
             rows.insert(0, caption);
@@ -1657,66 +1677,182 @@ impl Builder<'_> {
         Some(TableRow { cells: vec![cell] })
     }
 
-    fn collect_table_rows(
+    /// The rows of a table or row group, nothing in it left out: what is not in
+    /// a row gets one (CSS 2.2 §17.2.1, "Generate missing child wrappers").
+    fn plan_rows<'e>(
         &mut self,
-        el: &scraper::ElementRef,
+        el: &scraper::ElementRef<'e>,
         parent: &Style,
-        rows: &mut Vec<TableRow>,
+        rows: &mut Vec<PlannedRow<'e>>,
     ) {
-        for node in el.children() {
-            let Some(c) = scraper::ElementRef::wrap(node) else {
-                continue;
-            };
-            let cname = c.value().name();
-            if matches!(cname, "colgroup" | "col" | "caption") {
-                continue;
-            }
-            let cst = self.compute(&c, parent);
-            if cst.display == Display::None {
-                continue;
-            }
-            if cname == "tr" || cst.display == Display::TableRow {
-                let mut cells = Vec::new();
-                for cell_node in c.children() {
-                    let Some(cell_el) = scraper::ElementRef::wrap(cell_node) else {
-                        continue;
-                    };
-                    let cell_st = self.compute(&cell_el, &cst);
-                    if cell_st.display == Display::None {
-                        continue;
-                    }
-                    let is_cell = matches!(cell_el.value().name(), "td" | "th")
-                        || cell_st.display == Display::TableCell;
-                    if is_cell {
-                        let span = |name: &str, most: u16| {
-                            cell_el
-                                .value()
-                                .attr(name)
-                                .and_then(|s| s.trim().parse::<u16>().ok())
-                                .unwrap_or(1)
-                                .clamp(1, most)
-                        };
-                        let colspan = span("colspan", 16);
-                        let rowspan = span("rowspan", 999);
-                        let is_header = cell_el.value().name() == "th";
-                        let blk = self.block(&cell_el, cell_st);
-                        cells.push(TableCell {
-                            block: blk,
-                            colspan,
-                            rowspan,
-                            is_header,
-                        });
-                    }
-                }
-                if !cells.is_empty() {
-                    rows.push(TableRow { cells });
-                }
-            } else if matches!(cname, "thead" | "tbody" | "tfoot")
-                || cst.display == Display::TableRowGroup
-            {
-                self.collect_table_rows(&c, &cst, rows);
+        /// The row for the content since the last real one.
+        fn close<'e>(
+            b: &mut Builder,
+            loose: &mut Vec<ego_tree::NodeRef<'e, scraper::Node>>,
+            parent: &Style,
+            rows: &mut Vec<PlannedRow<'e>>,
+        ) {
+            let style = parent.inherit();
+            let cells = b.plan_cells(loose.drain(..), &style);
+            if !cells.is_empty() {
+                rows.push(PlannedRow {
+                    style,
+                    ids: Vec::new(),
+                    cells,
+                });
             }
         }
+        let mut loose = Vec::new();
+        for node in el.children() {
+            let Some(c) = scraper::ElementRef::wrap(node) else {
+                loose.push(node);
+                continue;
+            };
+            let name = c.value().name();
+            if matches!(name, "colgroup" | "col" | "caption") {
+                continue;
+            }
+            let style = self.compute(&c, parent);
+            let ids = c.value().id().map(str::to_owned);
+            if style.display == Display::None {
+                continue;
+            } else if name == "tr" || style.display == Display::TableRow {
+                close(self, &mut loose, parent, rows);
+                let cells = self.plan_cells(c.children(), &style);
+                if !cells.is_empty() {
+                    rows.push(PlannedRow {
+                        style,
+                        ids: ids.into_iter().collect(),
+                        cells,
+                    });
+                }
+            } else if matches!(name, "thead" | "tbody" | "tfoot")
+                || style.display == Display::TableRowGroup
+            {
+                close(self, &mut loose, parent, rows);
+                let first = rows.len();
+                self.plan_rows(&c, &style, rows);
+                if let Some(row) = rows.get_mut(first) {
+                    row.ids.splice(0..0, ids);
+                }
+            } else {
+                loose.push(node);
+            }
+        }
+        close(self, &mut loose, parent, rows);
+    }
+
+    /// The cells of a row. Each run of anything else shares a cell.
+    fn plan_cells<'e>(
+        &mut self,
+        nodes: impl Iterator<Item = ego_tree::NodeRef<'e, scraper::Node>>,
+        row: &Style,
+    ) -> Vec<PlannedCell<'e>> {
+        let mut cells = Vec::new();
+        for node in nodes {
+            match node.value() {
+                // White space between cells is no content.
+                scraper::Node::Text(t)
+                    if t.trim().is_empty()
+                        && !matches!(cells.last(), Some(PlannedCell::Loose(_))) =>
+                {
+                    continue;
+                }
+                scraper::Node::Text(_) => {}
+                scraper::Node::Element(_) => {
+                    let Some(c) = scraper::ElementRef::wrap(node) else {
+                        continue;
+                    };
+                    let style = self.compute(&c, row);
+                    if style.display == Display::None {
+                        continue;
+                    }
+                    if matches!(c.value().name(), "td" | "th")
+                        || style.display == Display::TableCell
+                    {
+                        cells.push(PlannedCell::Element(c, Box::new(style)));
+                        continue;
+                    }
+                }
+                _ => continue,
+            }
+            match cells.last_mut() {
+                Some(PlannedCell::Loose(run)) => run.push(node),
+                _ => cells.push(PlannedCell::Loose(vec![node])),
+            }
+        }
+        cells
+    }
+
+    fn table_row(&mut self, row: PlannedRow) -> TableRow {
+        let ids: Vec<Inline> = row
+            .ids
+            .into_iter()
+            .map(|id| {
+                self.anchors
+                    .push((id.clone(), self.text_len, self.han_seen));
+                Inline::Anchor(id)
+            })
+            .collect();
+        let mut cells: Vec<TableCell> = row
+            .cells
+            .into_iter()
+            .map(|cell| match cell {
+                PlannedCell::Element(el, style) => {
+                    let span = |name: &str, most: u16| {
+                        el.value()
+                            .attr(name)
+                            .and_then(|s| s.trim().parse::<u16>().ok())
+                            .unwrap_or(1)
+                            .clamp(1, most)
+                    };
+                    TableCell {
+                        colspan: span("colspan", 16),
+                        rowspan: span("rowspan", 999),
+                        is_header: el.value().name() == "th",
+                        block: self.block(&el, *style),
+                    }
+                }
+                PlannedCell::Loose(nodes) => TableCell {
+                    block: self.anonymous_block(nodes, row.style.inherit()),
+                    colspan: 1,
+                    rowspan: 1,
+                    is_header: false,
+                },
+            })
+            .collect();
+        if !ids.is_empty()
+            && let Some(first) = cells.first_mut()
+        {
+            first.block.children.insert(0, Child::Inline(ids));
+        }
+        TableRow { cells }
+    }
+
+    /// A block that no element stands for, round `nodes`.
+    fn anonymous_block(
+        &mut self,
+        nodes: Vec<ego_tree::NodeRef<scraper::Node>>,
+        style: Style,
+    ) -> Block {
+        let sid = self.push(style.clone());
+        let mut block = Block {
+            style: sid,
+            kind: BlockKind::Flow,
+            children: Vec::new(),
+            id: None,
+            spoiler: None,
+            heading: false,
+            paragraph: false,
+            uncounted: false,
+            lang: None,
+            is_footnote: false,
+            list_depth: self.list_depth,
+        };
+        let mut run = Run::default();
+        self.nodes(nodes.into_iter(), &style, sid, &mut block, &mut run, None);
+        self.flush(&mut block, &mut run);
+        block
     }
 
     fn flush(&mut self, block: &mut Block, run: &mut Run) {
@@ -1741,7 +1877,20 @@ impl Builder<'_> {
         run: &mut Run,
         link: Option<u32>,
     ) {
-        for node in el.children() {
+        self.nodes(el.children(), style, sid, block, run, link);
+    }
+
+    /// `nodes`, children of an element with `style`.
+    fn nodes<'e>(
+        &mut self,
+        nodes: impl Iterator<Item = ego_tree::NodeRef<'e, scraper::Node>>,
+        style: &Style,
+        sid: StyleId,
+        block: &mut Block,
+        run: &mut Run,
+        link: Option<u32>,
+    ) {
+        for node in nodes {
             match node.value() {
                 scraper::Node::Text(t) => {
                     let n = run.text(t, sid, style.white_space, link);

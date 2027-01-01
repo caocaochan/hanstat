@@ -581,7 +581,7 @@ internal fun activeLanguageCodes(
     vocab.markedKnownByLang.forEach { (k, v) -> if (v.isNotEmpty()) add(k) }
     vocab.markedUnknownByLang.forEach { (k, v) -> if (v.isNotEmpty()) add(k) }
     vocab.namesByLang.forEach { (k, v) -> if (v.isNotEmpty()) add(k) }
-    vocab.acrossByLang.forEach { (k, v) -> if (v.isNotEmpty()) add(k) }
+    vocab.acrossByLang.forEach { (k, v) -> if (v.words.isNotEmpty()) add(k) }
     if (vocab.hsk2025Levels.isNotEmpty() || vocab.hsk2021Levels.isNotEmpty() ||
         vocab.hsk2Levels.isNotEmpty() || vocab.tocflLevels.isNotEmpty()
     ) add("zh")

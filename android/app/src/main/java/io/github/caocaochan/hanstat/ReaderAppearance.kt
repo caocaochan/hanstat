@@ -517,7 +517,7 @@ internal class ReaderDefaultsStore(context: Context) {
     private val syncTsPrefs = context.applicationContext.getSharedPreferences("sync_settings_ts", Context.MODE_PRIVATE)
 
     private fun touchSyncTs(key: String) {
-        syncTsPrefs.edit { putLong(key, System.currentTimeMillis()) }
+        syncTsPrefs.edit { putLong(key, maxOf(System.currentTimeMillis(), syncTsPrefs.getLong(key, 0L) + 1L)) }
     }
 
     fun desktopThemeId(): String? = preferences.getString("default_theme_id", null)

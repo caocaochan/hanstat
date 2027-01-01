@@ -2,6 +2,15 @@
 
 use super::*;
 
+// A clock can collide across devices or during two edits in one millisecond.
+// Break ties on the portable payload, never on which peer happened to receive it.
+fn wins<T: Serialize + Eq>(at: u64, next: &T, previous: u64, current: &T) -> bool {
+    at > previous
+        || (at == previous
+            && next != current
+            && serde_json::to_vec(next).ok() > serde_json::to_vec(current).ok())
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
 pub struct LastingTalesLinkSync {
@@ -70,7 +79,7 @@ impl LastingTalesSync {
                 changed = true;
             }
             if let Some(local) = self.links.get(book_id)
-                && local.updated_at < del_ts
+                && local.updated_at <= del_ts
             {
                 self.links.remove(book_id);
                 changed = true;
@@ -81,13 +90,12 @@ impl LastingTalesSync {
                 continue;
             }
             if let Some(&del_ts) = self.removed.get(book_id)
-                && del_ts > inc.updated_at
+                && del_ts >= inc.updated_at
             {
                 continue;
             }
             match self.links.get_mut(book_id) {
                 None => {
-                    self.removed.remove(book_id);
                     self.links.insert(book_id.clone(), inc.clone());
                     changed = true;
                 }
@@ -103,8 +111,9 @@ impl LastingTalesSync {
                     };
                     let adopt_incoming = inc.updated_at > local.updated_at
                         || (inc.updated_at == local.updated_at
-                            && local.journey_id.is_none()
-                            && inc.journey_id.is_some());
+                            && ((inc.journey_id.is_some() && local.journey_id.is_none())
+                                || (inc.journey_id.is_some() == local.journey_id.is_some()
+                                    && wins(inc.updated_at, inc, local.updated_at, local))));
                     if adopt_incoming {
                         let mut next = inc.clone();
                         if same_journey {
@@ -122,6 +131,7 @@ impl LastingTalesSync {
             }
         }
         if incoming.settings_updated_at > self.settings_updated_at {
+            changed = true;
             if incoming.post_mode.is_some() && incoming.post_mode != self.post_mode {
                 self.post_mode = incoming.post_mode.clone();
                 changed = true;
@@ -136,11 +146,18 @@ impl LastingTalesSync {
         } else {
             // Older or untimestamped snapshot: fill missing fields individually
             // without ever overwriting an already-set newer field.
-            if self.post_mode.is_none() && incoming.post_mode.is_some() {
+            if incoming.post_mode.is_some()
+                && (self.post_mode.is_none()
+                    || (incoming.settings_updated_at == self.settings_updated_at
+                        && incoming.post_mode > self.post_mode))
+            {
                 self.post_mode = incoming.post_mode.clone();
                 changed = true;
             }
-            if self.fetch_journeys_on_start.is_none() && incoming.fetch_journeys_on_start.is_some()
+            if incoming.fetch_journeys_on_start.is_some()
+                && (self.fetch_journeys_on_start.is_none()
+                    || (incoming.settings_updated_at == self.settings_updated_at
+                        && incoming.fetch_journeys_on_start > self.fetch_journeys_on_start))
             {
                 self.fetch_journeys_on_start = incoming.fetch_journeys_on_start;
                 changed = true;
@@ -334,14 +351,35 @@ impl ReadingPlanSync {
         let mut changed = false;
         for (lang, &mark) in &incoming.reinforce {
             if hanstat_reading_core::lang::Lang::from_code(lang).is_some()
-                && mark.at > self.reinforce.get(lang).map_or(0, |m| m.at)
+                && mark.at > 0
+                && self
+                    .reinforce
+                    .get(lang)
+                    .is_none_or(|m| wins(mark.at, &mark, m.at, m))
             {
                 self.reinforce.insert(lang.clone(), mark);
                 changed = true
             }
         }
+        let settings = |p: &Self| {
+            (
+                p.mode.clone(),
+                p.objective.clone(),
+                p.fixed_books,
+                p.target_pct_tenths,
+                p.learn_words,
+                p.incidental,
+                p.lookahead,
+                p.read_percent,
+                p.read_min_count,
+                p.keep_series,
+                p.duchinese_out,
+            )
+        };
         let should_take = incoming.settings_updated_at > self.settings_updated_at
-            || (self.settings_updated_at == 0 && !incoming.mode.is_empty() && self.mode.is_empty());
+            || (incoming.settings_updated_at == self.settings_updated_at
+                && !incoming.mode.is_empty()
+                && settings(incoming) > settings(self));
         if should_take
             && (self.mode != incoming.mode
                 || self.objective != incoming.objective
@@ -375,7 +413,7 @@ impl ReadingPlanSync {
                 continue;
             }
             match self.excluded.get_mut(book_id) {
-                Some(cur) if mark.at > cur.at => {
+                Some(cur) if (mark.at, !mark.value) > (cur.at, !cur.value) => {
                     *cur = mark;
                     changed = true;
                 }
@@ -400,7 +438,7 @@ impl ReadingPlanSync {
                     continue;
                 }
                 match target.get_mut(book_id) {
-                    Some(cur) if mark.at > cur.at => {
+                    Some(cur) if (mark.at, !mark.value) > (cur.at, !cur.value) => {
                         *cur = mark;
                         changed = true;
                     }
@@ -420,7 +458,10 @@ impl ReadingPlanSync {
                 continue;
             }
             match self.manual_order.get_mut(book_id) {
-                Some(cur) if mark.at > cur.at => {
+                Some(cur)
+                    if (mark.at, mark.rank.is_none(), mark.rank)
+                        > (cur.at, cur.rank.is_none(), cur.rank) =>
+                {
                     *cur = mark;
                     changed = true;
                 }
@@ -470,7 +511,7 @@ impl AnalysisOverridesSync {
                 continue;
             }
             match self.books.get_mut(book_id) {
-                Some(cur) if ov.updated_at > cur.updated_at => {
+                Some(cur) if wins(ov.updated_at, ov, cur.updated_at, cur) => {
                     *cur = ov.clone();
                     changed = true;
                 }
@@ -505,7 +546,7 @@ impl HiddenRecentSync {
                 continue;
             }
             match self.books.get_mut(book_id) {
-                Some(cur) if mark.at > cur.at => {
+                Some(cur) if (mark.at, !mark.value) > (cur.at, !cur.value) => {
                     *cur = mark;
                     changed = true;
                 }
@@ -556,9 +597,7 @@ pub struct BookStartedMark {
 impl BookStartedMark {
     /// Whether this one replaces `cur`. Of two days set by tracking the earlier one counts.
     fn beats(&self, cur: &Self) -> bool {
-        self.at > cur.at
-            || self.at == cur.at
-                && matches!((self.day, cur.day), (Some(new), Some(old)) if new < old)
+        self.at > cur.at || (self.at == cur.at && self.day < cur.day)
     }
 }
 
@@ -583,10 +622,8 @@ impl GoalHistorySync {
         let mut changed = false;
         for inc in &incoming.goals {
             if let Some(cur) = self.goals.iter_mut().find(|g| g.from_day == inc.from_day) {
-                if inc.updated_at > cur.updated_at
-                    || (inc.updated_at == 0
-                        && cur.updated_at == 0
-                        && (inc.minutes > cur.minutes || inc.chars > cur.chars))
+                if (inc.updated_at, inc.minutes, inc.chars)
+                    > (cur.updated_at, cur.minutes, cur.chars)
                 {
                     *cur = *inc;
                     changed = true;
@@ -604,15 +641,16 @@ impl GoalHistorySync {
                 continue;
             }
             match self.book_finished.get_mut(book_id) {
-                Some(cur) if mark.at > cur.at => {
-                    *cur = mark;
-                    changed = true;
-                }
                 Some(cur)
-                    if mark.at == 0
-                        && cur.at == 0
-                        && cur.finished_secs.is_none()
-                        && mark.finished_secs.is_some() =>
+                    if (
+                        mark.at,
+                        mark.at > 0 && mark.finished_secs.is_none(),
+                        mark.finished_secs,
+                    ) > (
+                        cur.at,
+                        cur.at > 0 && cur.finished_secs.is_none(),
+                        cur.finished_secs,
+                    ) =>
                 {
                     *cur = mark;
                     changed = true;
@@ -714,7 +752,7 @@ impl CustomThemesSync {
                 continue;
             }
             if let Some(cur) = self.themes.iter_mut().find(|t| t.id == inc.id) {
-                if inc.updated_at > cur.updated_at && *cur != *inc {
+                if wins(inc.updated_at, inc, cur.updated_at, cur) {
                     *cur = inc.clone();
                     changed = true;
                 }
@@ -795,7 +833,7 @@ impl ReaderPresetsSync {
                 continue;
             }
             if let Some(cur) = self.presets.iter_mut().find(|p| p.id == inc.id) {
-                if inc.updated_at > cur.updated_at && *cur != inc {
+                if wins(inc.updated_at, &inc, cur.updated_at, cur) {
                     *cur = inc;
                     changed = true;
                 }
@@ -819,7 +857,12 @@ impl ReaderPresetsSync {
                 }
             }
             if let Some(cur) = self.book_presets.get_mut(book_id) {
-                if clean_mark.at > cur.at && *cur != clean_mark {
+                if (
+                    clean_mark.at,
+                    clean_mark.preset_id.is_none(),
+                    &clean_mark.preset_id,
+                ) > (cur.at, cur.preset_id.is_none(), &cur.preset_id)
+                {
                     *cur = clean_mark;
                     changed = true;
                 }
@@ -908,16 +951,15 @@ impl CatalogueRegistrySync {
                 }
                 Some(cur) => {
                     if cur.book_id == inc.book_id {
-                        if inc.updated_at > cur.updated_at || inc.chapter_count > cur.chapter_count
+                        let before = cur.clone();
+                        cur.chapter_count = cur.chapter_count.max(inc.chapter_count);
+                        cur.has_audio |= inc.has_audio;
+                        if (inc.updated_at, &inc.options_json) > (cur.updated_at, &cur.options_json)
                         {
-                            cur.chapter_count = cur.chapter_count.max(inc.chapter_count);
-                            cur.has_audio |= inc.has_audio;
-                            cur.updated_at = cur.updated_at.max(inc.updated_at);
-                            if !inc.options_json.is_empty() && inc.updated_at >= cur.updated_at {
-                                cur.options_json = inc.options_json.clone();
-                            }
-                            changed = true;
+                            cur.options_json.clone_from(&inc.options_json);
+                            cur.updated_at = inc.updated_at;
                         }
+                        changed |= *cur != before;
                     } else if catalogue_entry_beats(cur, inc) {
                         rekeys.push((cur.book_id.clone(), inc.book_id.clone()));
                         *cur = inc.clone();
@@ -934,7 +976,7 @@ impl CatalogueRegistrySync {
                     self.duchinese_prefs = Some(inc_p);
                     changed = true;
                 }
-                Some(cur_p) if inc_p.updated_at > cur_p.updated_at => {
+                Some(cur_p) if wins(inc_p.updated_at, &inc_p, cur_p.updated_at, &cur_p) => {
                     self.duchinese_prefs = Some(inc_p);
                     changed = true;
                 }
@@ -1020,17 +1062,23 @@ pub struct PopupSyncSettings {
     pub show_unlisted: Option<bool>,
     pub harmonic_freq: bool,
     pub tone_colors: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tone_rgb: Vec<String>,
+    // Absent on older peers. An explicit empty palette restores theme colours.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone_rgb: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone_colors_word: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pitch_colors_word: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gender_colors_word: Option<bool>,
     pub pitch_colors: bool,
     pub gender_colors: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub gender_palette: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub popup_theme_id: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    // Empty values clear a previous selection on Android.
     pub freq_sort_dict: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub collapsed_dicts: Vec<String>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub updated_at: u64,
@@ -1152,11 +1200,17 @@ impl SavedWordsSync {
             }
             if let Some(&pos) = index.get(w) {
                 let cur = &mut self.items[pos];
-                if inc.updated_at > cur.updated_at
-                    || (inc.updated_at == 0
-                        && cur.updated_at == 0
-                        && cur.fields_json.len() < inc.fields_json.len())
-                {
+                if (
+                    inc.updated_at,
+                    inc.fields_json.len(),
+                    &inc.fields_json,
+                    &inc.book_id,
+                ) > (
+                    cur.updated_at,
+                    cur.fields_json.len(),
+                    &cur.fields_json,
+                    &cur.book_id,
+                ) {
                     *cur = inc.clone();
                     changed = true;
                 }
@@ -1353,7 +1407,7 @@ impl BookStyleRatingsSync {
                 continue;
             }
             if let Some(cur) = self.books.get_mut(book_id) {
-                if inc.updated_at > cur.updated_at {
+                if wins(inc.updated_at, &inc, cur.updated_at, cur) {
                     *cur = inc;
                     changed = true;
                 }
@@ -1394,7 +1448,7 @@ impl UserDictOverridesSync {
                     continue;
                 }
                 if let Some(cur) = target.get_mut(w) {
-                    if mark.at > cur.at {
+                    if (mark.at, !mark.value) > (cur.at, !cur.value) {
                         *cur = mark;
                         changed = true;
                     }

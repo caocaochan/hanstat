@@ -11,6 +11,7 @@ import androidx.core.graphics.ColorUtils
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.caocaochan.hanstat.readerbridge.BookAnalysisSession
+import io.github.caocaochan.hanstat.readerbridge.AcrossReading
 import io.github.caocaochan.hanstat.readerbridge.CurriculumKind
 import io.github.caocaochan.hanstat.readerbridge.DictionaryEngine
 import io.github.caocaochan.hanstat.readerbridge.DuChineseChapterInput
@@ -96,6 +97,144 @@ class ReaderNativeTest {
         assertEquals(listOf(ShelfStatusFilter.Unread), shown(0))
         assertEquals(listOf(ShelfStatusFilter.Reading), shown(99))
         assertEquals(listOf(ShelfStatusFilter.Read), shown(100))
+    }
+
+    @Test
+    fun syncSpeedsAndRevertedGoalsSurviveReplay() {
+        val local = ReadingTrackerSettings(manualChineseCpm = 200, manualEnglishWpm = 250, dailyGoalMinutes = 30)
+        val clear = JSONObject().put("cleared_speeds", JSONArray(listOf("zh")))
+        val next = local.withSyncedSpeeds(clear)
+        assertEquals(0, next.manualChineseCpm)
+        assertEquals(250, next.manualEnglishWpm)
+        assertEquals(next, local.withSyncedSpeeds(JSONObject(next.syncSpeeds().toString())))
+        assertEquals(0, local.withSyncedSpeeds(ReadingTrackerSettings().syncSpeeds()).manualEnglishWpm)
+        val first = local.copy(dailyGoalMinutes = 40).withRecordedGoalChange(15, local)
+        val reverted = local.withRecordedGoalChange(15, first)
+        assertEquals(30, reverted.goalForDay(15).first)
+        assertTrue(reverted.goalHistory.last().updatedAt > first.goalHistory.last().updatedAt)
+    }
+
+    @Test
+    fun syncPrefsRoundTripEverySwitchIndependently() {
+        val keys = LanPeerSyncPrefs().json().keys().asSequence().toList()
+        assertEquals(46, keys.size)
+        for (enabled in keys) {
+            val input = JSONObject()
+            for (key in keys) {
+                if (key == "progress") input.put(key, if (enabled == key) 15 else 0)
+                else input.put(key, enabled == key)
+            }
+            val decoded = LanPeerSyncPrefs.fromJson(input)
+            val actual = decoded.json()
+            for (key in keys) assertEquals("$enabled / $key", input.get(key), actual.get(key))
+            val choices = decoded.settingsChoice()
+            val offered = choices.json()
+            assertEquals(33, offered.length())
+            for (key in offered.keys()) {
+                val pref = if (key == "dict_manifest") "dict_bundles" else key
+                val localOnly = BuildConfig.EREADER_BUILD && key in setOf("theme", "app_appearance")
+                assertEquals("$enabled / $key", enabled == pref && !localOnly, offered.getBoolean(key))
+            }
+            assertEquals(choices, choices.and(choices))
+            assertTrue(choices.within(choices))
+        }
+    }
+
+    @Test
+    fun syncAnalysisClearSurvivesReloadAndStalePeer() {
+        val root = File(cacheDir, "analysis-sync-${UUID.randomUUID()}").apply { mkdirs() }
+        val isolated = object : ContextWrapper(InstrumentationRegistry.getInstrumentation().targetContext) {
+            override fun getFilesDir(): File = root
+        }
+        try {
+            val store = LibraryMetadataStore(isolated)
+            val id = "ab".repeat(32)
+            val old = BookAnalysisOverrides("Simplified", excludedSections = listOf(2))
+            store.saveBookAnalysisOverrides(id, old)
+            val before = store.exportAnalysisOverridesSyncJson()!!
+            store.saveBookAnalysisOverrides(id, BookAnalysisOverrides())
+            val reloaded = LibraryMetadataStore(isolated)
+            val clear = reloaded.exportAnalysisOverridesSyncJson()!!
+            fun time(snapshot: JSONObject) = snapshot.getJSONObject("books").getJSONObject(id).getLong("updated_at")
+            assertTrue(time(clear) > time(before))
+            assertNull(reloaded.mergeAnalysisOverridesSyncJson(before))
+            assertTrue(reloaded.loadAllBookAnalysisOverrides().isEmpty())
+            reloaded.saveBookAnalysisOverrides(id, old)
+            assertNull(reloaded.mergeAnalysisOverridesSyncJson(clear))
+            assertEquals(old, reloaded.loadBookAnalysisOverrides(id))
+            val desktop = JSONObject().put("language", "english").put("encoding", "windows1252")
+                .put("updated_at", time(reloaded.exportAnalysisOverridesSyncJson()!!) + 1)
+            val snapshot = JSONObject().put("books", JSONObject().put(id, desktop))
+            val received = reloaded.mergeAnalysisOverridesSyncJson(snapshot)!!.getValue(id)
+            assertEquals(BookLanguage.English.name, received.languageOverride)
+            assertEquals(ImportEncoding.Windows1252, ImportEncoding.fromWire(received.encodingOverride))
+            assertNull(reloaded.mergeAnalysisOverridesSyncJson(snapshot))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun syncLayoutFollowsColumnThroughRenameAndReload() {
+        val root = File(cacheDir, "layout-sync-${UUID.randomUUID()}").apply { mkdirs() }
+        val isolated = object : ContextWrapper(InstrumentationRegistry.getInstrumentation().targetContext) {
+            override fun getFilesDir(): File = root
+        }
+        try {
+            val store = LibraryMetadataStore(isolated)
+            val a = store.addColumn("My cycle", CustomColumnType.Text).columns.single()
+            val b = store.addColumn("Publication year", CustomColumnType.Number).columns.single { it.id != a.id }
+            val order = listOf(b.layoutKey(), a.layoutKey())
+            store.renameColumn(a.id, "Collection")
+            store.applyColumnLayout(order, setOf(a.layoutKey()))
+            val saved = LibraryMetadataStore(isolated).loadCustomColumns().columns
+            assertEquals(order, saved.map { it.layoutKey() })
+            assertFalse(saved.last().showOnShelf)
+            assertNull(store.applyColumnLayout(order, setOf(a.layoutKey())))
+            assertTrue(store.applyColumnLayout(order, emptySet())!!.columns.last().showOnShelf)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun existingMarksRecoverAcrossAndRestoredWordsWithoutProfiles() {
+        val root = File(cacheDir, "across-sync-${UUID.randomUUID()}").apply { mkdirs() }
+        val isolated = object : ContextWrapper(InstrumentationRegistry.getInstrumentation().targetContext) {
+            override fun getFilesDir(): File = root
+        }
+        try {
+            val store = VocabularyStore(isolated)
+            val old = LanVocabularyConfig(readBooks = listOf(
+                LanReadBook("ab".repeat(32), false, "A", 500L, 90, 10, listOf("花")),
+                LanReadBook("cd".repeat(32), false, "B", 501L, 90, 10, emptyList()),
+            ), takenBackZh = listOf("河堤"), takenBackStates = mapOf("zh" to mapOf("河堤" to 10L)))
+            val before = store.mergeLanVocabularyConfig(old)
+            assertTrue(before.across("zh").isEmpty())
+            assertFalse(store.toWireConfig(before).readBooks.last().noWords)
+            val newer = old.copy(across = mapOf("zh" to AcrossReading(listOf("河堤"), 2u, 10u, true)),
+                takenBackZh = emptyList(), takenBackStates = mapOf("zh" to mapOf("河堤" to -20L)))
+            val wire = LanPortableSettings(vocabulary = newer).json().readPortableSettings().vocabulary!!
+            val repaired = store.mergeLanVocabularyConfig(wire)
+            assertEquals(before.readBooks, repaired.readBooks)
+            assertEquals(listOf("花", "河堤"), repaired.learnedWords("zh"))
+            assertTrue(repaired.takenBack("zh").isEmpty())
+            assertEquals(repaired, VocabularyStore(isolated).load())
+            assertEquals(newer.across, store.toWireConfig(repaired).across)
+            assertEquals(repaired, store.mergeLanVocabularyConfig(old))
+            assertEquals(repaired, store.mergeLanVocabularyConfig(wire))
+
+            store.setWordKnown("學習", "zh", false)
+            val stale = store.toWireConfig(store.setTakenBack("寶劍", "zh", true))
+            store.setWordKnown("学习", "zh", true)
+            store.setTakenBack("宝剑", "zh", false)
+            val restored = store.mergeLanVocabularyConfig(stale)
+            assertEquals(listOf("学习"), restored.markedKnown("zh"))
+            assertTrue(restored.markedUnknown("zh").isEmpty())
+            assertTrue(restored.takenBack("zh").isEmpty())
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     @Test
@@ -2106,20 +2245,7 @@ class ReaderNativeTest {
                 .put("settings", settingsJson)
                 .manifest()
             assertEquals(lanVocab, roundTripped.settings.vocabulary)
-            val merged = store.mergeVocabulary(
-                hsk2025 = lanVocab.hsk2025,
-                hsk2021 = emptyList(),
-                hsk2 = emptyList(),
-                tocfl = emptyList(),
-                koreanLevels = emptyList(),
-                markedZh = lanVocab.markedZh,
-                unknownZh = emptyList(),
-                namesZh = lanVocab.namesZh,
-                markedKo = emptyList(),
-                unknownKo = emptyList(),
-                namesKo = emptyList(),
-                lists = lanVocab.lists.map { ImportedWordList("sync-1", it.name, normalizeVocabLang(it.lang ?: if (it.korean) "ko" else "zh"), true, it.words) },
-            )
+            val merged = store.mergeLanVocabularyConfig(lanVocab)
             assertTrue(2 in merged.hsk2025Levels)
             assertTrue("河堤" in merged.markedKnown("zh"))
             assertTrue("阿棠" in merged.names("zh"))
@@ -2137,18 +2263,17 @@ class ReaderNativeTest {
             assertEquals(listOf("사람"), desktopParsed.takenBackKo)
             assertEquals(2, desktopParsed.lookups.single().count)
 
-            // 8. Read books merge by id (later mark wins, dates kept), taken back is a union, repeat = no change.
-            val incomingBook = lanVocab.readBooks.single().let {
-                ReadBookRecord(it.id, it.title, normalizeVocabLang(it.lang ?: if (it.korean) "ko" else "zh"), it.minCount, it.percent, it.words, it.read * 1000, it.started, it.finished, it.han)
-            }
-            val noAcross: (List<ReadBookRecord>, String, VocabularyState) -> List<String> = { _, _, _ -> emptyList() }
-            val withRead = store.mergeReadBooks(listOf(incomingBook), mapOf("zh" to lanVocab.takenBackZh), noAcross)!!
-            assertEquals(listOf("渡船", "河堤"), withRead.readBooks.single { it.bookId == incomingBook.bookId }.words)
+            // 8. Read marks and exclusions use the same Rust merge as the desktop.
+            val incomingBook = lanVocab.readBooks.single()
+            val noAcross: (List<ReadBookRecord>, String, VocabularyState) -> AcrossReading =
+                { _, _, _ -> AcrossReading(emptyList(), 0u, 0u, false) }
+            val withRead = store.mergeLanVocabularyConfig(lanVocab)
+            assertEquals(listOf("渡船", "河堤"), withRead.readBooks.single { it.bookId == incomingBook.id }.words)
             assertTrue("河堤" in withRead.takenBack("zh"))
-            assertNull(store.mergeReadBooks(listOf(incomingBook), mapOf("zh" to lanVocab.takenBackZh), noAcross))
-            val remarked = incomingBook.copy(markedAt = incomingBook.markedAt + 1000, words = listOf("渡船"), started = null, finished = null)
-            val afterRemark = store.mergeReadBooks(listOf(remarked), emptyMap(), noAcross)!!
-            val kept = afterRemark.readBooks.single { it.bookId == incomingBook.bookId }
+            assertEquals(withRead, store.mergeLanVocabularyConfig(lanVocab))
+            val remarked = incomingBook.copy(read = incomingBook.read + 1, words = listOf("渡船"), started = null, finished = null)
+            val afterRemark = store.mergeLanVocabularyConfig(lanVocab.copy(readBooks = listOf(remarked)))
+            val kept = afterRemark.readBooks.single { it.bookId == incomingBook.id }
             assertEquals(listOf("渡船"), kept.words)
             assertEquals(20_000L, kept.started)
 

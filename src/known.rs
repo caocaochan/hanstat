@@ -37,6 +37,12 @@ fn now_unix_ms() -> u64 {
         .unwrap_or(0)
 }
 
+fn stamp_toggle(map: &mut BTreeMap<String, i64>, key: String, on: bool) {
+    let prev = map.entry(key).or_default();
+    let ts = (now_unix_ms() as i64).max(prev.saturating_abs().saturating_add(1));
+    *prev = if on { ts } else { -ts };
+}
+
 fn new_stable_id(prefix: &str) -> String {
     let mut buf = [0u8; 8];
     let _ = getrandom::fill(&mut buf);
@@ -51,6 +57,8 @@ fn is_zero_u64(v: &u64) -> bool {
 #[serde(default)]
 pub struct VocabSyncMeta {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub across: BTreeMap<String, hanstat_sync::lan::AcrossMeta>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub level_states: BTreeMap<String, i64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub word_states: BTreeMap<String, BTreeMap<String, VocabWordMark>>,
@@ -64,7 +72,8 @@ pub struct VocabSyncMeta {
 
 impl VocabSyncMeta {
     pub fn is_empty(&self) -> bool {
-        self.level_states.is_empty()
+        self.across.is_empty()
+            && self.level_states.is_empty()
             && self.word_states.is_empty()
             && self.name_states.is_empty()
             && self.taken_back_states.is_empty()
@@ -759,10 +768,23 @@ impl Settings {
     /// Mark `word` known (or not) in `lang`, which keeps its words in a
     /// [`LangWords`]; false for Chinese or when nothing changed.
     pub fn record_level_state(&mut self, prefix: &str, level: u8, on: bool) {
-        let ts = now_unix_ms().max(1) as i64;
-        self.sync_meta
-            .level_states
-            .insert(format!("{prefix}:{level}"), if on { ts } else { -ts });
+        stamp_toggle(
+            &mut self.sync_meta.level_states,
+            format!("{prefix}:{level}"),
+            on,
+        );
+    }
+
+    pub fn set_language_level(&mut self, lang: Lang, level: u8, on: bool) {
+        let Some(bucket) = self.lang_words_mut(lang) else {
+            return;
+        };
+        bucket.levels.retain(|v| *v != level);
+        if on {
+            bucket.levels.push(level);
+            bucket.levels.sort_unstable();
+        }
+        self.record_level_state(lang.tag(), level, on);
     }
 
     pub fn record_word_state(&mut self, lang: Lang, word: &str, status: VocabWordStatus) {
@@ -770,12 +792,13 @@ impl Settings {
         if w.is_empty() {
             return;
         }
-        let ts = now_unix_ms().max(1);
-        self.sync_meta
+        let states = self
+            .sync_meta
             .word_states
             .entry(lang.tag().to_owned())
-            .or_default()
-            .insert(w.to_owned(), VocabWordMark { status, at: ts });
+            .or_default();
+        let at = now_unix_ms().max(states.get(w).map_or(1, |m| m.at.saturating_add(1)));
+        states.insert(w.to_owned(), VocabWordMark { status, at });
     }
 
     pub fn record_name_state(&mut self, lang: Lang, name: &str, present: bool) {
@@ -783,12 +806,14 @@ impl Settings {
         if n.is_empty() {
             return;
         }
-        let ts = now_unix_ms().max(1) as i64;
-        self.sync_meta
-            .name_states
-            .entry(lang.tag().to_owned())
-            .or_default()
-            .insert(n.to_owned(), if present { ts } else { -ts });
+        stamp_toggle(
+            self.sync_meta
+                .name_states
+                .entry(lang.tag().to_owned())
+                .or_default(),
+            n.to_owned(),
+            present,
+        );
     }
 
     pub fn record_taken_back_state(&mut self, lang: Lang, word: &str, back: bool) {
@@ -796,12 +821,14 @@ impl Settings {
         if w.is_empty() {
             return;
         }
-        let ts = now_unix_ms().max(1) as i64;
-        self.sync_meta
-            .taken_back_states
-            .entry(lang.tag().to_owned())
-            .or_default()
-            .insert(w.to_owned(), if back { ts } else { -ts });
+        stamp_toggle(
+            self.sync_meta
+                .taken_back_states
+                .entry(lang.tag().to_owned())
+                .or_default(),
+            w.to_owned(),
+            back,
+        );
     }
 
     pub fn record_list_deleted(&mut self, lang: Lang, list: &WordList) {
@@ -811,6 +838,53 @@ impl Settings {
         }
         let legacy_key = format!("{}|{}", lang.tag(), list.name.trim());
         self.sync_meta.deleted_lists.insert(legacy_key, ts);
+    }
+
+    /// Explicit Known / Unknown in the vocabulary manager. Unlike a reader
+    /// toggle, an explicit Unknown must persist even if no list knows it yet.
+    pub fn set_manual_mark(&mut self, lang: Lang, word: &str, unknown: bool, fold: bool) -> bool {
+        let fold = lang.is_zh() && fold;
+        let (yes, no) = if lang.is_zh() {
+            (&mut self.marked, &mut self.unknown)
+        } else {
+            let bucket = self.lang_words_mut(lang).unwrap();
+            (&mut bucket.marked, &mut bucket.unknown)
+        };
+        let (target, opposite) = if unknown { (no, yes) } else { (yes, no) };
+        let key = anki::fold(word, fold);
+        let matches = |s: &str| s == word || (fold && anki::fold(s, true) == key);
+        let mut removed = Vec::new();
+        opposite.retain(|s| {
+            if matches(s) {
+                removed.push(s.clone());
+                false
+            } else {
+                true
+            }
+        });
+        let already = target.iter().any(|w| matches(w));
+        if already && removed.is_empty() {
+            return false;
+        }
+        if !already {
+            target.push(word.to_owned());
+        }
+        let spelling = target.iter().find(|w| matches(w)).unwrap().clone();
+        for w in removed {
+            if w != spelling {
+                self.record_word_state(lang, &w, VocabWordStatus::Removed);
+            }
+        }
+        self.record_word_state(
+            lang,
+            &spelling,
+            if unknown {
+                VocabWordStatus::Unknown
+            } else {
+                VocabWordStatus::Known
+            },
+        );
+        true
     }
 
     pub fn mark_lang(&mut self, lang: Lang, word: &str, on: bool) -> bool {
@@ -921,6 +995,32 @@ impl Settings {
             Lang::Ko => &self.korean.across,
             _ => self.lang_words(lang).map_or(&[], |lw| lw.across.as_slice()),
         }
+    }
+
+    pub fn across_snapshot(&self, lang: Lang) -> hanstat_sync::lan::AcrossSync {
+        hanstat_sync::lan::AcrossSync {
+            words: self.across_for(lang).to_vec(),
+            meta: self
+                .sync_meta
+                .across
+                .get(lang.tag())
+                .copied()
+                .unwrap_or_default(),
+        }
+    }
+
+    pub fn set_across_snapshot(
+        &mut self,
+        lang: Lang,
+        snapshot: hanstat_sync::lan::AcrossSync,
+    ) -> bool {
+        let previous = self.sync_meta.across.remove(lang.tag()).unwrap_or_default();
+        if snapshot.meta != Default::default() {
+            self.sync_meta
+                .across
+                .insert(lang.tag().to_owned(), snapshot.meta);
+        }
+        self.set_across(lang, snapshot.words) || previous != snapshot.meta
     }
 
     /// Replace the across-books words for `lang` ([`across_books`]).
@@ -1056,22 +1156,62 @@ impl Settings {
         self.record_level_state("hsk2025", band, on);
     }
 
+    fn lists_mut(&mut self, lang: Lang) -> &mut Vec<WordList> {
+        if lang.is_zh() {
+            &mut self.lists
+        } else {
+            &mut self.lang_words_mut(lang).unwrap().lists
+        }
+    }
+
+    pub fn toggle_list(&mut self, lang: Lang, index: usize, id: &str) {
+        if let Some(list) = self.lists_mut(lang).get_mut(index).filter(|l| l.id == id) {
+            list.enabled = !list.enabled;
+            list.updated_at = now_unix_ms().max(list.updated_at.saturating_add(1));
+        }
+    }
+
+    pub fn remove_list(&mut self, lang: Lang, index: usize, id: &str) {
+        let lists = self.lists_mut(lang);
+        if lists.get(index).is_some_and(|l| l.id == id) {
+            let list = lists.remove(index);
+            self.record_list_deleted(lang, &list);
+        }
+    }
+
     /// Add a list, replacing one imported from the same file.
-    pub fn add_list(&mut self, mut l: WordList) {
+    pub fn add_list(&mut self, l: WordList) {
+        self.import_list(Lang::Zh, l);
+    }
+
+    pub fn import_list(&mut self, lang: Lang, mut l: WordList) {
         if l.id.is_empty() {
             l.id = new_stable_id("wl");
         }
         if l.updated_at == 0 {
             l.updated_at = now_unix_ms().max(1);
         }
-        match self.lists.iter_mut().find(|x| x.path == l.path) {
+        let lists = self.lists_mut(lang);
+        match lists.iter_mut().find(|x| x.path == l.path) {
             Some(x) => {
                 if !x.id.is_empty() {
                     l.id = x.id.clone();
                 }
+                l.updated_at = l.updated_at.max(x.updated_at.saturating_add(1));
+                l.word_removed.clone_from(&x.word_removed);
+                l.word_added.clone_from(&x.word_added);
+                let keep: HashSet<_> = l.words.iter().collect();
+                for w in x.words.iter().filter(|w| !keep.contains(w)) {
+                    l.word_removed.insert(w.clone(), l.updated_at);
+                }
+                for w in &l.words {
+                    if l.word_removed.contains_key(w) {
+                        l.word_added.insert(w.clone(), l.updated_at);
+                    }
+                }
                 *x = l;
             }
-            None => self.lists.push(l),
+            None => lists.push(l),
         }
     }
 
@@ -1105,9 +1245,15 @@ impl Settings {
             } else {
                 let k = anki::fold(w, fold);
                 let before = self.taken_back.len();
-                self.taken_back.retain(|t| anki::fold(t, fold) != k);
+                self.taken_back.retain(|t| {
+                    if anki::fold(t, fold) == k {
+                        changed_words.push(t.clone());
+                        false
+                    } else {
+                        true
+                    }
+                });
                 if self.taken_back.len() != before {
-                    changed_words.push(w.to_owned());
                     n += 1;
                 }
             }
@@ -1139,14 +1285,14 @@ impl Settings {
             true
         } else {
             let k = anki::fold(w, fold);
-            let before = self.unknown.len();
-            self.unknown.retain(|t| anki::fold(t, fold) != k);
-            if self.unknown.len() != before {
-                self.record_word_state(Lang::Zh, w, VocabWordStatus::Removed);
-                true
-            } else {
-                false
+            let removed: Vec<_> = self
+                .unknown
+                .extract_if(.., |t| anki::fold(t, fold) == k)
+                .collect();
+            for spelling in &removed {
+                self.record_word_state(Lang::Zh, spelling, VocabWordStatus::Removed);
             }
+            !removed.is_empty()
         }
     }
 
@@ -1203,7 +1349,7 @@ impl Settings {
         }
         self.read
             .iter()
-            .filter(|b| b.lang().is_zh())
+            .filter(|b| b.lang().is_zh() && !b.no_words)
             .any(|b| b.words.iter().any(|x| eq(x)))
             || self.across.iter().any(|x| eq(x))
     }
@@ -1273,7 +1419,7 @@ impl Settings {
             .chain(
                 self.read
                     .iter()
-                    .filter(|b| b.lang().is_zh())
+                    .filter(|b| b.lang().is_zh() && !b.no_words)
                     .flat_map(|b| b.words.iter())
                     .chain(self.across.iter())
                     .map(String::as_str)
@@ -1784,6 +1930,8 @@ mod tests {
         // UI learned list keeps marked-unknown words visible until taken back, includes across, skips no_words.
         let ui_learned = s.learned_reading_words(Lang::Zh, true, false);
         assert_eq!(ui_learned, vec!["朋友", "長生", "隱藏", "筋斗雲"]);
+        assert!(!s.knows("不该出现", true));
+        assert!(!s.sourced_words(true).any(|(_, word)| word == "不該出現"));
 
         // Export learned list excludes both taken_back and marked-unknown (folded).
         let export_learned = s.learned_reading_words(Lang::Zh, true, true);

@@ -713,6 +713,15 @@ impl YeduApp {
 
         let mut settings_dirty = false;
         for (id, opts) in outcome.applied_book_options {
+            if self
+                .store
+                .settings
+                .book_inputs_updated
+                .get(&id)
+                .is_some_and(|at| *at > opts.updated_at)
+            {
+                continue;
+            }
             let inp = hanstat::extract::InputOptions {
                 encoding: opts.encoding,
                 language: opts.language,
@@ -803,14 +812,13 @@ impl YeduApp {
         }
 
         let mut known_dirty = false;
+        let sync_tombstones = hanstat::android_lan_core::tombstones::LocalSyncTombstones::load();
         for vcfg in &outcome.applied_vocab {
-            merge_vocabulary_config(&mut self.store.known, vcfg);
+            merge_vocabulary_config(&mut self.store.known, vcfg, &sync_tombstones);
             known_dirty = true;
         }
         // Saved by the sync just before; read marks taken away anywhere stay away.
-        let sync_tombstones = hanstat::android_lan_core::tombstones::LocalSyncTombstones::load();
         let unmarked = |id: &str| sync_tombstones.synced.unmarked_read.contains_key(id);
-        let now_secs = crate::store::now_unix();
         for (id, meta) in outcome.applied_shelf {
             if let Some(mark) = meta.script {
                 crate::script_view::SavedState::merge(&id, mark);
@@ -880,7 +888,7 @@ impl YeduApp {
                         let mut rb = hanstat::known::ReadBook {
                             id: id.clone(),
                             title: entry.title.clone(),
-                            read: now_secs,
+                            read: 0, // A shelf flag has no mark timestamp.
                             no_words: true,
                             ..Default::default()
                         };
@@ -897,7 +905,7 @@ impl YeduApp {
                     id: id.clone(),
                     korean: false,
                     title: meta.title.clone().unwrap_or_default(),
-                    read: now_secs,
+                    read: 0,
                     no_words: true,
                     ..Default::default()
                 });
@@ -947,6 +955,7 @@ impl YeduApp {
         if let Some((ps, choice)) = outcome.applied_reader_settings {
             self.apply_synced_reader_settings(&ps, choice, cx);
         }
+        crate::sync_backend::SettingsSyncTimestamps(outcome.settings_at).merge_and_save();
         if outcome.need_dict_reload {
             self.dict_engine.reload();
         }

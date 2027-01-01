@@ -1,6 +1,18 @@
 # Changelog
 
-## [Unreleased]
+## [2027.01.01.01] - 2027-01-01
+
+Your Library is analysed again once after this update.
+
+### Fixed
+
+- **Pages that were blank since 2027.01.01.00 show their text and pictures again,** on the computer and Android. All 두루책방 readers were affected, and other books that lay out text with CSS tables could miss a passage. The book files are fine and do not need to be downloaded again. Links to a row of a table find it again too.
+- **Computer: text in tables is no longer cut off at the side** where the book indents it, and a cell with a border of its own no longer gets a second box inside.
+- Vocabulary sync now carries words learned across several books, even when those books are missing from the receiving Library. Update both devices and sync with the device that has the words. With Dropbox, let that device upload first. Existing read marks do not need to be changed.
+- Fixed read flags overwriting learned words, restored words being excluded again, and changes to levels, names and imported lists failing to reach other devices. Android now counts Traditional and Simplified variants together in Learned when script matching is enabled.
+- Both apps now check that both Dropbox sync files fit before publishing them and warn when the files come from different syncs. Previously an oversized second file could be silently skipped.
+- LAN and Dropbox now preserve more edits when devices reconnect, including cleared reading speeds and book corrections, reverted goals, hidden books, renamed columns, notes and catalogue metadata. A computer receiving settings from Dropbox now forwards the accepted values to other devices in the same upload.
+- Android now shares pitch colours, Latin hyphenation, optical margins and mascot changes. The desktop LAN receiver respects the choice to keep screen-specific layout settings local.
 
 ## [2027.01.01.00] - 2027-01-01
 

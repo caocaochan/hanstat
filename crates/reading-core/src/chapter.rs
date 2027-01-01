@@ -2228,6 +2228,88 @@ mod tests {
         assert_eq!(d.paragraphs.len(), 2);
     }
 
+    /// The chapter of a page with this style sheet and body.
+    fn styled(css: &str, body: &str) -> (Chapter, ChapterDetails) {
+        let xhtml = format!(
+            "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><style>{css}</style></head><body>{body}</body></html>"
+        );
+        build_details(
+            &make_epub(&[("OEBPS/ch1.xhtml", xhtml.as_bytes())], "", ""),
+            0,
+        )
+    }
+
+    fn table_texts(d: &ChapterDetails) -> Vec<Vec<&str>> {
+        d.tables[0]
+            .rows
+            .iter()
+            .map(|r| r.cells.iter().map(|c| c.text.as_str()).collect())
+            .collect()
+    }
+
+    /// The 두루책방 picture books: a cell straight in a table, one on each page half.
+    #[test]
+    fn a_css_table_with_one_column_is_a_plain_block() {
+        let (ch, d) = styled(
+            ".landscape { display: table } .landscape p { display: table-cell } h2 { display: table }",
+            r#"<h2>제목</h2><div class="landscape" id="pic"> <p><img src="a.jpg"/></p> </div><div class="landscape">
+<p><span id="f1">나는 바닷가에 살아요.</span><br/><span>아주 추운 곳이에요.</span></p></div>"#,
+        );
+        assert!(d.tables.is_empty());
+        assert_eq!(d.images.len(), 1);
+        let text: String = ch.chars.iter().collect();
+        for part in ["제목", "나는 바닷가에 살아요.", "아주 추운 곳이에요."] {
+            assert!(text.contains(part), "{text:?}");
+        }
+        assert!(ch.source_anchors.contains_key("pic") && ch.source_anchors.contains_key("f1"));
+    }
+
+    #[test]
+    fn css_tables_get_their_missing_rows_and_cells() {
+        // As a prison register in "The Count of Monte Cristo" (Standard Ebooks).
+        let (_, d) = styled(
+            "blockquote { display: table } blockquote p:first-child { display: table-cell }",
+            "<blockquote>\n<p><b>Name:</b></p>\n<p>One.</p>\n<p>Two.</p>\n</blockquote>",
+        );
+        assert_eq!(table_texts(&d), [["Name:", "One.\nTwo."]]);
+
+        let (ch, d) = styled(
+            ".t { display: table } .g { display: table-row-group } .r { display: table-row }
+             .c { display: table-cell } .no { display: none }",
+            r#"<div class="t">Loose <b>text</b><div class="g" id="g"><div class="r" id="r"><span class="c">a</span>
+<span class="c">b</span> and <i>more</i></div><div class="no">hidden</div><span class="c">c</span><span class="c">d</span></div>
+<div class="r">Only text</div></div>"#,
+        );
+        assert_eq!(
+            table_texts(&d),
+            [
+                vec!["Loose text"],
+                vec!["a", "b", "and more"],
+                vec!["c", "d"],
+                vec!["Only text"]
+            ]
+        );
+        let a = ch.chars.iter().position(|c| *c == 'a').unwrap() as u32;
+        assert_eq!((ch.source_anchors["g"], ch.source_anchors["r"]), (a, a));
+        for cell in d.tables[0].rows.iter().flat_map(|r| &r.cells) {
+            let here: String = ch.chars[cell.utf16_start as usize..cell.utf16_end as usize]
+                .iter()
+                .collect();
+            assert_eq!(here, cell.text);
+        }
+    }
+
+    #[test]
+    fn links_to_table_rows_find_them() {
+        let (ch, d) = styled(
+            "",
+            r#"<p>Before.</p><table><tr><td>1</td><td>x</td></tr><tr id="n2"><td>2</td><td>y</td></tr></table>"#,
+        );
+        assert_eq!(table_texts(&d), [["1", "x"], ["2", "y"]]);
+        assert_eq!(ch.chars[ch.source_anchors["n2"] as usize], '2');
+        assert!(ch.anchors.iter().any(|(id, ..)| id == "n2"));
+    }
+
     #[test]
     fn page_margins_keep_justification_and_apostrophes_start_no_word() {
         let xhtml = br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><style>

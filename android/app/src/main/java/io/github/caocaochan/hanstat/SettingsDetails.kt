@@ -202,8 +202,9 @@ internal fun SettingsDetail(
                 AnalysisCheckRow("Show him on Home", "Tap him for a line", mascot) {
                     mascot = it
                     prefs.edit().putBoolean("mascot", it).apply()
+                    offlineLibrary.mascotSettingsChanged()
                 }
-                if (mascot) MascotSettings(prefs)
+                if (mascot) MascotSettings(prefs, offlineLibrary::mascotSettingsChanged)
             }
             SettingsGroup.Dictionary -> {
                 PageSection("Dictionaries") { DictionarySettings(
@@ -2727,7 +2728,7 @@ private fun StorageRow(
 
 /** Desktop ⚙ Settings › Mascot: design picker, switching at random, the night window. */
 @Composable
-private fun MascotSettings(prefs: android.content.SharedPreferences) {
+private fun MascotSettings(prefs: android.content.SharedPreferences, onChanged: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val p = LocalYedu.current
     var m by remember { mutableStateOf(MascotPrefs.load(context)) }
@@ -2745,6 +2746,7 @@ private fun MascotSettings(prefs: android.content.SharedPreferences) {
             .putFloat("mascot_offset_x", next.offsetXDp)
             .putFloat("mascot_offset_y", next.offsetYDp)
             .apply()
+        onChanged()
     }
     val langTabs = remember { mascotLangTabs() }
     var selectedLangTag by remember { mutableStateOf(mascotDesignLangTag(m.design)) }

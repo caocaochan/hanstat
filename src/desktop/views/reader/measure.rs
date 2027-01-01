@@ -218,8 +218,9 @@ impl ParaSetter {
         } else {
             0.0
         };
-        let raw = em * self.font_size + lay.indent_pct * avail_w;
-        let left_room = (lay.start_em * self.font_size + lay.start_pct * avail_w).max(0.0);
+        let size = self.para_font_size(chapter, idx);
+        let raw = em * size + lay.indent_pct * avail_w;
+        let left_room = (lay.start_em * size + lay.start_pct * avail_w).max(0.0);
         raw.max(-left_room)
     }
 

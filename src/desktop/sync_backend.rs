@@ -111,6 +111,7 @@ pub struct LanPollOutcome {
     pub resolved_conflict_ids: Vec<String>,
     pub toast: Option<String>,
     pub applied_reader_settings: Option<(PortableSettings, SettingsChoice)>,
+    pub sync_layout_across_form_factors: bool,
 }
 
 /// Per-category Unix millisecond timestamps persisted locally so bidirectional scalar

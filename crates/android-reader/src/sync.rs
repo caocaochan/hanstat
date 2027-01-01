@@ -977,15 +977,24 @@ pub fn dropbox_read_device_state(
     Ok(DropboxDeviceState { json, notes })
 }
 
+#[derive(uniffi::Record)]
+pub struct DropboxUpload {
+    pub main: Vec<u8>,
+    pub extra: Option<Vec<u8>>,
+}
+
 #[uniffi::export]
-pub fn dropbox_sanitize_and_validate_device_state_json(
-    raw_json: String,
-) -> Result<String, ReaderError> {
+pub fn dropbox_device_upload(raw_json: String) -> Result<DropboxUpload, ReaderError> {
     let read = hanstat_reading_core::salvage::read(raw_json.as_bytes());
     let (mut state, _): (DeviceCloudState, _) = read.map_err(json_err)?;
     dropbox::sanitize_device_state(&mut state);
     dropbox::validate_device_state(&state).map_err(str_err)?;
-    serde_json::to_string(&state).map_err(json_err)
+    let upload =
+        dropbox::device_upload(&mut state).map_err(|detail| ReaderError::Open { detail })?;
+    Ok(DropboxUpload {
+        main: upload.main,
+        extra: upload.extra,
+    })
 }
 
 #[uniffi::export]

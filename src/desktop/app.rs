@@ -2488,7 +2488,8 @@ impl YeduApp {
         app.backfill_place_progress_async(cx);
         app.load_anki_info_async(cx);
         app.trigger_library_recompute(cx);
-        app.trigger_read_rule_reconcile(true, 0, false, cx);
+        // A restart is not a rule edit. Preserve the words selected at mark time.
+        app.trigger_read_rule_reconcile(false, 0, false, cx);
         app.startup_updates_and_whats_new(cx);
         app.init_lan_sync_async(cx);
         app.open_review(cx);

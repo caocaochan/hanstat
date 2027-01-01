@@ -772,6 +772,36 @@ pub fn compute_across_books_learned(
     min_count: u32,
     fold_chinese: bool,
 ) -> Vec<String> {
+    reconcile_across_books(
+        profile_paths,
+        taken_words_per_book,
+        min_count,
+        fold_chinese,
+        None,
+    )
+    .words
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct AcrossReading {
+    pub words: Vec<String>,
+    pub profiles: u32,
+    pub min_count: u32,
+    pub fold: bool,
+}
+
+/// Pass the selections of all contributing marks, including books missing
+/// from the device. Only successfully decoded profiles count toward coverage.
+#[uniffi::export]
+pub fn reconcile_across_books(
+    profile_paths: Vec<String>,
+    taken_words_per_book: Vec<Vec<String>>,
+    min_count: u32,
+    fold_chinese: bool,
+    previous: Option<AcrossReading>,
+) -> AcrossReading {
+    use hanstat_sync::lan::{AcrossMeta, AcrossSync};
+    let active = taken_words_per_book.len().max(profile_paths.len());
     let profiles: Vec<PersistedProfile> = profile_paths
         .iter()
         .filter_map(|p| load_profile(Path::new(p)))
@@ -789,7 +819,31 @@ pub fn compute_across_books_learned(
             )
         })
         .collect();
-    hanstat_reading_core::known::across_books(&books, min_count, fold_chinese)
+    let prior = previous
+        .map(|p| AcrossSync {
+            words: p.words,
+            meta: AcrossMeta {
+                profiles: p.profiles as usize,
+                min_count: p.min_count,
+                fold: p.fold,
+            },
+        })
+        .unwrap_or_default();
+    let result = AcrossSync {
+        words: hanstat_reading_core::known::across_books(&books, min_count, fold_chinese),
+        meta: AcrossMeta {
+            profiles: profiles.len(),
+            min_count,
+            fold: fold_chinese,
+        },
+    }
+    .refresh(prior, active);
+    AcrossReading {
+        words: result.words,
+        profiles: result.meta.profiles as u32,
+        min_count: result.meta.min_count,
+        fold: result.meta.fold,
+    }
 }
 
 struct PlannedPath {
@@ -1330,6 +1384,26 @@ mod tests {
             Some("1,234× in this book")
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn late_profiles_repair_unchanged_marks_and_a_cache_miss_cannot_undo_it() {
+        let dir = std::env::temp_dir().join(format!("yedu-late-profiles-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let a = write_test_profile(&dir, "a", &[("共同", 6)]);
+        let b = write_test_profile(&dir, "b", &[("共同", 4)]);
+        let refresh =
+            |paths, prior| reconcile_across_books(paths, vec![vec![], vec![]], 10, true, prior);
+        let missing = refresh(vec![a.clone(), "unreadable".into()], None);
+        assert!(missing.words.is_empty());
+        assert_eq!(missing.profiles, 1);
+        let recovered = refresh(vec![a, b], Some(missing));
+        assert_eq!(recovered.words, ["共同"]);
+        assert_eq!(recovered.profiles, 2);
+        assert_eq!(refresh(vec![], Some(recovered.clone())), recovered);
+        let unmarked = reconcile_across_books(vec![], vec![vec![]], 10, true, Some(recovered));
+        assert!(unmarked.words.is_empty());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

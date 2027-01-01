@@ -59,6 +59,25 @@ pub enum VocabUndoKind {
     Name(Lang),
 }
 
+impl VocabUndoKind {
+    fn record(self, known: &mut known::Settings, words: &[String], undo: bool) {
+        use hanstat_sync::lan::VocabWordStatus::{Known, Removed, Unknown};
+        for w in words {
+            match self {
+                Self::ManualKnown(lang) => {
+                    known.record_word_state(lang, w, if undo { Known } else { Removed })
+                }
+                Self::ManualUnknown(lang) => {
+                    known.record_word_state(lang, w, if undo { Unknown } else { Removed })
+                }
+                Self::LearnedExclude(lang) => known.record_taken_back_state(lang, w, !undo),
+                Self::LearnedRestore(lang) => known.record_taken_back_state(lang, w, undo),
+                Self::Name(lang) => known.record_name_state(lang, w, undo),
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VocabUndo {
     pub kind: VocabUndoKind,
@@ -1113,18 +1132,7 @@ fn render_levels(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<Yed
                 .h(th.sz(30.0))
                 .px(px(12.0))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    let v = &mut this
-                        .store
-                        .known
-                        .lang_words_mut(lang)
-                        .expect("not Chinese")
-                        .levels;
-                    if let Some(pos) = v.iter().position(|&x| x == lvl) {
-                        v.remove(pos);
-                    } else {
-                        v.push(lvl);
-                        v.sort_unstable();
-                    }
+                    this.store.known.set_language_level(lang, lvl, !on);
                     let _ = this.store.known.save();
                     this.trigger_library_recompute(cx);
                 })),
@@ -1149,11 +1157,11 @@ fn render_levels(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<Yed
                 .px(px(8.0))
                 .text_size(th.sz(11.5))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.store
-                        .known
-                        .lang_words_mut(lang)
-                        .expect("not Chinese")
-                        .levels = (1..=up_to).collect();
+                    for &level in level_list(lang) {
+                        this.store
+                            .known
+                            .set_language_level(lang, level, level <= up_to);
+                    }
                     let _ = this.store.known.save();
                     this.trigger_library_recompute(cx);
                 })),
@@ -1173,11 +1181,9 @@ fn render_levels(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<Yed
                 .px(px(8.0))
                 .text_size(th.sz(11.5))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.store
-                        .known
-                        .lang_words_mut(lang)
-                        .expect("not Chinese")
-                        .levels = level_list(lang).to_vec();
+                    for &level in level_list(lang) {
+                        this.store.known.set_language_level(lang, level, true);
+                    }
                     let _ = this.store.known.save();
                     this.trigger_library_recompute(cx);
                 })),
@@ -1195,12 +1201,9 @@ fn render_levels(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<Yed
                 .px(px(8.0))
                 .text_size(th.sz(11.5))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.store
-                        .known
-                        .lang_words_mut(lang)
-                        .expect("not Chinese")
-                        .levels
-                        .clear();
+                    for &level in level_list(lang) {
+                        this.store.known.set_language_level(lang, level, false);
+                    }
                     let _ = this.store.known.save();
                     this.trigger_library_recompute(cx);
                 })),
@@ -1251,13 +1254,7 @@ fn render_levels(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<Yed
             .h(th.sz(30.0))
             .px(px(12.0))
             .on_click(cx.listener(move |this, _, _, cx| {
-                let v = &mut this.store.known.levels;
-                if let Some(pos) = v.iter().position(|&x| x == b) {
-                    v.remove(pos);
-                } else {
-                    v.push(b);
-                    v.sort_unstable();
-                }
+                this.store.known.set_band(b, !on);
                 let _ = this.store.known.save();
                 this.trigger_library_recompute(cx);
             })),
@@ -1282,7 +1279,9 @@ fn render_levels(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<Yed
             .px(px(8.0))
             .text_size(th.sz(11.0))
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.store.known.levels = (1..=b).collect();
+                for &level in &known::BANDS {
+                    this.store.known.set_band(level, level <= b);
+                }
                 let _ = this.store.known.save();
                 this.trigger_library_recompute(cx);
             })),
@@ -1314,13 +1313,7 @@ fn render_levels(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<Yed
             .px(px(10.0))
             .text_size(th.sz(12.0))
             .on_click(cx.listener(move |this, _, _, cx| {
-                let v = &mut this.store.known.hsk2021;
-                if let Some(pos) = v.iter().position(|&x| x == b) {
-                    v.remove(pos);
-                } else {
-                    v.push(b);
-                    v.sort_unstable();
-                }
+                this.store.known.set_hsk2021(b, !on);
                 let _ = this.store.known.save();
                 this.trigger_library_recompute(cx);
             })),
@@ -1347,13 +1340,7 @@ fn render_levels(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<Yed
             .px(px(10.0))
             .text_size(th.sz(12.0))
             .on_click(cx.listener(move |this, _, _, cx| {
-                let v = &mut this.store.known.hsk2;
-                if let Some(pos) = v.iter().position(|&x| x == b) {
-                    v.remove(pos);
-                } else {
-                    v.push(b);
-                    v.sort_unstable();
-                }
+                this.store.known.set_hsk2(b, !on);
                 let _ = this.store.known.save();
                 this.trigger_library_recompute(cx);
             })),
@@ -1384,13 +1371,7 @@ fn render_levels(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<Yed
             .px(px(10.0))
             .text_size(th.sz(12.0))
             .on_click(cx.listener(move |this, _, _, cx| {
-                let v = &mut this.store.known.tocfl;
-                if let Some(pos) = v.iter().position(|&x| x == lvl) {
-                    v.remove(pos);
-                } else {
-                    v.push(lvl);
-                    v.sort_unstable();
-                }
+                this.store.known.set_tocfl(lvl, !on);
                 let _ = this.store.known.save();
                 this.trigger_library_recompute(cx);
             })),
@@ -1489,12 +1470,14 @@ fn render_levels(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<Yed
                 .px(px(8.0))
                 .text_size(th.sz(11.5))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    let target: Vec<u8> = bands.iter().copied().filter(|&x| x <= b).collect();
-                    match curr {
-                        ZhCurriculum::Hsk3_2025 => this.store.known.levels = target,
-                        ZhCurriculum::Hsk3_2021 => this.store.known.hsk2021 = target,
-                        ZhCurriculum::Hsk2 => this.store.known.hsk2 = target,
-                        ZhCurriculum::Tocfl => this.store.known.tocfl = target,
+                    for &level in bands {
+                        let enabled = level <= b;
+                        match curr {
+                            ZhCurriculum::Hsk3_2025 => this.store.known.set_band(level, enabled),
+                            ZhCurriculum::Hsk3_2021 => this.store.known.set_hsk2021(level, enabled),
+                            ZhCurriculum::Hsk2 => this.store.known.set_hsk2(level, enabled),
+                            ZhCurriculum::Tocfl => this.store.known.set_tocfl(level, enabled),
+                        }
                     }
                     let _ = this.store.known.save();
                     this.trigger_library_recompute(cx);
@@ -1514,12 +1497,14 @@ fn render_levels(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<Yed
             .px(px(8.0))
             .text_size(th.sz(11.5))
             .on_click(cx.listener(move |this, _, _, cx| {
-                let target = bands.to_vec();
-                match curr {
-                    ZhCurriculum::Hsk3_2025 => this.store.known.levels = target,
-                    ZhCurriculum::Hsk3_2021 => this.store.known.hsk2021 = target,
-                    ZhCurriculum::Hsk2 => this.store.known.hsk2 = target,
-                    ZhCurriculum::Tocfl => this.store.known.tocfl = target,
+                for &level in bands {
+                    let enabled = true;
+                    match curr {
+                        ZhCurriculum::Hsk3_2025 => this.store.known.set_band(level, enabled),
+                        ZhCurriculum::Hsk3_2021 => this.store.known.set_hsk2021(level, enabled),
+                        ZhCurriculum::Hsk2 => this.store.known.set_hsk2(level, enabled),
+                        ZhCurriculum::Tocfl => this.store.known.set_tocfl(level, enabled),
+                    }
                 }
                 let _ = this.store.known.save();
                 this.trigger_library_recompute(cx);
@@ -1538,11 +1523,14 @@ fn render_levels(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<Yed
             .px(px(8.0))
             .text_size(th.sz(11.5))
             .on_click(cx.listener(move |this, _, _, cx| {
-                match curr {
-                    ZhCurriculum::Hsk3_2025 => this.store.known.levels.clear(),
-                    ZhCurriculum::Hsk3_2021 => this.store.known.hsk2021.clear(),
-                    ZhCurriculum::Hsk2 => this.store.known.hsk2.clear(),
-                    ZhCurriculum::Tocfl => this.store.known.tocfl.clear(),
+                for &level in bands {
+                    let enabled = false;
+                    match curr {
+                        ZhCurriculum::Hsk3_2025 => this.store.known.set_band(level, enabled),
+                        ZhCurriculum::Hsk3_2021 => this.store.known.set_hsk2021(level, enabled),
+                        ZhCurriculum::Hsk2 => this.store.known.set_hsk2(level, enabled),
+                        ZhCurriculum::Tocfl => this.store.known.set_tocfl(level, enabled),
+                    }
                 }
                 let _ = this.store.known.save();
                 this.trigger_library_recompute(cx);
@@ -1652,8 +1640,8 @@ fn render_lists(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<Yedu
         );
     } else {
         for (i, list) in lists.iter().enumerate() {
-            let path_rm = list.path.clone();
-            let path_tog = list.path.clone();
+            let id_rm = list.id.clone();
+            let id_tog = list.id.clone();
             let name_rm = list.name.clone();
             let list_enabled = list.enabled;
             c = c.child(
@@ -1672,27 +1660,7 @@ fn render_lists(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<Yedu
                             .gap(px(10.0))
                             .child(toggle_switch(("tog-wlist", i), list_enabled, th).on_click(
                                 cx.listener(move |this, _, _, cx| {
-                                    if ko {
-                                        if let Some(l) = this
-                                            .store
-                                            .known
-                                            .lang_words_mut(lang)
-                                            .expect("not Chinese")
-                                            .lists
-                                            .iter_mut()
-                                            .find(|l| l.path == path_tog)
-                                        {
-                                            l.enabled = !l.enabled;
-                                        }
-                                    } else if let Some(l) = this
-                                        .store
-                                        .known
-                                        .lists
-                                        .iter_mut()
-                                        .find(|l| l.path == path_tog)
-                                    {
-                                        l.enabled = !l.enabled;
-                                    }
+                                    this.store.known.toggle_list(lang, i, &id_tog);
                                     let _ = this.store.known.save();
                                     this.trigger_library_recompute(cx);
                                 }),
@@ -1724,16 +1692,7 @@ fn render_lists(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<Yedu
                         .px(px(8.0))
                         .text_size(th.sz(11.5))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if ko {
-                                this.store
-                                    .known
-                                    .lang_words_mut(lang)
-                                    .expect("not Chinese")
-                                    .lists
-                                    .retain(|l| l.path != path_rm);
-                            } else {
-                                this.store.known.lists.retain(|l| l.path != path_rm);
-                            }
+                            this.store.known.remove_list(lang, i, &id_rm);
                             let _ = this.store.known.save();
                             this.trigger_library_recompute(cx);
                             this.push_toast(format!("Removed word list “{name_rm}”"), cx);
@@ -1816,10 +1775,6 @@ fn apply_vocab_batch_action(
                     true
                 }
             });
-            if !affected.is_empty() {
-                let _ = this.store.known.save();
-                this.trigger_library_recompute(cx);
-            }
         }
         RowAction::RestoreManualUnknown(lang) => {
             let target = if !lang.is_zh() {
@@ -1840,10 +1795,6 @@ fn apply_vocab_batch_action(
                     true
                 }
             });
-            if !affected.is_empty() {
-                let _ = this.store.known.save();
-                this.trigger_library_recompute(cx);
-            }
         }
         RowAction::ExcludeLearned(lang) => {
             let target = if !lang.is_zh() {
@@ -1861,10 +1812,6 @@ fn apply_vocab_batch_action(
                     target.push(w.clone());
                     affected.push(w.clone());
                 }
-            }
-            if !affected.is_empty() {
-                let _ = this.store.known.save();
-                this.trigger_library_recompute(cx);
             }
         }
         RowAction::RestoreExcluded(lang) => {
@@ -1886,10 +1833,6 @@ fn apply_vocab_batch_action(
                     true
                 }
             });
-            if !affected.is_empty() {
-                let _ = this.store.known.save();
-                this.trigger_library_recompute(cx);
-            }
         }
         RowAction::RemoveName(lang) => {
             if !lang.is_zh() {
@@ -1907,9 +1850,6 @@ fn apply_vocab_batch_action(
                         true
                     }
                 });
-                if !affected.is_empty() {
-                    let _ = this.store.known.save();
-                }
             } else {
                 let (mut cur, _) = hanstat::load_user_dict();
                 cur.retain(|x| {
@@ -1931,9 +1871,15 @@ fn apply_vocab_batch_action(
             if !affected.is_empty() {
                 this.auto_refresh_done_key = None;
                 crate::reader_state::invalidate_word_mark_cache();
-                this.trigger_library_recompute(cx);
             }
         }
+    }
+    if !affected.is_empty() {
+        action
+            .undo_kind()
+            .record(&mut this.store.known, &affected, false);
+        let _ = this.store.known.save();
+        this.trigger_library_recompute(cx);
     }
     for w in &affected {
         this.vocab_ui.selected.remove(w);
@@ -1956,6 +1902,7 @@ fn apply_vocab_undo(this: &mut YeduApp, cx: &mut Context<YeduApp>) {
     }
     let count = undo.words.len();
     let first = undo.words[0].clone();
+    undo.kind.record(&mut this.store.known, &undo.words, true);
     match undo.kind {
         VocabUndoKind::ManualKnown(lang) => {
             let target = if !lang.is_zh() {
@@ -1973,8 +1920,6 @@ fn apply_vocab_undo(this: &mut YeduApp, cx: &mut Context<YeduApp>) {
                     target.push(w.clone());
                 }
             }
-            let _ = this.store.known.save();
-            this.trigger_library_recompute(cx);
         }
         VocabUndoKind::ManualUnknown(lang) => {
             let target = if !lang.is_zh() {
@@ -1992,8 +1937,6 @@ fn apply_vocab_undo(this: &mut YeduApp, cx: &mut Context<YeduApp>) {
                     target.push(w.clone());
                 }
             }
-            let _ = this.store.known.save();
-            this.trigger_library_recompute(cx);
         }
         VocabUndoKind::LearnedExclude(lang) => {
             let set: std::collections::HashSet<&str> =
@@ -2009,8 +1952,6 @@ fn apply_vocab_undo(this: &mut YeduApp, cx: &mut Context<YeduApp>) {
                 &mut this.store.known.taken_back
             };
             target.retain(|x| !set.contains(x.as_str()));
-            let _ = this.store.known.save();
-            this.trigger_library_recompute(cx);
         }
         VocabUndoKind::LearnedRestore(lang) => {
             let target = if !lang.is_zh() {
@@ -2028,8 +1969,6 @@ fn apply_vocab_undo(this: &mut YeduApp, cx: &mut Context<YeduApp>) {
                     target.push(w.clone());
                 }
             }
-            let _ = this.store.known.save();
-            this.trigger_library_recompute(cx);
         }
         VocabUndoKind::Name(lang) => {
             if !lang.is_zh() {
@@ -2044,7 +1983,6 @@ fn apply_vocab_undo(this: &mut YeduApp, cx: &mut Context<YeduApp>) {
                         target.push(w.clone());
                     }
                 }
-                let _ = this.store.known.save();
             } else {
                 let (mut cur, _) = hanstat::load_user_dict();
                 for w in &undo.words {
@@ -2058,9 +1996,10 @@ fn apply_vocab_undo(this: &mut YeduApp, cx: &mut Context<YeduApp>) {
             }
             this.auto_refresh_done_key = None;
             crate::reader_state::invalidate_word_mark_cache();
-            this.trigger_library_recompute(cx);
         }
     }
+    let _ = this.store.known.save();
+    this.trigger_library_recompute(cx);
     let msg = if count == 1 {
         format!("Undid change for “{first}”")
     } else {

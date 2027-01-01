@@ -67,12 +67,7 @@ impl YeduApp {
                     let mut total_words = 0usize;
                     for wl in lists {
                         total_words += wl.words.len();
-                        let target = match app.store.known.lang_words_mut(lang) {
-                            Some(lw) => &mut lw.lists,
-                            None => &mut app.store.known.lists,
-                        };
-                        target.retain(|l| l.path != wl.path);
-                        target.push(wl);
+                        app.store.known.import_list(lang, wl);
                     }
                     let _ = app.store.known.save();
                     app.trigger_library_recompute(cx);

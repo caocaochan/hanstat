@@ -189,36 +189,11 @@ impl YeduApp {
             if text.is_empty() {
                 continue;
             }
-            if !lang.is_zh() {
-                let lw = self.store.known.lang_words_or_empty(lang);
-                let already = if unknown {
-                    lw.unknown.iter().any(|w| w == text)
-                } else {
-                    lw.marked.iter().any(|w| w == text)
-                };
-                if already {
-                    continue;
-                }
-                self.store.known.mark_lang(lang, text, !unknown);
-                added.push(text.to_owned());
-            } else {
-                let already = if unknown {
-                    self.store.known.unknown.iter().any(|w| w == text)
-                } else {
-                    self.store.known.marked.iter().any(|w| w == text)
-                };
-                if already {
-                    continue;
-                }
-                if unknown {
-                    self.store.known.unknown.retain(|w| w != text);
-                    self.store.known.unknown.push(text.to_owned());
-                    self.store.known.marked.retain(|w| w != text);
-                } else {
-                    self.store.known.marked.retain(|w| w != text);
-                    self.store.known.marked.push(text.to_owned());
-                    self.store.known.unknown.retain(|w| w != text);
-                }
+            if self
+                .store
+                .known
+                .set_manual_mark(lang, text, unknown, self.fold_trad_simp)
+            {
                 added.push(text.to_owned());
             }
         }
@@ -258,9 +233,6 @@ impl YeduApp {
                 names.push(text.to_owned());
                 added.push(text.to_owned());
             }
-            if !added.is_empty() {
-                let _ = self.store.known.save();
-            }
         } else {
             let (mut cur, _) = hanstat::load_user_dict();
             for raw in terms {
@@ -280,6 +252,10 @@ impl YeduApp {
         if added.is_empty() {
             return 0;
         }
+        for word in &added {
+            self.store.known.record_name_state(lang, word, true);
+        }
+        let _ = self.store.known.save();
         self.auto_refresh_done_key = None;
         crate::reader_state::invalidate_word_mark_cache();
         self.trigger_library_recompute(cx);

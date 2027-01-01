@@ -43,6 +43,19 @@ pub(super) fn apply_dictionary_config(
     .map(|_| ())
 }
 
+fn column_value_wire(val: &ColValue) -> String {
+    match val {
+        ColValue::Text(t) => t.clone(),
+        ColValue::Number(n) => format!("{n}"),
+        ColValue::Yes(b) => b.to_string(),
+        ColValue::Stars(n) => n.to_string(),
+        ColValue::Date(days) => {
+            let (y, m, d) = reading_stats::civil(i64::from(*days));
+            format!("{y:04}-{m:02}-{d:02}")
+        }
+    }
+}
+
 pub(super) fn export_custom_columns_sync(cols: &Columns) -> Option<CustomColumnsSync> {
     if cols.fields.is_empty() && cols.deleted_fields.is_empty() && cols.value_updated.is_empty() {
         return None;
@@ -77,16 +90,7 @@ pub(super) fn export_custom_columns_sync(cols: &Columns) -> Option<CustomColumns
             if !valid_fids.contains(&fid) {
                 continue;
             }
-            let s = match val {
-                ColValue::Text(t) => t.clone(),
-                ColValue::Number(n) => format!("{n}"),
-                ColValue::Yes(b) => b.to_string(),
-                ColValue::Stars(n) => n.to_string(),
-                ColValue::Date(days) => {
-                    let (y, m, d) = reading_stats::civil(i64::from(*days));
-                    format!("{y:04}-{m:02}-{d:02}")
-                }
-            };
+            let s = column_value_wire(val);
             if !s.is_empty() {
                 book_vals.insert(fid.to_string(), s);
             }
@@ -226,7 +230,7 @@ pub fn merge_custom_columns_sync(cols: &mut Columns, incoming: &CustomColumnsSyn
                 existing.uid = def.uid.clone();
                 changed = true;
             }
-            if def.renamed_at > existing.renamed_at {
+            if (def.renamed_at, clean_name) > (existing.renamed_at, existing.name.as_str()) {
                 if existing.name != clean_name {
                     existing.name = clean_name.to_owned();
                 }
@@ -332,10 +336,9 @@ pub fn merge_custom_columns_sync(cols: &mut Columns, incoming: &CustomColumnsSyn
                 });
             let local_val = cols.value(book_id, fid);
             match lan::lww_custom_cell(
-                local_val.is_some(),
-                local_val.is_some() && local_val == inc_val.as_ref(),
+                local_val.map(column_value_wire).as_deref(),
                 local_ts,
-                inc_val.is_some(),
+                inc_val.as_ref().map(column_value_wire).as_deref(),
                 inc_ts,
             ) {
                 lan::CustomCellAction::Keep => {}
@@ -371,6 +374,7 @@ pub(super) fn export_vocabulary_config_with(
     let mut lists = Vec::new();
     for list in &known.lists {
         lists.push(lan::VocabularyListSync {
+            enabled: Some(list.enabled),
             lang: Some(hanstat_reading_core::lang::Lang::Zh),
             name: list.name.clone(),
             korean: false,
@@ -383,6 +387,7 @@ pub(super) fn export_vocabulary_config_with(
     }
     for list in &known.korean.lists {
         lists.push(lan::VocabularyListSync {
+            enabled: Some(list.enabled),
             lang: Some(hanstat_reading_core::lang::Lang::Ko),
             name: list.name.clone(),
             korean: true,
@@ -402,6 +407,7 @@ pub(super) fn export_vocabulary_config_with(
         };
         for list in &bucket.lists {
             lists.push(lan::VocabularyListSync {
+                enabled: Some(list.enabled),
                 lang: Some(lang),
                 name: list.name.clone(),
                 korean: false,
@@ -438,6 +444,14 @@ pub(super) fn export_vocabulary_config_with(
         names_ko: known.korean.names.clone(),
         langs,
         lists,
+        across: hanstat_reading_core::lang::Lang::ALL
+            .into_iter()
+            .filter_map(|lang| {
+                let snapshot = known.across_snapshot(lang);
+                (!snapshot.words.is_empty() || snapshot.meta.profiles >= 2)
+                    .then(|| (lang.tag().to_owned(), snapshot))
+            })
+            .collect(),
         read_books: known
             .read
             .iter()
@@ -484,7 +498,27 @@ pub(super) fn export_vocabulary_config_with(
 pub fn merge_vocabulary_config(
     known: &mut hanstat::known::Settings,
     incoming: &lan::VocabularyConfig,
+    tombstones: &hanstat::android_lan_core::tombstones::LocalSyncTombstones,
 ) {
+    tombstones.prune_unmarked_read(known);
+    let mut filtered;
+    let incoming = if incoming
+        .read_books
+        .iter()
+        .any(|b| tombstones.synced.is_read_unmarked(&b.id, b.read))
+    {
+        filtered = incoming.clone();
+        filtered.read_books.retain(|b| {
+            let drop = tombstones.synced.is_read_unmarked(&b.id, b.read);
+            if drop && !b.no_words {
+                filtered.across.remove(b.lang().tag());
+            }
+            !drop
+        });
+        &filtered
+    } else {
+        incoming
+    };
     let (mut names_zh, _) = hanstat::load_user_dict();
     let names_zh_before = names_zh.clone();
     if merge_vocabulary_config_with(known, &mut names_zh, incoming) && names_zh != names_zh_before {
@@ -544,6 +578,9 @@ pub(super) fn merge_vocabulary_config_with(
     }
 
     *names_zh = current.names_zh;
+    for lang in hanstat_reading_core::lang::Lang::ALL {
+        known.set_across_snapshot(lang, current.across.remove(lang.tag()).unwrap_or_default());
+    }
 
     let added: HashMap<String, usize> =
         known.read.iter().map(|b| (b.id.clone(), b.added)).collect();
@@ -580,10 +617,10 @@ pub(super) fn merge_vocabulary_config_with(
                 .copied()
                 .is_some_and(|ts| ts > 0 && ts >= l.updated_at);
         let legacy_key = format!("{lang_tag}|{}", l.name.trim());
-        let by_name = del
-            .get(&legacy_key)
-            .copied()
-            .is_some_and(|ts| ts > 0 && ts >= l.updated_at);
+        let android_key = format!("{lang_tag}:{}", l.name.trim());
+        let by_name = [legacy_key, android_key]
+            .iter()
+            .any(|key| del.get(key).is_some_and(|&ts| ts > 0 && ts >= l.updated_at));
         !(by_id || by_name)
     };
     known.lists.retain(|l| retain_list("zh", l));
@@ -618,7 +655,8 @@ pub(super) fn merge_vocabulary_config_with(
             if !list.id.is_empty() && existing.id.is_empty() {
                 existing.id = list.id;
             }
-            if list.updated_at > existing.updated_at {
+            existing.enabled = list.enabled.unwrap_or(existing.enabled);
+            if (list.updated_at, &list.name) > (existing.updated_at, &existing.name) {
                 existing.name = list.name;
                 existing.updated_at = list.updated_at;
             }
@@ -630,7 +668,7 @@ pub(super) fn merge_vocabulary_config_with(
                 name: list.name,
                 path: PathBuf::new(),
                 words: list.words,
-                enabled: true,
+                enabled: list.enabled.unwrap_or(true),
                 id: list.id,
                 updated_at: list.updated_at,
                 word_added: list.word_added,
@@ -1069,6 +1107,7 @@ pub(super) fn load_desktop_catalogue_registry(
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
+    let mut installed = lan::CatalogueRegistrySync::default();
     let dc = hanstat::duchinese_core::store::Records::load();
     for rec in &dc.books {
         let Some((book_id, _)) = local_books.iter().find(|(_, (_, p))| {
@@ -1082,7 +1121,7 @@ pub(super) fn load_desktop_catalogue_registry(
         if !lan::is_book_id(book_id) {
             continue;
         }
-        reg.entries.insert(
+        installed.entries.insert(
             format!(
                 "duchinese:{}:{}",
                 rec.course.id,
@@ -1104,7 +1143,7 @@ pub(super) fn load_desktop_catalogue_registry(
             if !lan::is_book_id(&st.book_id) || !local_books.contains_key(&st.book_id) {
                 continue;
             }
-            reg.entries.insert(
+            installed.entries.insert(
                 format!("jjwxc:{}", st.novel_id),
                 lan::CatalogueEntrySync {
                     book_id: st.book_id.clone(),
@@ -1116,6 +1155,9 @@ pub(super) fn load_desktop_catalogue_registry(
             );
         }
     }
+    // The local inventory may have fewer chapters or lack audio/options
+    // already learned from another device.
+    reg.merge_with_rekeys(&installed);
     reg
 }
 
@@ -1396,7 +1438,10 @@ pub(super) fn export_desktop_popup_settings(updated_at: u64) -> lan::PopupSyncSe
         show_unlisted: Some(p.show_unlisted),
         harmonic_freq: p.harmonic_freq,
         tone_colors: p.tone_colors,
-        tone_rgb,
+        tone_rgb: Some(tone_rgb),
+        tone_colors_word: Some(p.tone_colors_word),
+        pitch_colors_word: Some(p.pitch_colors_word),
+        gender_colors_word: Some(p.gender_colors_word),
         pitch_colors: p.pitch_colors,
         gender_colors: p.gender_colors,
         gender_palette: p.gender_palette,
@@ -1431,6 +1476,15 @@ pub(super) fn apply_desktop_popup_settings(incoming: &lan::PopupSyncSettings) ->
     set_if!(p.harmonic_freq, incoming.harmonic_freq);
     set_if!(p.tone_colors, incoming.tone_colors);
     set_if!(p.pitch_colors, incoming.pitch_colors);
+    if let Some(on) = incoming.tone_colors_word {
+        set_if!(p.tone_colors_word, on);
+    }
+    if let Some(on) = incoming.pitch_colors_word {
+        set_if!(p.pitch_colors_word, on);
+    }
+    if let Some(on) = incoming.gender_colors_word {
+        set_if!(p.gender_colors_word, on);
+    }
     set_if!(p.gender_colors, incoming.gender_colors);
     if !incoming.gender_palette.is_empty() && p.gender_palette != incoming.gender_palette {
         p.gender_palette = incoming.gender_palette.clone();
@@ -1446,12 +1500,19 @@ pub(super) fn apply_desktop_popup_settings(incoming: &lan::PopupSyncSettings) ->
         p.freq_sort = next_freq_sort;
         changed = true;
     }
-    if incoming.tone_rgb.len() == 4 {
+    if let Some(colors) = &incoming.tone_rgb
+        && colors.is_empty()
+    {
+        changed |= p.custom_tone_colors.take().is_some();
+    } else if let Some(colors) = &incoming.tone_rgb
+        && colors.len() == 4
+    {
         let mut parsed = [[0u8; 3]; 4];
         let mut ok = true;
-        for (i, hex) in incoming.tone_rgb.iter().enumerate() {
+        for (i, hex) in colors.iter().enumerate() {
             let h = hex.trim().trim_start_matches('#');
             if h.len() == 6
+                && h.is_ascii()
                 && let (Ok(r), Ok(g), Ok(b)) = (
                     u8::from_str_radix(&h[0..2], 16),
                     u8::from_str_radix(&h[2..4], 16),
@@ -1665,22 +1726,45 @@ pub fn apply_desktop_shortcuts(
     true
 }
 
+fn layout_key(cols: &Columns, col: HistCol) -> String {
+    if let HistCol::Field(id) = col
+        && let Some(field) = cols.fields.iter().find(|f| f.id == id)
+    {
+        return if field.uid.is_empty() {
+            field.canonical_key()
+        } else {
+            format!("uid:{}", field.uid)
+        };
+    }
+    col.key()
+}
+
 pub fn apply_desktop_column_layout(cols: &mut Columns, cl: &lan::ColumnLayoutSync) -> bool {
-    let hidden_set: HashSet<&str> = cl.hidden_columns.iter().map(String::as_str).collect();
-    for (col, shown) in &mut cols.order {
-        *shown = !hidden_set.contains(col.key().as_str());
+    // A mobile layout only knows custom columns. Leave all other slots intact.
+    let mut ranked = Vec::new();
+    let mut slots = Vec::new();
+    for (i, &(col, _)) in cols.order.iter().enumerate() {
+        let key = layout_key(cols, col);
+        let matches = |s: &str| {
+            s == key
+                || s == col.key()
+                || matches!(col, HistCol::Field(id) if cols.fields.iter().any(|f| f.id == id && (s == f.name || s == f.canonical_key())))
+        };
+        let rank = cl.column_order.iter().position(|k| matches(k));
+        let hidden = cl.hidden_columns.iter().any(|k| matches(k));
+        if rank.is_none() && !hidden {
+            continue;
+        }
+        slots.push(i);
+        ranked.push((rank.unwrap_or(i), (col, !hidden)));
     }
-    if !cl.column_order.is_empty() {
-        let rank: HashMap<&str, usize> = cl
-            .column_order
-            .iter()
-            .enumerate()
-            .map(|(i, k)| (k.as_str(), i))
-            .collect();
-        cols.order
-            .sort_by_key(|(c, _)| rank.get(c.key().as_str()).copied().unwrap_or(usize::MAX));
+    ranked.sort_by_key(|r| r.0);
+    let mut changed = false;
+    for (slot, (_, entry)) in slots.into_iter().zip(ranked) {
+        changed |= cols.order[slot] != entry;
+        cols.order[slot] = entry;
     }
-    true
+    changed
 }
 
 pub fn export_desktop_reader_prefs(
@@ -1890,7 +1974,9 @@ pub(super) fn parse_language_wire(s: &str) -> hanstat::extract::LanguageChoice {
     let t = s.trim().to_ascii_lowercase();
     match t.as_str() {
         "" | "auto" => hanstat::extract::LanguageChoice::Auto,
-        "zh" | "chinese" => hanstat::extract::LanguageChoice::Chinese,
+        "zh" | "chinese" | "simplified" | "traditional" | "zh-hans" | "zh-hant" => {
+            hanstat::extract::LanguageChoice::Chinese
+        }
         "ko" | "korean" => hanstat::extract::LanguageChoice::Korean,
         "ja" | "japanese" => hanstat::extract::LanguageChoice::Japanese,
         "en" | "english" => hanstat::extract::LanguageChoice::English,
@@ -1908,19 +1994,34 @@ pub fn export_desktop_analysis_overrides(
 ) -> lan::AnalysisOverridesSync {
     let mut out: lan::AnalysisOverridesSync =
         hanstat::saver::load_json(&analysis_overrides_path()).unwrap_or_default();
-    for (bid, &inp) in &settings.book_inputs {
+    overlay_analysis_inputs(settings, &mut out);
+    out
+}
+
+pub(super) fn overlay_analysis_inputs(
+    settings: &hanstat::settings::Settings,
+    out: &mut lan::AnalysisOverridesSync,
+) {
+    // Returning to Auto removes book_inputs, but the edit time must still travel.
+    let ids = settings.book_inputs.keys().chain(
+        settings
+            .book_inputs_updated
+            .keys()
+            .filter(|id| !settings.book_inputs.contains_key(*id)),
+    );
+    for bid in ids {
+        let inp = settings.book_inputs.get(bid).copied().unwrap_or_default();
         if !lan::is_book_id(bid) {
             continue;
         }
         let ts = settings.book_inputs_updated.get(bid).copied().unwrap_or(1);
         let entry = out.books.entry(bid.clone()).or_default();
-        if ts >= entry.updated_at {
+        if ts > entry.updated_at {
             entry.encoding = encoding_to_wire(inp.encoding);
             entry.language = language_to_wire(inp.language);
             entry.updated_at = ts.max(entry.updated_at);
         }
     }
-    out
 }
 
 pub fn merge_desktop_analysis_overrides(
@@ -1936,7 +2037,8 @@ pub fn merge_desktop_analysis_overrides(
     for (bid, ov) in &local.books {
         let local_ts = settings.book_inputs_updated.get(bid).copied().unwrap_or(0);
         let missing = !settings.book_inputs.contains_key(bid);
-        if lan::should_apply_book_setting(missing, local_ts, ov.updated_at) {
+        // local.merge already resolved ties. Apply its winner even at an equal timestamp.
+        if missing || local_ts <= ov.updated_at {
             let inp = hanstat::extract::InputOptions {
                 encoding: parse_encoding_wire(&ov.encoding),
                 language: parse_language_wire(&ov.language),
@@ -2237,60 +2339,46 @@ pub(super) fn user_dict_overrides_sync_path() -> PathBuf {
     hanstat::models::app_dir().join("user-dict-sync.json")
 }
 
-pub(super) fn export_desktop_user_dict_overrides() -> lan::UserDictOverridesSync {
-    let mut sync: lan::UserDictOverridesSync =
-        std::fs::read_to_string(user_dict_overrides_sync_path())
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
-    let user_dict_path = hanstat::models::app_dir().join("user-dict.txt");
-    if let Ok(text) = std::fs::read_to_string(&user_dict_path) {
-        let now_ms = now_unix_ms().max(1);
-        let target = sync.entries.entry("zh".to_owned()).or_default();
-        let present: HashSet<&str> = text
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty() && !l.starts_with('#'))
-            .collect();
-        for w in &present {
-            target.entry((*w).to_owned()).or_insert(lan::BookBoolMark {
-                value: true,
-                at: now_ms,
-            });
-        }
-        for (w, mark) in target.iter_mut() {
-            if mark.value && !present.contains(w.as_str()) {
-                mark.value = false;
-                mark.at = now_ms;
-            }
-        }
+pub(super) fn export_desktop_user_dict_overrides() -> Result<lan::UserDictOverridesSync, String> {
+    let path = user_dict_overrides_sync_path();
+    let mut sync = match hanstat::saver::read(&path) {
+        Ok(raw) => serde_json::from_slice(&raw).map_err(|e| format!("Word corrections: {e}"))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => lan::UserDictOverridesSync::default(),
+        Err(e) => return Err(format!("Word corrections: {e}")),
+    };
+    // This legacy file is a projection of the sync store. Regenerating a timestamp
+    // on every export would make stale words newer than a peer's deletion.
+    let legacy = hanstat::models::app_dir().join("user-dict.txt");
+    if let Ok(text) = std::fs::read_to_string(legacy) {
+        add_legacy_corrections(&mut sync, &text);
     }
-    sync
+    Ok(sync)
 }
 
-pub(super) fn merge_desktop_user_dict_overrides(incoming: &lan::UserDictOverridesSync) -> bool {
-    if !incoming.any() {
-        return false;
+pub(super) fn add_legacy_corrections(sync: &mut lan::UserDictOverridesSync, text: &str) {
+    for word in text
+        .lines()
+        .map(str::trim)
+        .filter(|w| !w.is_empty() && !w.starts_with('#'))
+    {
+        sync.entries
+            .entry("zh".into())
+            .or_default()
+            .entry(word.into())
+            .or_insert(lan::BookBoolMark { value: true, at: 1 });
     }
-    let mut local = export_desktop_user_dict_overrides();
+}
+
+pub(super) fn merge_desktop_user_dict_overrides(
+    incoming: &lan::UserDictOverridesSync,
+) -> Result<bool, String> {
+    let mut local = export_desktop_user_dict_overrides()?;
     if !local.merge(incoming) {
-        return false;
+        return Ok(false);
     }
-    if let Ok(json) = serde_json::to_string_pretty(&local) {
-        let _ = std::fs::write(user_dict_overrides_sync_path(), json);
-    }
-    if let Some(zh_words) = local.entries.get("zh") {
-        let lines: Vec<&str> = zh_words
-            .iter()
-            .filter(|(_, m)| m.value)
-            .map(|(w, _)| w.as_str())
-            .collect();
-        let _ = std::fs::write(
-            hanstat::models::app_dir().join("user-dict.txt"),
-            lines.join("\n"),
-        );
-    }
-    true
+    let bytes = serde_json::to_vec_pretty(&local).map_err(|e| e.to_string())?;
+    hanstat::saver::write(&user_dict_overrides_sync_path(), bytes)?;
+    Ok(true)
 }
 
 pub(super) fn export_desktop_app_appearance(
@@ -2380,12 +2468,16 @@ pub(super) fn export_desktop_column_layout(
     cols: &Columns,
     updated_at: u64,
 ) -> lan::ColumnLayoutSync {
-    let column_order: Vec<String> = cols.order.iter().map(|(c, _)| c.key()).collect();
+    let column_order: Vec<String> = cols
+        .order
+        .iter()
+        .map(|(c, _)| layout_key(cols, *c))
+        .collect();
     let hidden_columns: Vec<String> = cols
         .order
         .iter()
         .filter(|(_, shown)| !*shown)
-        .map(|(c, _)| c.key())
+        .map(|(c, _)| layout_key(cols, *c))
         .collect();
     lan::ColumnLayoutSync {
         hidden_columns,

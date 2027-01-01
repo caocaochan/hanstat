@@ -11,7 +11,6 @@ import io.github.caocaochan.hanstat.readerbridge.dropboxGeneratePkcePair
 import io.github.caocaochan.hanstat.readerbridge.dropboxObsoleteAudioPackPaths
 import io.github.caocaochan.hanstat.readerbridge.dropboxPkceChallenge
 import io.github.caocaochan.hanstat.readerbridge.dropboxReadDeviceState
-import io.github.caocaochan.hanstat.readerbridge.dropboxSanitizeAndValidateDeviceStateJson
 import java.io.IOException
 import java.net.URLEncoder
 import java.security.SecureRandom
@@ -33,7 +32,6 @@ internal const val DropboxAssetsGoalSoundFolder = "/assets/goal-sound"
 internal const val DropboxAssetsDictsFolder = "/assets/dicts"
 internal const val DropboxLegacyAndroidDictsFolder = "/assets/dictionaries"
 internal const val DropboxMaxStateBytes = 16 * 1024 * 1024L
-internal const val DropboxStateSidecarThresholdBytes = 12 * 1024 * 1024
 internal const val DropboxMaxFontBytes = 32L * 1024 * 1024
 internal const val DropboxMaxVnBgBytes = 16L * 1024 * 1024
 internal const val DropboxMaxGoalSoundBytes = 8L * 1024 * 1024
@@ -290,9 +288,6 @@ internal object DropboxSyncClient {
 
     fun cloudAudioPackPath(bookId: String, hash: String): String =
         dropboxCloudAudioPackPath(bookId, hash)
-
-    fun sanitizeAndValidateDeviceState(json: String): String =
-        dropboxSanitizeAndValidateDeviceStateJson(json)
 
     fun obsoleteAudioPackPaths(
         bookId: String,

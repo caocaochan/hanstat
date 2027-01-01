@@ -1,5 +1,210 @@
 use super::*;
 
+// Simultaneous offline edits must converge in a single exchange. Repeat
+// with an old peer, then forward through a third device and replay.
+#[test]
+fn sync_same_clock_edits_converge_and_survive_replay() {
+    use serde_json::json;
+    let book = id('d');
+    macro_rules! converge {
+        ($ty:ty, $one:expr, $two:expr) => {{
+            let one: $ty = serde_json::from_value($one).unwrap();
+            let two: $ty = serde_json::from_value($two).unwrap();
+            let (mut a, mut b) = (one.clone(), two.clone());
+            a.merge(&two);
+            b.merge(&one);
+            assert_eq!(a, b, "{}", stringify!($ty));
+            let mut third = <$ty>::default();
+            third.merge(&serde_json::from_slice(&serde_json::to_vec(&b).unwrap()).unwrap());
+            assert_eq!(third, a);
+            for old in [&one, &two, &a] {
+                assert!(!third.merge(old), "replay of {}", stringify!($ty));
+                assert_eq!(third, a);
+            }
+            a
+        }};
+    }
+    let history = |minutes, chars, day, finished| {
+        json!({
+            "goals": [{"from_day":20, "minutes":minutes,"chars":chars,"updated_at":1}],
+            "book_started":{(book.clone()):{"at":8,"day":day}},
+            "book_finished":{(book.clone()):{"at":9,"finished_secs":finished}}
+        })
+    };
+    let result = converge!(
+        GoalHistorySync,
+        history(30, 0, Some(12), Some(5)),
+        history(10, 300, None, None)
+    );
+    assert_eq!(result.book_finished[&book].finished_secs, None);
+    assert_eq!(result.book_started[&book].day, None);
+    let flag = |value| json!({"value":value,"at":5});
+    let hidden = |v| json!({"books":{(book.clone()):flag(v)}});
+    assert!(!converge!(HiddenRecentSync, hidden(true), hidden(false)).books[&book].value);
+    let plan = |v, mode| {
+        json!({"mode":mode,"settings_updated_at":50,
+            "excluded":{(book.clone()):flag(v)},
+            "excluded_by_lang":{"zh":{(book.clone()):flag(v)}},
+            "manual_order":{(book.clone()):{"at":7,"rank":if v {Some(2)} else {None}}}
+        })
+    };
+    converge!(ReadingPlanSync, plan(true, "a"), plan(false, "b"));
+    let overrides = |v| json!({"entries":{"zh":{"字":flag(v)}}});
+    converge!(UserDictOverridesSync, overrides(true), overrides(false));
+    let analysis = |enc| json!({"books":{(book.clone()):{"encoding":enc,"updated_at":1}}});
+    converge!(AnalysisOverridesSync, analysis("gbk"), analysis("utf8"));
+    let rating =
+        |score| json!({"books":{(book.clone()):{"score_hundredths":score,"updated_at":7000}}});
+    converge!(BookStyleRatingsSync, rating(10), rating(20));
+    let theme = |name| json!({"themes":[{"id":"mine","name":name,"updated_at":7}]});
+    converge!(CustomThemesSync, theme("one"), theme("two"));
+    let binding = |name| json!({"book_presets":{(book.clone()):{"at":30,"preset_id":name}}});
+    converge!(ReaderPresetsSync, binding(Some("one")), binding(None));
+    let saved = |fields| json!({"items":[{"word":"字","fields_json":fields,"updated_at":7}]});
+    converge!(SavedWordsSync, saved("abc"), saved("xyz"));
+    let link = json!({"links":{(book.clone()):{"updated_at":10,"journey_id":"j"}}});
+    let removed = json!({"removed":{(book.clone()):10}});
+    assert!(converge!(LastingTalesSync, link, removed).links.is_empty());
+    let rekey = |target| json!({"rekeyed_books":{(book.clone()):{"new_id":target,"at":42}}});
+    converge!(SyncTombstones, rekey(id('a')), rekey(id('b')));
+}
+
+#[test]
+fn sync_catalogue_audio_and_options_do_not_depend_on_merge_order() {
+    let make = |audio, options: &str| CatalogueRegistrySync {
+        entries: BTreeMap::from([(
+            "site:01".into(),
+            CatalogueEntrySync {
+                book_id: id('a'),
+                chapter_count: 8,
+                has_audio: audio,
+                options_json: options.into(),
+                updated_at: 50,
+            },
+        )]),
+        ..Default::default()
+    };
+    let (a, b) = (make(true, "a"), make(false, "b"));
+    let mut left = a.clone();
+    let mut right = b.clone();
+    left.merge_with_rekeys(&b);
+    right.merge_with_rekeys(&a);
+    assert_eq!(left, right);
+    assert!(left.entries["site:01"].has_audio);
+    assert!(!left.merge_with_rekeys(&a).0);
+    assert!(!right.merge_with_rekeys(&b).0);
+}
+
+#[test]
+fn sync_cell_clears_and_note_edits_win_replays_in_both_directions() {
+    assert_eq!(
+        lww_custom_cell(Some("x"), 9, None, 9),
+        CustomCellAction::Clear
+    );
+    assert_eq!(
+        lww_custom_cell(None, 9, Some("x"), 9),
+        CustomCellAction::Keep
+    );
+    assert_eq!(
+        lww_custom_cell(Some("a"), 9, Some("z"), 9),
+        CustomCellAction::Set
+    );
+    assert_eq!(
+        lww_custom_cell(Some("z"), 9, Some("a"), 9),
+        CustomCellAction::Keep
+    );
+    let item = |note: &str| SavedItem {
+        id: "id".into(),
+        spine: 1,
+        start: 1,
+        end: 3,
+        passage: Some("text".into()),
+        note: note.into(),
+        updated_at: 42,
+    };
+    let (mut a, mut b) = (vec![item("note")], vec![item("")]);
+    assert!(merge_saved_items(&mut a, &b, None));
+    assert!(!merge_saved_items(&mut b, &[item("note")], None));
+    assert_eq!(a, b);
+}
+
+#[test]
+fn sync_popup_word_colours_and_explicit_resets_survive_reexport() {
+    let old: PopupSyncSettings = serde_json::from_str(r#"{"tone_colors":true}"#).unwrap();
+    assert_eq!(old.tone_colors_word, None);
+    assert_eq!(old.tone_rgb, None);
+    let value = PopupSyncSettings {
+        tone_rgb: Some(vec![]),
+        tone_colors_word: Some(true),
+        pitch_colors_word: Some(false),
+        gender_colors_word: Some(true),
+        ..Default::default()
+    };
+    let wire = serde_json::to_value(&value).unwrap();
+    assert_eq!(wire["freq_sort_dict"], "");
+    assert_eq!(wire["collapsed_dicts"], serde_json::json!([]));
+    assert_eq!(wire["tone_rgb"], serde_json::json!([]));
+    assert_eq!(wire["pitch_colors_word"], false);
+    assert_eq!(
+        serde_json::from_value::<PopupSyncSettings>(wire).unwrap(),
+        value
+    );
+}
+
+#[test]
+fn sync_preferences_gate_every_portable_setting_in_both_directions() {
+    let empty = SettingsChoice::default();
+    let obj = serde_json::to_value(empty).unwrap();
+    let names = obj.as_object().unwrap();
+    let prefs = serde_json::to_value(PeerSyncPrefs::default()).unwrap();
+    let mut off = prefs.clone();
+    for v in off.as_object_mut().unwrap().values_mut() {
+        *v = if v.is_boolean() {
+            false.into()
+        } else {
+            0.into()
+        };
+    }
+    let off: PeerSyncPrefs = serde_json::from_value(off).unwrap();
+    assert_eq!(off.settings_choice(), empty);
+    for name in names.keys() {
+        let key = if name == "dict_manifest" {
+            "dict_bundles"
+        } else {
+            name.as_str()
+        };
+        let on = crate::sync_choices::set_part(off, key, true);
+        let mut expected = obj.clone();
+        expected[name] = true.into();
+        let choice: SettingsChoice = serde_json::from_value(expected).unwrap();
+        assert_eq!(on.settings_choice(), choice, "{key}");
+        assert_eq!(choice.count(), 1, "{key}");
+        assert!(
+            choice.any() && choice.within(choice) && !choice.within(empty),
+            "{key}"
+        );
+        assert_eq!(on.and(off).settings_choice(), empty);
+        assert_eq!(off.and(on).settings_choice(), empty);
+        assert_eq!(choice.and(choice), choice);
+        assert_eq!(choice.and(empty), empty);
+        assert_eq!(empty.and(choice), empty);
+    }
+    let mut clocks = SettingsSyncTimestamps::default();
+    clocks.adopt("reader_prefs", 100);
+    clocks.touch_at("reader_prefs", 50);
+    assert_eq!(clocks.get("reader_prefs"), 101);
+    let mut offer = PortableSettings {
+        reader_prefs: Some(ReaderLearningSync {
+            updated_at: 102,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    assert_eq!(offer.edit_time("reader_prefs"), 102);
+    offer.updated_at.insert("reader_prefs".into(), 103);
+    assert_eq!(offer.edit_time("reader_prefs"), 103);
+}
+
 fn id(byte: char) -> String {
     std::iter::repeat_n(byte, 64).collect()
 }
@@ -624,6 +829,191 @@ fn vocabulary_settings_validate_and_select() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn unchanged_read_marks_repair_across_on_first_sync_and_survive_cache_misses() {
+    let mut desktop = VocabularyConfig::default();
+    for (id, word) in [("ab", "一"), ("cd", "二")] {
+        desktop.read_books.push(ReadBookSync {
+            id: id.repeat(32),
+            read: 30,
+            percent: 90,
+            min_count: 10,
+            words: vec![word.into()],
+            ..Default::default()
+        });
+    }
+    let mut reader = desktop.clone();
+    let a = vec![("共同".to_owned(), 6)];
+    let b = vec![("共同".to_owned(), 4)];
+    let words = hanstat_reading_core::known::across_books(&[(&a, &[]), (&b, &[])], 10, true);
+    desktop.across.insert(
+        "zh".into(),
+        AcrossSync {
+            words,
+            ..Default::default()
+        },
+    );
+    let wire = |v: &VocabularyConfig| -> VocabularyConfig {
+        serde_json::from_slice(&serde_json::to_vec(v).unwrap()).unwrap()
+    };
+    let legacy = wire(&reader);
+    assert!(reader.merge(&wire(&desktop)));
+    assert_eq!(reader.across["zh"].words, ["共同"]);
+    assert!(!reader.merge(&legacy));
+    assert!(!reader.merge(&desktop));
+    assert!(!desktop.merge(&reader));
+    let mut empty = AcrossSync::default();
+    empty.meta.min_count = 10;
+    empty.meta.fold = true;
+    assert_eq!(
+        empty.clone().refresh(reader.across["zh"].clone(), 2).words,
+        ["共同"]
+    );
+    let mut full = reader.across["zh"].clone();
+    full.meta = AcrossMeta {
+        profiles: 2,
+        min_count: 10,
+        fold: true,
+    };
+    assert_eq!(empty.clone().refresh(full.clone(), 2), full);
+    empty.meta.min_count = 11;
+    assert_eq!(empty.clone().refresh(full.clone(), 2), full);
+    empty.meta.profiles = 2;
+    assert!(empty.refresh(full, 2).words.is_empty());
+
+    // A changed opt-out invalidates the cached result in either direction.
+    let mut changed = legacy.clone();
+    changed.read_books[0].read += 1;
+    changed.read_books[0].words.clear();
+    changed.read_books[0].no_words = true;
+    assert!(reader.merge(&changed));
+    assert!(reader.across.is_empty());
+    changed.merge(&desktop);
+    assert!(changed.across.is_empty());
+}
+
+#[test]
+fn upgraded_twenty_nine_book_library_repairs_in_either_direction() {
+    let mut partial = VocabularyConfig::default();
+    for i in 0..29 {
+        partial.read_books.push(ReadBookSync {
+            id: format!("{i:064x}"),
+            read: 100,
+            percent: 90,
+            min_count: 10,
+            words: (i..17_166).step_by(29).map(|j| format!("单{j}")).collect(),
+            ..Default::default()
+        });
+    }
+    let mut full = partial.clone();
+    full.across.insert(
+        "zh".into(),
+        AcrossSync {
+            words: (0..11_051).map(|j| format!("合{j}")).collect(),
+            ..Default::default()
+        },
+    );
+    let mut settings = PortableSettings {
+        vocabulary: Some(full.clone()),
+        ..Default::default()
+    };
+    assert!(clean_settings(&mut settings).is_empty());
+    validate_settings(&settings).unwrap();
+    let extra = crate::dropbox::DeviceExtraState {
+        vocabulary: settings.vocabulary,
+        ..Default::default()
+    };
+    let json = serde_json::to_vec(&extra).unwrap();
+    let main = crate::dropbox::DeviceCloudState {
+        version: crate::dropbox::STATE_VERSION,
+        device_id: "desk_01".into(),
+        ..Default::default()
+    };
+    let (state, notes) =
+        crate::dropbox::read_device_state(&serde_json::to_vec(&main).unwrap(), Some(&json))
+            .unwrap();
+    assert!(notes.is_empty(), "{notes:?}");
+    let rich = state.settings.vocabulary.unwrap();
+    assert!(!full.merge(&partial));
+    partial.read_books.reverse();
+    assert!(partial.merge(&rich));
+    let learned: BTreeSet<_> = partial
+        .read_books
+        .iter()
+        .flat_map(|b| &b.words)
+        .chain(&partial.across["zh"].words)
+        .collect();
+    assert_eq!(learned.len(), 28_217);
+    assert!(!partial.merge(&rich));
+    assert!(!full.merge(&partial));
+}
+
+#[test]
+fn same_time_removals_win_in_both_directions() {
+    let mut a = VocabularyConfig {
+        hsk2025: vec![1],
+        level_states: BTreeMap::from([("hsk2025:1".into(), 10)]),
+        marked_zh: vec!["花".into()],
+        word_states: BTreeMap::from([(
+            "zh".into(),
+            BTreeMap::from([(
+                "花".into(),
+                VocabWordMark {
+                    at: 10,
+                    status: VocabWordStatus::Known,
+                },
+            )]),
+        )]),
+        ..Default::default()
+    };
+    let mut b = a.clone();
+    b.hsk2025.clear();
+    b.marked_zh.clear();
+    b.level_states.insert("hsk2025:1".into(), -10);
+    b.word_states
+        .get_mut("zh")
+        .unwrap()
+        .get_mut("花")
+        .unwrap()
+        .status = VocabWordStatus::Removed;
+    let old = a.clone();
+    a.merge(&b);
+    b.merge(&old);
+    assert_eq!(a, b);
+    assert!(a.hsk2025.is_empty() && a.marked_zh.is_empty());
+}
+
+#[test]
+fn shelf_placeholders_and_same_second_edits_converge() {
+    let placeholder = ReadBookSync {
+        id: "ab".repeat(32),
+        no_words: true,
+        read: 300,
+        ..Default::default()
+    };
+    let mark = ReadBookSync {
+        read: 100,
+        percent: 90,
+        min_count: 10,
+        no_words: false,
+        words: vec!["花".into()],
+        ..placeholder.clone()
+    };
+    let mut a = vec![placeholder.clone()];
+    let mut b = vec![mark.clone()];
+    assert!(ReadBookSync::merge(&mut a, &b));
+    assert!(!ReadBookSync::merge(&mut b, &[placeholder]));
+    assert_eq!(a, b);
+    let mut c = vec![ReadBookSync {
+        words: vec!["雪".into()],
+        ..mark
+    }];
+    let old = a.clone();
+    ReadBookSync::merge(&mut a, &c);
+    ReadBookSync::merge(&mut c, &old);
+    assert_eq!(a, c);
 }
 
 #[test]

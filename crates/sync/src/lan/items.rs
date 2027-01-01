@@ -127,18 +127,12 @@ pub fn merge_saved_items(
                 prev.id = item.id.clone();
                 changed = true;
             }
-            if item.updated_at > prev.updated_at {
-                if prev.note != item.note || prev.updated_at != item.updated_at {
-                    prev.note = item.note.clone();
-                    prev.updated_at = item.updated_at;
-                    changed = true;
-                }
-            } else if item.updated_at == 0
-                && prev.updated_at == 0
-                && prev.note.trim().is_empty()
-                && !item.note.trim().is_empty()
-            {
-                prev.note = item.note.clone();
+            // Concurrent edits use the same winner in both directions. A
+            // timestamped empty note is an intentional clear.
+            let priority = |s: &SavedItem| (s.updated_at, s.updated_at > 0 && s.note.is_empty());
+            if (priority(item), &item.note) > (priority(prev), &prev.note) {
+                prev.note.clone_from(&item.note);
+                prev.updated_at = item.updated_at;
                 changed = true;
             }
         } else {

@@ -90,6 +90,33 @@ pub struct PortableSettings {
 }
 
 impl PortableSettings {
+    /// LAN proposals from some clients have only the embedded edit time.
+    /// Always negotiate and acknowledge the same clock as Dropbox.
+    pub fn edit_time(&self, key: &str) -> u64 {
+        let nested = match key {
+            "anki_config" => self.anki_config.as_ref().map(|value| value.updated_at),
+            "popup_settings" => self.popup_settings.as_ref().map(|value| value.updated_at),
+            "reader_prefs" => self.reader_prefs.as_ref().map(|value| value.updated_at),
+            "reading_speeds" => self.reading_speeds.as_ref().map(|value| value.updated_at),
+            "mascot_sound" => self.mascot_sound.as_ref().map(|value| value.updated_at),
+            "column_layout" => self.column_layout.as_ref().map(|value| value.updated_at),
+            "tts_prefs" => self.tts_prefs.as_ref().map(|value| value.updated_at),
+            "app_appearance" => self.app_appearance.as_ref().map(|value| value.updated_at),
+            "dict_manifest" => self.dict_manifest.as_ref().map(|value| value.updated_at),
+            "shortcuts" => self
+                .shortcuts
+                .as_ref()
+                .and_then(ShortcutsSync::effective_desktop)
+                .map(|(_, _, at)| at),
+            _ => None,
+        };
+        self.updated_at
+            .get(key)
+            .copied()
+            .unwrap_or_default()
+            .max(nested.unwrap_or_default())
+    }
+
     /// The categories this offer holds data for: all a peer may ask of it.
     pub fn offered(&self) -> SettingsChoice {
         SettingsChoice {
@@ -783,6 +810,7 @@ pub fn validate_settings(settings: &PortableSettings) -> Result<(), &'static str
         let read_words: usize = vocab.read_books.iter().map(|b| b.words.len()).sum();
         if vocab.read_books.len() > MAX_READ_BOOKS
             || read_words > MAX_READ_WORDS
+            || vocab.across.values().map(|s| s.words.len()).sum::<usize>() > MAX_READ_WORDS
             || vocab.taken_back_zh.len() + vocab.taken_back_ko.len() + lang_taken > MAX_VOCAB_WORDS
             || vocab.lookups.len() > MAX_LOOKUPS
         {
@@ -808,7 +836,18 @@ pub fn validate_settings(settings: &PortableSettings) -> Result<(), &'static str
                 || l.book.len() > 128
                 || l.book.chars().any(char::is_control)
         });
-        if bad_book || bad_taken || bad_lookup {
+        let bad_across = vocab.across.iter().any(|(tag, s)| {
+            Lang::from_code(tag).is_none_or(|lang| {
+                lang.tag() != tag
+                    || s.meta.profiles
+                        > vocab
+                            .read_books
+                            .iter()
+                            .filter(|b| b.lang() == lang && !b.no_words)
+                            .count()
+            }) || s.words.iter().any(|w| bad(w))
+        });
+        if bad_book || bad_taken || bad_lookup || bad_across {
             return Err("The peer sent invalid vocabulary data.");
         }
     }

@@ -337,26 +337,41 @@ internal fun VocabularyScreen(
         val readBooksInLang = remember(state, selectedLangCode) {
             state.readBooks.filter { it.lang == selectedLangCode }.sortedByDescending { it.markedAt }
         }
-        val learnedRows = remember(tab, state, selectedLangCode, query, takenBackSet, readBooksInLang, learnedTakenBackOnly) {
+        // Use the same key as the matcher and desktop while keeping the original
+        // spelling for display. Fold the whole batch in one native call.
+        val learned = remember(tab, state, selectedLangCode, takenBackSet, readBooksInLang) {
             if (tab != VocabularyTab.Learned) emptyList()
             else {
                 val byWord = LinkedHashMap<String, MutableList<String>>()
-                readBooksInLang.forEach { rb ->
-                    rb.words.forEach { w ->
-                        byWord.getOrPut(w) { mutableListOf() }.add(rb.title)
-                    }
+                readBooksInLang.filterNot { it.noWords }.forEach { rb ->
+                    rb.words.forEach { w -> byWord.getOrPut(w) { mutableListOf() }.add(rb.title) }
                 }
                 state.across(selectedLangCode).forEach { w ->
                     byWord.getOrPut(w) { mutableListOf() }.add("Across books")
                 }
-                val q = query.trim()
-                byWord.entries
-                    .filter { (w, sources) ->
-                        (!learnedTakenBackOnly || w in takenBackSet) &&
-                            (q.isEmpty() || w.contains(q, ignoreCase = true) ||
-                                sources.any { it.contains(q, ignoreCase = true) })
-                    }
-                    .map { (w, sources) -> Triple(w, sources.distinct().joinToString(" · "), w in takenBackSet) }
+                val all = (byWord.keys + takenBackSet).toList()
+                val keys = if (selectedLangCode == "zh" && state.matchScriptVariants) {
+                    all.zip(foldChineseT2s(all.joinToString("\u0000")).split('\u0000')).toMap()
+                } else emptyMap()
+                fun key(w: String) = keys[w] ?: w
+                val excluded = takenBackSet.mapTo(hashSetOf(), ::key)
+                val display = HashMap<String, String>()
+                val sources = LinkedHashMap<String, MutableSet<String>>()
+                byWord.forEach { (word, titles) ->
+                    val canonical = key(word)
+                    display.putIfAbsent(canonical, word)
+                    sources.getOrPut(canonical) { linkedSetOf() }.addAll(titles)
+                }
+                sources.map { (canonical, titles) ->
+                    Triple(display.getValue(canonical), titles.joinToString(" · "), canonical in excluded)
+                }
+            }
+        }
+        val learnedRows = remember(learned, query, learnedTakenBackOnly) {
+            val q = query.trim()
+            learned.filter { (word, sources, takenBack) ->
+                (!learnedTakenBackOnly || takenBack) &&
+                    (q.isEmpty() || word.contains(q, ignoreCase = true) || sources.contains(q, ignoreCase = true))
             }
         }
 
@@ -563,9 +578,7 @@ internal fun VocabularyScreen(
                             ) {
                                 FilterChip(learnedTakenBackOnly, { learnedTakenBackOnly = !learnedTakenBackOnly }, { Text("Taken back", maxLines = 1) })
                             }
-                            val totalLearned = remember(state, selectedLangCode, takenBackSet) {
-                                state.learnedWords(selectedLangCode).distinct().count { it !in takenBackSet }
-                            }
+                            val totalLearned = remember(learned) { learned.count { !it.third } }
                             Row(
                                 Modifier
                                     .fillMaxWidth()

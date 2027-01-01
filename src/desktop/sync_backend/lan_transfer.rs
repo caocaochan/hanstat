@@ -579,7 +579,7 @@ pub(super) fn build_lan_snapshot(
         }
     }
     if prefs.user_dict_overrides {
-        let ud = export_desktop_user_dict_overrides();
+        let ud = export_desktop_user_dict_overrides()?;
         if ud.any() {
             offered_settings.user_dict_overrides = Some(ud);
         }
@@ -739,16 +739,13 @@ pub(super) fn build_transfer_plan(
     }
 
     let local_ts = SettingsSyncTimestamps::load();
-    let inc_ts = &proposal.upload_settings.updated_at;
     let allowed_settings = prefs.settings_choice();
     let download_settings = proposal.download_settings.and(allowed_settings);
     let take_scalar = |key: &str, allowed: bool, present: bool, downloaded: bool| -> bool {
         if !allowed || !present || downloaded {
             return false;
         }
-        let rts = inc_ts.get(key).copied().unwrap_or(0);
-        // Untouched remote setting (rts == 0) only applies when local_ts == 0;
-        // otherwise incoming must be strictly newer than local.
+        let rts = proposal.upload_settings.edit_time(key);
         local_ts.should_apply(key, rts)
     };
     let upload_settings = SettingsChoice {
@@ -956,7 +953,7 @@ pub(super) fn apply_lan_transfer(
     out: &mut LanPollOutcome,
 ) -> Receipt {
     let AppliedTransfer {
-        plan,
+        mut plan,
         files,
         phone,
         errors,
@@ -973,6 +970,28 @@ pub(super) fn apply_lan_transfer(
         review_items,
         review_media,
     } = applied;
+    // The local user can edit settings while large files are in flight.
+    let now = SettingsSyncTimestamps::load();
+    let choice = &mut plan.upload_settings;
+    let newer = |key| now.should_apply(key, settings.edit_time(key));
+    choice.direction &= newer("direction");
+    choice.typography &= newer("typography");
+    choice.theme &= newer("theme");
+    choice.dict_order &= newer("dict_order");
+    choice.dict_enabled &= newer("dict_enabled");
+    choice.tracker &= newer("tracker");
+    choice.skip_hapax &= newer("skip_hapax");
+    choice.studied_languages &= newer("studied_languages");
+    choice.anki_settings &= newer("anki_config");
+    choice.popup_settings &= newer("popup_settings");
+    choice.reader_prefs &= newer("reader_prefs");
+    choice.reading_speeds &= newer("reading_speeds");
+    choice.mascot_sound &= newer("mascot_sound");
+    choice.column_layout &= newer("column_layout");
+    choice.tts_prefs &= newer("tts_prefs");
+    choice.app_appearance &= newer("app_appearance");
+    choice.dict_manifest &= newer("dict_manifest");
+    choice.shortcuts &= newer("shortcuts");
     let mut desktop = Receipt {
         errors,
         audio_files: audio_files_stored,
@@ -1150,7 +1169,6 @@ pub(super) fn apply_lan_transfer(
 
     let mut known_dirty = false;
     let mut lan_settings_dirty = false;
-    let now_secs = crate::store::now_unix();
     for (id, meta) in shelf {
         let mut applied_any = false;
         let mut failed = false;
@@ -1240,7 +1258,7 @@ pub(super) fn apply_lan_transfer(
                     let mut rb = hanstat::known::ReadBook {
                         id: id.clone(),
                         title: entry.title.clone(),
-                        read: now_secs,
+                        read: 0, // A shelf flag has no mark timestamp.
                         no_words: true,
                         ..Default::default()
                     };
@@ -1259,7 +1277,7 @@ pub(super) fn apply_lan_transfer(
                 id: id.clone(),
                 korean: false,
                 title: meta.title.clone().unwrap_or_default(),
-                read: now_secs,
+                read: 0,
                 no_words: true,
                 ..Default::default()
             });
@@ -1307,6 +1325,7 @@ pub(super) fn apply_lan_transfer(
         desktop.settings.theme = plan.upload_settings.theme && settings.theme.is_some();
         desktop.settings.reader_prefs =
             plan.upload_settings.reader_prefs && settings.reader_prefs.is_some();
+        out.sync_layout_across_form_factors = prefs.sync_layout_across_form_factors;
         out.applied_reader_settings = Some((settings.clone(), plan.upload_settings));
     }
 
@@ -1330,7 +1349,7 @@ pub(super) fn apply_lan_transfer(
     if plan.upload_settings.vocabulary
         && let Some(vocab_cfg) = &settings.vocabulary
     {
-        merge_vocabulary_config(&mut store.known, vocab_cfg);
+        merge_vocabulary_config(&mut store.known, vocab_cfg, &tombstones);
         known_dirty = true;
         let lookups: Vec<_> = vocab_cfg
             .lookups
@@ -1384,9 +1403,12 @@ pub(super) fn apply_lan_transfer(
         }
     }
     if plan.upload_settings.tracker
-        && let Some(tracker) = settings.tracker
+        && let Some(tracker) = settings.tracker.clone()
     {
-        match reading_stats::apply_tracker_sync_settings(tracker) {
+        match reading_stats::apply_tracker_sync_settings(
+            tracker,
+            settings.updated_at.get("tracker").copied().unwrap_or(0),
+        ) {
             Ok(()) => desktop.settings.tracker = true,
             Err(e) => desktop.errors.push(e),
         }
@@ -1649,10 +1671,13 @@ pub(super) fn apply_lan_transfer(
     if plan.upload_settings.user_dict_overrides
         && let Some(ref ud) = settings.user_dict_overrides
     {
-        if merge_desktop_user_dict_overrides(ud) {
-            out.need_recompute = true;
+        match merge_desktop_user_dict_overrides(ud) {
+            Ok(changed) => {
+                out.need_recompute |= changed;
+                desktop.settings.user_dict_overrides = true;
+            }
+            Err(e) => desktop.errors.push(e),
         }
-        desktop.settings.user_dict_overrides = true;
     }
     if plan.upload_settings.app_appearance
         && let Some(ref app_app) = settings.app_appearance
@@ -1666,7 +1691,7 @@ pub(super) fn apply_lan_transfer(
     }
 
     // Persist incoming scalar setting timestamps so subsequent syncs know what won.
-    if !settings.updated_at.is_empty() {
+    {
         let mut ts = SettingsSyncTimestamps::load();
         for (choice_on, key) in [
             (desktop.settings.direction, "direction"),
@@ -1692,8 +1717,8 @@ pub(super) fn apply_lan_transfer(
             (desktop.settings.tts_prefs, "tts_prefs"),
             (desktop.settings.app_appearance, "app_appearance"),
         ] {
-            if choice_on && let Some(&rts) = settings.updated_at.get(key) {
-                ts.adopt(key, rts);
+            if choice_on {
+                ts.adopt(key, settings.edit_time(key));
             }
         }
         ts.merge_and_save();

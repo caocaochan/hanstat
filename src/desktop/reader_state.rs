@@ -2533,6 +2533,17 @@ impl CellFlow<'_> {
                 .paragraphs
                 .get(*para_idx)
                 .map_or("", String::as_str);
+            // As it is drawn: the paragraph's own margins are off the width of its lines.
+            let lay = self.chapter.layout_of(*para_idx);
+            let sides = (lay.start_em + lay.end_em) * self.font_size * CELL_SCALE
+                + (lay.start_pct + lay.end_pct) * width;
+            // What is drawn beside uncounted text takes room too.
+            let bar = if *uncounted && !lay.quote && lay.border_left <= 0.0 {
+                12.0
+            } else {
+                0.0
+            };
+            let width = (width - sides.clamp(0.0, width * 0.45) - bar).max(self.font_size * 2.0);
             let set = measure(*para_idx, width).filter(|m| !m.lines.is_empty());
             let measured = set.is_some();
             let set = set.unwrap_or_else(|| self.estimate(text, width));
@@ -4167,6 +4178,34 @@ mod tests {
             let at = place_of_page(&pages, i).unwrap();
             assert_eq!(page_of_place(&pages, at, ReaderLayoutMode::SinglePage), i);
         }
+    }
+
+    /// Text set wider than it is drawn is cut off at the side of its cell.
+    #[test]
+    fn text_in_cells_is_set_within_its_own_margins() {
+        let ch = chapter_of(
+            "<table><tr><td style=\"border: 1px solid red; background: #ff0\">甲</td>\
+             <td><p>乙</p><p style=\"padding-left: 2em\">丙</p></td></tr></table>",
+        );
+        let mut widths = HashMap::new();
+        paginate_chapter_with_ko_indent(
+            &ch,
+            Lang::Zh,
+            480.0,
+            400.0,
+            20.0,
+            1.75,
+            None,
+            hanstat_reading_core::typeset::KoIndent::None,
+            &mut |para, width| {
+                widths.insert(para, width);
+                None
+            },
+        );
+        assert!((widths[&1] - widths[&2] - 40.0 * CELL_SCALE).abs() < 0.01);
+        // The table draws the lines and fills of its cells.
+        let own = ch.layout_of(0);
+        assert!(own.block_bg.is_none() && own.block_border_width_em == 0.0);
     }
 
     #[test]

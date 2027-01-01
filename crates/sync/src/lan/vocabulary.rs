@@ -20,6 +20,8 @@ pub struct VocabWordMark {
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct VocabularyListSync {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
     #[serde(default)]
     pub korean: bool,
     /// The language, from builds that know more than Chinese and Korean;
@@ -101,6 +103,10 @@ pub struct VocabularyConfig {
     /// Merged by book id; the later mark wins. Unmarking stays local.
     #[serde(default)]
     pub read_books: Vec<ReadBookSync>,
+    /// Derived words travel with the read marks, including marks for books
+    /// no longer on the shelf. Absent on older peers.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub across: BTreeMap<String, AcrossSync>,
     /// Words taken back from the books read. Merged as a union.
     #[serde(default)]
     pub taken_back_zh: Vec<String>,
@@ -208,7 +214,167 @@ macro_rules! sync_lang {
 
 sync_lang!(VocabularyListSync, ReadBookSync, LookupSync, SyncSession);
 
+/// Zero profiles denotes an existing installation whose stored result
+/// predates provenance tracking. Never infer completeness from file existence.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Ord, PartialOrd, Serialize)]
+#[serde(default)]
+pub struct AcrossMeta {
+    pub profiles: usize,
+    pub min_count: u32,
+    pub fold: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct AcrossSync {
+    #[serde(flatten)]
+    pub meta: AcrossMeta,
+    pub words: Vec<String>,
+}
+
+impl AcrossSync {
+    /// Prefer a complete calculation. When upgrading two old installations
+    /// neither has a profile count, so recover the richer stored result.
+    /// Final ties are independent of which device initiates the transfer.
+    pub fn prefers(&self, other: &Self, active: usize) -> bool {
+        let rank = |s: &Self| {
+            (
+                (s.meta.profiles == active && active >= 2)
+                    || (s.meta.min_count == 0 && !s.words.is_empty()),
+                s.words.len(),
+                s.meta.profiles,
+            )
+        };
+        (rank(self), &self.words, self.meta) > (rank(other), &other.words, other.meta)
+    }
+
+    /// An ordinary cache refresh must not replace a synced result with a
+    /// calculation over fewer books. Callers discard the previous result
+    /// when a selection changes or a book is unmarked.
+    pub fn refresh(self, previous: Self, active: usize) -> Self {
+        if active < 2 {
+            return Self::default();
+        }
+        // A receiving device can have different local preferences while
+        // settings sync is off or still in flight. Only apply a new rule to
+        // unchanged selections once all its input profiles are available.
+        if self.meta.profiles == active
+            && previous.meta.min_count != 0
+            && (self.meta.min_count != previous.meta.min_count
+                || self.meta.fold != previous.meta.fold)
+        {
+            return self;
+        }
+        if previous.prefers(&self, active) {
+            previous
+        } else {
+            self
+        }
+    }
+}
+
+/// The enclosing read_books is the basis of each snapshot. Dates, title and
+/// order do not affect it. Reject results based on a superseded selection.
+fn merge_reading(local: &mut VocabularyConfig, incoming: &VocabularyConfig) -> bool {
+    if local.across.is_empty() && incoming.across.is_empty() {
+        return ReadBookSync::merge(&mut local.read_books, &incoming.read_books);
+    }
+    let before = std::mem::take(&mut local.read_books);
+    let mut books = before.clone();
+    let changed = ReadBookSync::merge(&mut books, &incoming.read_books);
+    let mut merged = BTreeMap::new();
+    let by_id: BTreeMap<_, _> = books.iter().map(|b| (&b.id, b)).collect();
+    for lang in Lang::ALL {
+        let tag = lang.tag();
+        let active = books
+            .iter()
+            .filter(|b| b.lang() == lang && !b.no_words)
+            .count();
+        if active < 2 {
+            continue;
+        }
+        let compatible = |source: &[ReadBookSync]| {
+            let mut n = 0;
+            for b in source.iter().filter(|b| b.lang() == lang && !b.no_words) {
+                let next = by_id.get(&b.id)?;
+                if next.lang() != lang
+                    || next.no_words
+                    || next.percent != b.percent
+                    || next.min_count != b.min_count
+                    || next.words != b.words
+                {
+                    return None;
+                }
+                n += 1;
+            }
+            (n >= 2).then_some(n)
+        };
+        let a = local
+            .across
+            .get(tag)
+            .and_then(|s| Some((s, compatible(&before)?)));
+        let b = incoming
+            .across
+            .get(tag)
+            .and_then(|s| Some((s, compatible(&incoming.read_books)?)));
+        let winner = match (a, b) {
+            // Different books finished offline. Neither side knows the full
+            // selection yet. Extra books cannot undo previous meetings.
+            (Some((a, n)), Some((b, m)))
+                if n < active
+                    && m < active
+                    && a.meta.min_count == b.meta.min_count
+                    && a.meta.fold == b.meta.fold =>
+            {
+                let words = a
+                    .words
+                    .iter()
+                    .chain(&b.words)
+                    .cloned()
+                    .collect::<BTreeSet<_>>();
+                merged.insert(
+                    tag.to_owned(),
+                    AcrossSync {
+                        words: words.into_iter().collect(),
+                        meta: a.meta.max(b.meta),
+                    },
+                );
+                continue;
+            }
+            (Some((a, _)), Some((b, _))) if b.prefers(a, active) => b,
+            (Some((a, _)), _) => a,
+            (None, Some((b, _))) => b,
+            _ => continue,
+        };
+        merged.insert(tag.to_owned(), winner.clone());
+    }
+    local.read_books = books;
+    let across_changed = local.across != merged;
+    local.across = merged;
+    changed || across_changed
+}
+
 impl ReadBookSync {
+    /// Old shelf-only flags carried the receiver's current time. Even those
+    /// must yield to real marks. Break same-second ties in both directions
+    /// identically, preferring a selection over a legacy empty placeholder.
+    fn priority(&self) -> impl Ord + '_ {
+        let placeholder =
+            self.no_words && self.percent == 0 && self.min_count == 0 && self.words.is_empty();
+        (
+            !placeholder,
+            self.read,
+            !self.no_words,
+            self.percent,
+            self.min_count,
+            self.lang(),
+            &self.words,
+            &self.title,
+            self.started,
+            self.finished,
+            self.han,
+        )
+    }
+
     /// Merges `incoming` into `local` by book id: a book not here is added; for one marked
     /// on both, the later mark wins, keeping the other's reading dates if it has none.
     pub fn merge(local: &mut Vec<ReadBookSync>, incoming: &[ReadBookSync]) -> bool {
@@ -220,12 +386,17 @@ impl ReadBookSync {
                     changed = true;
                 }
                 Some(l) => {
-                    let mut next = if b.read > l.read {
-                        b.clone()
-                    } else {
-                        l.clone()
-                    };
-                    let other = if b.read > l.read { &*l } else { b };
+                    let take = b.priority() > l.priority();
+                    if !take
+                        && (l.started.is_some()
+                            || l.finished.is_some()
+                            || (b.started.is_none() && b.finished.is_none()))
+                        && (l.han != 0 || b.han == 0)
+                    {
+                        continue;
+                    }
+                    let mut next = if take { b.clone() } else { l.clone() };
+                    let other = if take { &*l } else { b };
                     if next.started.is_none() && next.finished.is_none() {
                         next.started = other.started;
                         next.finished = other.finished;
@@ -390,7 +561,9 @@ impl VocabularyConfig {
                     continue;
                 }
                 let entry = dst.entry(k.clone()).or_insert(0);
-                if v.unsigned_abs() > entry.unsigned_abs() {
+                if (v.unsigned_abs(), std::cmp::Reverse(v))
+                    > (entry.unsigned_abs(), std::cmp::Reverse(*entry))
+                {
                     *entry = v;
                     changed = true;
                 }
@@ -528,7 +701,7 @@ impl VocabularyConfig {
                     continue;
                 }
                 match target.get_mut(w) {
-                    Some(cur) if mark.at > cur.at => {
+                    Some(cur) if (mark.at, mark.status as u8) > (cur.at, cur.status as u8) => {
                         *cur = mark;
                         changed = true;
                     }
@@ -659,7 +832,7 @@ impl VocabularyConfig {
             changed |=
                 apply_signed_str_states(&mut entry.taken_back, self.taken_back_states.get(&tag));
         }
-        self.langs.retain(|_, b| !b.is_empty());
+        // Keep empty buckets until the adapter has applied the last removal.
 
         // 4. Merge vocabulary lists (matching by stable `id` first so renames don't duplicate,
         //    applying `deleted_lists` and per-list `word_removed`).
@@ -670,10 +843,11 @@ impl VocabularyConfig {
                     .get(&list.id)
                     .copied()
                     .is_some_and(|ts| ts > 0 && ts >= list.updated_at);
-            let by_name = del
-                .get(&legacy_key)
-                .copied()
-                .is_some_and(|ts| ts > 0 && ts >= list.updated_at);
+            let android_key = format!("{}:{}", list.lang().tag(), list.name.trim());
+            let by_name = [legacy_key, android_key].iter().any(|key| {
+                del.get(key)
+                    .is_some_and(|&ts| ts > 0 && ts >= list.updated_at)
+            });
             by_id || by_name
         };
 
@@ -712,7 +886,17 @@ impl VocabularyConfig {
                     existing.id = list.id.clone();
                     changed = true;
                 }
-                if list.updated_at > existing.updated_at {
+                if list.enabled.is_some()
+                    && (existing.enabled.is_none()
+                        || list.updated_at > existing.updated_at
+                        || (list.updated_at == existing.updated_at
+                            && list.enabled < existing.enabled))
+                    && list.enabled != existing.enabled
+                {
+                    existing.enabled = list.enabled;
+                    changed = true;
+                }
+                if (list.updated_at, &list.name) > (existing.updated_at, &existing.name) {
                     if existing.name != list.name {
                         existing.name = list.name.clone();
                     }
@@ -752,6 +936,7 @@ impl VocabularyConfig {
                     !(rem > 0 && rem >= add)
                 });
                 self.lists.push(VocabularyListSync {
+                    enabled: list.enabled,
                     lang: list.lang.or(Some(inc_lang)),
                     name: list.name.clone(),
                     korean: inc_lang.is_ko(),
@@ -766,7 +951,7 @@ impl VocabularyConfig {
         }
 
         // 5. Merge read books and lookups (respecting lookup_removed tombstones).
-        if ReadBookSync::merge(&mut self.read_books, &incoming.read_books) {
+        if merge_reading(self, incoming) {
             changed = true;
         }
         let lookup_is_removed = |l: &LookupSync, removed: &BTreeMap<String, u64>| -> bool {

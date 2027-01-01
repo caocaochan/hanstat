@@ -2244,7 +2244,32 @@ mod tests {
                 ordered_titles: vec!["CC-CEDICT".into(), "汉语大词典".into()],
                 enabled_titles: vec!["CC-CEDICT".into()],
             }),
-            vocabulary: None,
+            vocabulary: Some(lan::VocabularyConfig {
+                read_books: [desktop_id.clone(), phone_id.clone()]
+                    .into_iter()
+                    .map(|id| lan::ReadBookSync {
+                        id,
+                        read: 100,
+                        percent: 90,
+                        min_count: 10,
+                        ..Default::default()
+                    })
+                    .collect(),
+                across: [(
+                    "zh".into(),
+                    lan::AcrossSync {
+                        words: vec!["雾气".into()],
+                        meta: lan::AcrossMeta {
+                            profiles: 2,
+                            min_count: 10,
+                            fold: true,
+                        },
+                    },
+                )]
+                .into_iter()
+                .collect(),
+                ..Default::default()
+            }),
             ..Default::default()
         };
 
@@ -2451,8 +2476,8 @@ mod tests {
                     theme: false,
                     dict_order: true,
                     dict_enabled: false,
-                    // Not offered: dropped from the plan, not an error.
                     vocabulary: true,
+                    // Not offered: dropped from the plan, not an error.
                     hidden_recent: true,
                     tts_prefs: true,
                     ..Default::default()
@@ -2467,7 +2492,7 @@ mod tests {
                         ink: "#1b1b1b".into(),
                     }),
                     dictionaries: None,
-                    vocabulary: None,
+                    vocabulary: manifest.settings.vocabulary,
                     ..Default::default()
                 },
                 download_sessions: true,
@@ -2500,7 +2525,8 @@ mod tests {
             assert_eq!(plan.upload.len(), 1);
             assert!(plan.download_settings.direction && plan.download_settings.typography);
             assert!(plan.download_settings.dict_order && !plan.download_settings.dict_enabled);
-            assert_eq!(plan.download_settings.count(), 3);
+            assert_eq!(plan.download_settings.count(), 4);
+            assert!(plan.download_settings.vocabulary && plan.upload_settings.vocabulary);
             assert!(plan.upload_settings.theme);
             assert!(plan.download_sessions && plan.upload_sessions);
 
@@ -2523,7 +2549,7 @@ mod tests {
                     theme: false,
                     dict_order: true,
                     dict_enabled: false,
-                    vocabulary: false,
+                    vocabulary: true,
                     ..Default::default()
                 },
                 sessions: 1,
@@ -2581,7 +2607,7 @@ mod tests {
                             theme: true,
                             dict_order: false,
                             dict_enabled: false,
-                            vocabulary: false,
+                            vocabulary: true,
                             ..Default::default()
                         },
                         download_sessions: proposal.download_sessions,
@@ -2602,6 +2628,10 @@ mod tests {
                     assert_eq!(applied.saved_items[&phone_id].len(), 1);
                     assert!(applied.positions.contains_key(&phone_id));
                     assert_eq!(applied.settings.theme.as_ref().unwrap().id, "paper");
+                    assert_eq!(
+                        applied.settings.vocabulary.as_ref().unwrap().across["zh"].words,
+                        ["雾气"]
+                    );
                     assert_eq!(applied.sessions.len(), 1);
                     assert_eq!(applied.phone.stored, vec![desktop_id.clone()]);
                     assert_eq!(applied.phone.shelf, vec![desktop_id.clone()]);
@@ -2627,7 +2657,7 @@ mod tests {
                                 theme: true,
                                 dict_order: false,
                                 dict_enabled: false,
-                                vocabulary: false,
+                                vocabulary: true,
                                 ..Default::default()
                             },
                             sessions: 1,

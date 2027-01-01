@@ -86,12 +86,13 @@ pub use japanese::{
     sudachi_model_loaded, sudachi_model_spec, unload_sudachi_model,
 };
 pub use library::{
-    MarkReadPreview, ReadingPathBookInput, ReadingPathOptions, ReadingPathResult, ReadingPathStep,
-    ShelfBookSummary, SyncedAnalysisImportResult, build_and_save_book_profile,
+    AcrossReading, MarkReadPreview, ReadingPathBookInput, ReadingPathOptions, ReadingPathResult,
+    ReadingPathStep, ShelfBookSummary, SyncedAnalysisImportResult, build_and_save_book_profile,
     build_and_save_book_profile_with_sync, compute_across_books_learned, compute_reading_path,
     compute_reading_path_v2, import_synced_book_analysis, materialize_synced_book_profile,
     preview_mark_read, read_synced_analysis_meta_json, reading_path_step_study_tsv,
-    reading_path_step_study_tsv_v2, summarize_cached_profiles, synced_analysis_beats_local,
+    reading_path_step_study_tsv_v2, reconcile_across_books, summarize_cached_profiles,
+    synced_analysis_beats_local,
 };
 pub use stats::{
     MergedBookSessionRecord, RawBookSessionRecord, StreakSummary, stats_compute_streaks,

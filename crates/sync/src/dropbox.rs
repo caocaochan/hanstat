@@ -199,6 +199,82 @@ impl DeviceExtraState {
     }
 }
 
+pub struct DeviceUpload {
+    pub main: Vec<u8>,
+    pub extra: Option<Vec<u8>>,
+}
+
+/// Prepare both files before publishing either. A device that skips a large
+/// sidecar would advertise a successful sync without its vocabulary.
+pub fn device_upload(state: &mut DeviceCloudState) -> Result<DeviceUpload, String> {
+    pack_state(
+        state,
+        STATE_SIDECAR_THRESHOLD_BYTES,
+        MAX_STATE_BYTES as usize,
+    )
+}
+
+fn pack_state(
+    state: &mut DeviceCloudState,
+    threshold: usize,
+    limit: usize,
+) -> Result<DeviceUpload, String> {
+    let main = serde_json::to_vec(&state).map_err(|e| e.to_string())?;
+    if main.len() <= threshold {
+        return Ok(DeviceUpload { main, extra: None });
+    }
+    let mut fallback = (main.len() <= limit).then_some(DeviceUpload { main, extra: None });
+    let mut extra = DeviceExtraState {
+        version: state.version,
+        device_id: state.device_id.clone(),
+        updated_at: state.updated_at,
+        ..Default::default()
+    };
+    // Try whole-section splits, considering Anki and saved words before
+    // moving vocabulary or comics. Both files must fit the download limit.
+    let s = &state.settings;
+    let available = u8::from(s.anki_known.is_some())
+        | (u8::from(s.saved_words.is_some()) << 1)
+        | (u8::from(s.vocabulary.is_some()) << 2)
+        | (u8::from(s.comics.is_some()) << 3);
+    for mask in 1..=available {
+        if mask & available != mask {
+            continue;
+        }
+        let swap = |s: &mut lan::PortableSettings, e: &mut DeviceExtraState| {
+            if mask & 1 != 0 {
+                std::mem::swap(&mut s.anki_known, &mut e.anki_known);
+            }
+            if mask & 2 != 0 {
+                std::mem::swap(&mut s.saved_words, &mut e.saved_words);
+            }
+            if mask & 4 != 0 {
+                std::mem::swap(&mut s.vocabulary, &mut e.vocabulary);
+            }
+            if mask & 8 != 0 {
+                std::mem::swap(&mut s.comics, &mut e.comics);
+            }
+        };
+        swap(&mut state.settings, &mut extra);
+        let second = serde_json::to_vec(&extra);
+        let first = second
+            .as_ref()
+            .is_ok_and(|bytes| bytes.len() <= limit)
+            .then(|| serde_json::to_vec(&state));
+        swap(&mut state.settings, &mut extra);
+        let extra = Some(second.map_err(|e| e.to_string())?);
+        let Some(first) = first else { continue };
+        let main = first.map_err(|e| e.to_string())?;
+        if main.len() <= threshold {
+            return Ok(DeviceUpload { main, extra });
+        }
+        if main.len() <= limit && fallback.is_none() {
+            fallback = Some(DeviceUpload { main, extra });
+        }
+    }
+    fallback.ok_or_else(|| format!("Dropbox sync data cannot fit in two files of up to {limit} bytes each. No device state was published."))
+}
+
 /// Return Dropbox paths of compacted/replaced audio packs for `book_id` that are
 /// no longer referenced by either `new_packs` or any other remote device's `other_device_packs`.
 pub fn obsolete_audio_pack_paths(
@@ -243,6 +319,16 @@ pub fn read_device_state(
     let mut notes = Vec::new();
     if let Some(extra) = extra {
         match salvage::read::<DeviceExtraState>(extra) {
+            Ok((extra, _))
+                if (!extra.device_id.is_empty() && extra.device_id != state.device_id)
+                    || (extra.updated_at != 0 && extra.updated_at != state.updated_at)
+                    || (extra.version != 0 && extra.version != state.version) =>
+            {
+                notes.push(
+                    "Its second file belongs to a different sync and was skipped. Sync again."
+                        .to_owned(),
+                );
+            }
             Ok((extra, bad)) => {
                 entries += bad;
                 let settings = &mut state.settings;
@@ -757,6 +843,37 @@ pub fn validate_device_state(state: &DeviceCloudState) -> Result<(), &'static st
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn split_upload_preserves_vocabulary_and_rejects_stale_or_oversized_files() {
+        let mut state = DeviceCloudState {
+            version: STATE_VERSION,
+            device_id: "reader".into(),
+            updated_at: 20,
+            ..Default::default()
+        };
+        let threshold = serde_json::to_vec(&state).unwrap().len();
+        state.settings.vocabulary = Some(lan::VocabularyConfig {
+            marked_zh: vec!["渡口".into()],
+            ..Default::default()
+        });
+        let original = state.clone();
+        let upload = pack_state(&mut state, threshold, 4096).unwrap();
+        assert_eq!(state, original);
+        assert!(upload.extra.is_some());
+        let (roundtrip, notes) = read_device_state(&upload.main, upload.extra.as_deref()).unwrap();
+        assert!(notes.is_empty());
+        assert_eq!(roundtrip, original);
+        let mut stale: DeviceExtraState =
+            serde_json::from_slice(upload.extra.as_ref().unwrap()).unwrap();
+        stale.updated_at -= 1;
+        let bytes = serde_json::to_vec(&stale).unwrap();
+        let (read, notes) = read_device_state(&upload.main, Some(&bytes)).unwrap();
+        assert!(read.settings.vocabulary.is_none());
+        assert!(!notes.is_empty());
+        assert!(pack_state(&mut state, 10, 30).is_err());
+        assert_eq!(state, original);
+    }
 
     #[test]
     fn base64url_matches_rfc4648_and_rfc7636_lengths() {

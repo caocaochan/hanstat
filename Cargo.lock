@@ -3647,7 +3647,7 @@ dependencies = [
 
 [[package]]
 name = "hanstat"
-version = "2027.101.0"
+version = "2027.101.1"
 dependencies = [
  "ab_glyph",
  "aho-corasick",
@@ -3916,22 +3916,17 @@ dependencies = [
  "getrandom 0.4.3",
  "hypher",
  "imagesize",
- "md-5 0.11.0",
- "num-bigint",
  "percent-encoding",
  "rayon",
  "regex",
  "resvg",
  "roxmltree 0.21.2",
- "rusqlite",
  "rustc-hash 2.1.3",
  "scraper",
  "serde",
  "serde_json",
  "sha1",
  "sha2 0.11.2",
- "subtle",
- "tar",
  "tiny-skia",
  "unicode-general-category",
  "unicode-normalization",

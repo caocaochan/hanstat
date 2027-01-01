@@ -136,9 +136,29 @@ pub struct DropboxSyncOutcome {
 }
 
 impl DropboxSyncOutcome {
+    /// UI settings are applied after the network job returns. Never attach a
+    /// winning remote clock to the old value in the captured desktop snapshot.
+    pub(super) fn reflect_pending_settings(&self, published: &mut PortableSettings) {
+        if let Some(value) = &self.applied_reading_speeds {
+            published.reading_speeds = Some(value.clone());
+        }
+        if let Some(value) = &self.applied_mascot_sound {
+            published.mascot_sound = Some(value.clone());
+        }
+        if let Some(value) = &self.applied_column_layout {
+            published.column_layout = Some(value.clone());
+        }
+        if let Some(value) = &self.applied_shortcuts {
+            published.shortcuts = Some(value.clone());
+        }
+        if let Some(value) = &self.applied_app_appearance {
+            published.app_appearance = Some(value.clone());
+        }
+    }
+
     /// Drop the settings that the user changed while the sync was running.
     pub fn keep_newer_settings(&mut self, now: &lan::SettingsSyncTimestamps) {
-        let was = std::mem::take(&mut self.settings_at);
+        let was = &self.settings_at;
         let newer = |key: &str| now.get(key) > was.get(key);
         self.applied_skip_hapax.take_if(|_| newer("skip_hapax"));
         self.applied_studied_languages
@@ -609,6 +629,14 @@ pub(super) fn sync_dropbox_with(
         disk.clone()
     })?;
     let mut ts = SettingsSyncTimestamps::load();
+    let plan_languages = if prefs.reading_plan {
+        book_langs(&hanstat::history::History::load().0)
+            .into_iter()
+            .map(|(id, lang)| (id, lang.tag().to_owned()))
+            .collect()
+    } else {
+        BTreeMap::new()
+    };
     let mut tombstones = LocalSyncTombstones::load();
     let mut accepted_places: Vec<(String, lan::Place, usize)> = Vec::new();
     let mut forgotten_revs: Vec<String> = Vec::new();
@@ -1297,8 +1325,7 @@ pub(super) fn sync_dropbox_with(
         if prefs.vocabulary
             && let Some(ref vcfg) = rset.vocabulary
         {
-            merge_vocabulary_config(&mut input.known, vcfg);
-            tombstones.prune_unmarked_read(&mut input.known);
+            merge_vocabulary_config(&mut input.known, vcfg, &tombstones);
             let lookups: Vec<_> = vcfg
                 .lookups
                 .iter()
@@ -1333,7 +1360,7 @@ pub(super) fn sync_dropbox_with(
         if prefs.tracker
             && let Some(ref tracker) = rset.tracker
             && ts.should_apply("tracker", rts("tracker"))
-            && reading_stats::apply_tracker_sync_settings(tracker.clone()).is_ok()
+            && reading_stats::apply_tracker_sync_settings(tracker.clone(), rts("tracker")).is_ok()
         {
             ts.adopt("tracker", rts("tracker"));
             settings_applied = true;
@@ -1438,7 +1465,7 @@ pub(super) fn sync_dropbox_with(
         }
         if prefs.reading_plan
             && let Some(ref rp) = rset.reading_plan
-            && merge_desktop_reading_plan(rp, &BTreeMap::new()).unwrap_or(false)
+            && merge_desktop_reading_plan(rp, &plan_languages).unwrap_or(false)
         {
             outcome.need_recompute = true;
             settings_applied = true;
@@ -1496,7 +1523,7 @@ pub(super) fn sync_dropbox_with(
         if prefs.anki_settings
             && let Some(ref anki_sync) = rset.anki_config
             && ts.should_apply("anki_config", rts("anki_config").max(anki_sync.updated_at))
-            && apply_desktop_anki_config(anki_sync).unwrap_or(false)
+            && apply_desktop_anki_config(anki_sync).is_ok()
         {
             ts.adopt("anki_config", rts("anki_config").max(anki_sync.updated_at));
             settings_applied = true;
@@ -1570,7 +1597,7 @@ pub(super) fn sync_dropbox_with(
         }
         if prefs.user_dict_overrides
             && let Some(ref ud) = rset.user_dict_overrides
-            && merge_desktop_user_dict_overrides(ud)
+            && merge_desktop_user_dict_overrides(ud)?
         {
             outcome.need_recompute = true;
             settings_applied = true;
@@ -1627,8 +1654,9 @@ pub(super) fn sync_dropbox_with(
             apply_reader_learning_to_prefs(&mut input.reader.prefs, rp);
         }
     }
+    // The foreground applies these settings only after a successful transfer.
+    // On failure the next pull must still be able to accept them.
     outcome.settings_at = ts.0.clone();
-    ts.merge_and_save();
 
     // 5. Step C: Auto-upload local books missing from Dropbox when `prefs.book_files` is enabled
     if prefs.book_files {
@@ -2062,7 +2090,7 @@ pub(super) fn sync_dropbox_with(
         }
     }
     if prefs.reading_plan {
-        let rp = export_desktop_reading_plan(&BTreeMap::new());
+        let rp = export_desktop_reading_plan(&plan_languages);
         if rp.any() {
             exported_settings.reading_plan = Some(rp);
         }
@@ -2131,7 +2159,7 @@ pub(super) fn sync_dropbox_with(
         }
     }
     if prefs.user_dict_overrides {
-        let ud = export_desktop_user_dict_overrides();
+        let ud = export_desktop_user_dict_overrides()?;
         if ud.any() {
             exported_settings.user_dict_overrides = Some(ud);
         }
@@ -2142,6 +2170,7 @@ pub(super) fn sync_dropbox_with(
             ts.get("app_appearance"),
         ));
     }
+    outcome.reflect_pending_settings(&mut exported_settings);
     exported_settings.updated_at = ts.0.updated_at;
 
     let exported_sessions = if prefs.sessions {
@@ -2347,49 +2376,14 @@ pub(super) fn sync_dropbox_with(
             "Refused to upload invalid Dropbox sync state: {reason}"
         ));
     }
-    let mut payload = serde_json::to_vec(&local_state).map_err(|e| e.to_string())?;
-    let mut extra_state = dropbox::DeviceExtraState {
-        version: STATE_VERSION,
-        device_id: device_id.clone(),
-        updated_at: local_state.updated_at,
-        saved_words: None,
-        vocabulary: None,
-        anki_known: None,
-        comics: None,
-    };
-    if payload.len() > dropbox::STATE_SIDECAR_THRESHOLD_BYTES {
-        if local_state.settings.anki_known.is_some() {
-            extra_state.anki_known = local_state.settings.anki_known.take();
-            payload = serde_json::to_vec(&local_state).map_err(|e| e.to_string())?;
-        }
-        if payload.len() > dropbox::STATE_SIDECAR_THRESHOLD_BYTES
-            && local_state.settings.saved_words.is_some()
-        {
-            extra_state.saved_words = local_state.settings.saved_words.take();
-            payload = serde_json::to_vec(&local_state).map_err(|e| e.to_string())?;
-        }
-        if payload.len() > dropbox::STATE_SIDECAR_THRESHOLD_BYTES
-            && local_state.settings.vocabulary.is_some()
-        {
-            extra_state.vocabulary = local_state.settings.vocabulary.take();
-            payload = serde_json::to_vec(&local_state).map_err(|e| e.to_string())?;
-        }
-        if payload.len() > dropbox::STATE_SIDECAR_THRESHOLD_BYTES
-            && local_state.settings.comics.is_some()
-        {
-            extra_state.comics = local_state.settings.comics.take();
-            payload = serde_json::to_vec(&local_state).map_err(|e| e.to_string())?;
-        }
+    let upload = dropbox::device_upload(&mut local_state)?;
+    if let Some(extra) = &upload.extra {
+        client.put(&my_extra_path, extra)?;
     }
-    if !extra_state.is_empty() {
-        let extra_payload = serde_json::to_vec(&extra_state).map_err(|e| e.to_string())?;
-        if (extra_payload.len() as u64) <= dropbox::MAX_STATE_BYTES {
-            client.put(&my_extra_path, &extra_payload)?;
-        }
-    } else if own_had_extra {
+    client.put(&my_path, &upload.main)?;
+    if upload.extra.is_none() && own_had_extra {
         let _ = client.delete(&my_extra_path);
     }
-    client.put(&my_path, &payload)?;
     // Analyses replaced by newer ones, or of books deleted everywhere. Only
     // when every device's list was read: what one of them names is in use.
     if prefs.book_analysis && all_read {

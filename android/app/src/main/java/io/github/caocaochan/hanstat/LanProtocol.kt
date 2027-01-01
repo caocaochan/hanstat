@@ -1,5 +1,7 @@
 package io.github.caocaochan.hanstat
 
+import io.github.caocaochan.hanstat.readerbridge.AcrossReading
+
 import android.net.Uri
 import io.github.caocaochan.hanstat.readerbridge.SourcePosition
 import io.github.caocaochan.hanstat.readerbridge.SyncPlaceChange
@@ -228,12 +230,14 @@ internal data class LanVocabularyListSync(
     val updatedAt: Long = 0L,
     val wordAdded: Map<String, Long> = emptyMap(),
     val wordRemoved: Map<String, Long> = emptyMap(),
+    val enabled: Boolean? = null,
 ) {
     fun json(): JSONObject = JSONObject()
         .put("name", name)
         .put("korean", korean)
         .put("words", JSONArray(words))
         .apply {
+            enabled?.let { put("enabled", it) }
             if (lang != null) put("lang", lang)
             if (id.isNotBlank()) put("id", id)
             if (updatedAt > 0L) put("updated_at", updatedAt)
@@ -265,6 +269,28 @@ internal data class LanVocabLangSync(
     }
 }
 
+internal fun AcrossReading.json(): JSONObject = JSONObject()
+    .put("words", JSONArray(words)).put("profiles", profiles.toLong())
+    .put("min_count", minCount.toLong()).put("fold", fold)
+
+internal fun JSONObject.acrossReading(): AcrossReading {
+    val array = getJSONArray("words")
+    val profiles = optInt("profiles")
+    if (array.length() > MaxLanReadWords || profiles !in 0..MaxLanReadBooks) {
+        throw IOException("Invalid across-books vocabulary size.")
+    }
+    return AcrossReading(
+        List(array.length()) { i ->
+            array.getString(i).also { word ->
+                if (word.isBlank() || word.encodeToByteArray().size > 128 || word.any(Char::isISOControl)) {
+                    throw IOException("Invalid across-books word.")
+                }
+            }
+        },
+        profiles.toUInt(), optInt("min_count").coerceAtLeast(0).toUInt(), optBoolean("fold"),
+    )
+}
+
 internal data class LanVocabularyConfig(
     val hsk2025: List<Int> = emptyList(),
     val hsk2021: List<Int> = emptyList(),
@@ -281,6 +307,7 @@ internal data class LanVocabularyConfig(
     val lists: List<LanVocabularyListSync> = emptyList(),
     /** Books marked read (desktop `known::ReadBook`); merged by id, the later mark wins. */
     val readBooks: List<LanReadBook> = emptyList(),
+    val across: Map<String, AcrossReading> = emptyMap(),
     val takenBackZh: List<String> = emptyList(),
     val takenBackKo: List<String> = emptyList(),
     /** Popup lookup counts; merged per word (larger count, earliest first, latest last). */
@@ -328,6 +355,11 @@ internal data class LanVocabularyConfig(
         }
         .put("lists", JSONArray(lists.map(LanVocabularyListSync::json)))
         .put("read_books", JSONArray(readBooks.map(LanReadBook::json)))
+        .apply {
+            if (across.isNotEmpty()) put("across", JSONObject().apply {
+                across.forEach { (tag, snapshot) -> put(tag, snapshot.json()) }
+            })
+        }
         .put("taken_back_zh", JSONArray(takenBackZh))
         .put("taken_back_ko", JSONArray(takenBackKo))
         .put("lookups", JSONArray(lookups.map(LanLookup::json)))
@@ -2144,7 +2176,8 @@ internal fun JSONObject.readPortableSettings(leftOut: MutableList<String>? = nul
                         if (t > 0L) wordRemoved[k] = t
                     }
                 }
-                LanVocabularyListSync(name, obj.optBoolean("korean", false), wList, lang, listId, updatedAt, wordAdded, wordRemoved)
+                LanVocabularyListSync(name, obj.optBoolean("korean", false), wList, lang, listId, updatedAt,
+                    wordAdded, wordRemoved, if (obj.isNull("enabled")) null else obj.getBoolean("enabled"))
             }
         } else emptyList()
         val langsMap = buildMap<String, LanVocabLangSync> {
@@ -2208,6 +2241,13 @@ internal fun JSONObject.readPortableSettings(leftOut: MutableList<String>? = nul
                     )
                 }
             }.orEmpty(),
+            across = buildMap {
+                v.optJSONObject("across")?.let { map ->
+                    map.keys().forEach { code ->
+                        if (code in ALL_VOCAB_LANGS) put(code, map.getJSONObject(code).acrossReading())
+                    }
+                }
+            },
             takenBackZh = words("taken_back_zh"),
             takenBackKo = words("taken_back_ko"),
             lookups = v.optJSONArray("lookups")?.let { arr ->
@@ -2292,7 +2332,14 @@ internal fun JSONObject.readPortableSettings(leftOut: MutableList<String>? = nul
                 }
             },
         )
-        if (cfg.readBooks.sumOf { it.words.size } > MaxLanReadWords) {
+        if (cfg.readBooks.sumOf { it.words.size } > MaxLanReadWords ||
+            cfg.across.values.sumOf { it.words.size } > MaxLanReadWords ||
+            cfg.across.any { (tag, snap) ->
+                snap.profiles.toInt() > cfg.readBooks.count {
+                    !it.noWords && normalizeVocabLang(it.lang ?: if (it.korean) "ko" else "zh") == tag
+                }
+            }
+        ) {
             throw IOException("Too many read-book words in sync payload.")
         }
         val langWords = cfg.langs.values.sumOf { it.marked.size + it.unknown.size + it.names.size }
@@ -2359,6 +2406,12 @@ internal fun JSONObject.readPortableSettings(leftOut: MutableList<String>? = nul
             val v = updatedAtObj.optLong(k, 0L)
             if (k.isNotEmpty() && k.length <= 64 && v > 0L) updatedAt[k] = v
         }
+    }
+    // Keep negotiation consistent with the embedded clocks used at apply time.
+    listOf("anki_config", "popup_settings", "reader_prefs", "reading_speeds", "mascot_sound", "column_layout", "tts_prefs", "app_appearance", "dict_manifest", "shortcuts").forEach { key ->
+        val data = optJSONObject(key) ?: return@forEach
+        val at = maxOf(data.optLong("updated_at"), if (key == "shortcuts") data.optLong("android_updated_at") else 0L)
+        if (at > (updatedAt[key] ?: 0L)) updatedAt[key] = at
     }
     val formFactor = if (isNull("form_factor") || !has("form_factor")) null else optString("form_factor").trim().takeIf { it.isNotEmpty() }
     val layoutByForm = LinkedHashMap<String, LanFormFactorLayoutSettings>()

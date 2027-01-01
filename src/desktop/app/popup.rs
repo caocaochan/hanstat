@@ -267,6 +267,13 @@ impl YeduApp {
             lw.unknown.retain(|w| w != word);
             let back = n != lw.unknown.len();
             self.store.known.mark_lang(lang, word, false);
+            if back {
+                self.store.known.record_word_state(
+                    lang,
+                    word,
+                    hanstat_sync::lan::VocabWordStatus::Removed,
+                );
+            }
             back
         } else {
             self.store.known.set_marked(word, false);
@@ -338,7 +345,6 @@ impl YeduApp {
         if self.is_word_name(w, lang) {
             if let Some(lw) = self.store.known.lang_words_mut(lang) {
                 lw.names.retain(|x| x != w);
-                let _ = self.store.known.save();
             } else {
                 let (mut words, _) = hanstat::load_user_dict();
                 words.retain(|x| x != w);
@@ -346,6 +352,8 @@ impl YeduApp {
                 crate::views::vocab_modal::invalidate_user_dict_cache();
                 self.user_names.remove(w);
             }
+            self.store.known.record_name_state(lang, w, false);
+            let _ = self.store.known.save();
             self.auto_refresh_done_key = None;
             crate::reader_state::invalidate_word_mark_cache();
             self.trigger_library_recompute(cx);

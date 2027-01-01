@@ -56,37 +56,27 @@ pub enum CustomCellAction {
     Clear,
 }
 
-/// Decide how an incoming custom column cell `(inc_has_value, inc_ts)` merges
-/// into a local cell `(has_local, same_value, local_ts)`.
+/// The same edit time can occur on two disconnected devices. Clears beat
+/// values at the same positive time. Zero is a legacy value, never a clear.
 pub fn lww_custom_cell(
-    has_local: bool,
-    same_value: bool,
+    local: Option<&str>,
     local_ts: u64,
-    inc_has_value: bool,
+    incoming: Option<&str>,
     inc_ts: u64,
 ) -> CustomCellAction {
-    if inc_has_value {
-        if !has_local {
-            if local_ts == 0 || inc_ts > local_ts {
-                CustomCellAction::Set
-            } else {
-                CustomCellAction::Keep
-            }
-        } else if same_value {
-            if inc_ts > local_ts {
-                CustomCellAction::Set
-            } else {
-                CustomCellAction::Keep
-            }
-        } else if inc_ts > local_ts {
-            CustomCellAction::Set
-        } else {
-            CustomCellAction::Keep
+    match incoming {
+        None if inc_ts > local_ts || (inc_ts == local_ts && inc_ts > 0 && local.is_some()) => {
+            CustomCellAction::Clear
         }
-    } else if inc_ts > local_ts {
-        CustomCellAction::Clear
-    } else {
-        CustomCellAction::Keep
+        Some(_)
+            if inc_ts > local_ts
+                || (inc_ts == local_ts
+                    && (local.is_some() || local_ts == 0)
+                    && incoming > local) =>
+        {
+            CustomCellAction::Set
+        }
+        _ => CustomCellAction::Keep,
     }
 }
 
@@ -187,7 +177,7 @@ impl CustomColumnsSync {
                     existing.uid = inc.uid.clone();
                     changed = true;
                 }
-                if inc.renamed_at > existing.renamed_at {
+                if (inc.renamed_at, clean_name) > (existing.renamed_at, existing.name.as_str()) {
                     if existing.name != clean_name {
                         existing.name = clean_name.to_owned();
                     }
@@ -292,10 +282,9 @@ impl CustomColumnsSync {
                     .copied()
                     .unwrap_or(0);
                 match lww_custom_cell(
-                    local_val.is_some(),
-                    local_val == Some(clean),
+                    local_val,
                     local_ts,
-                    !clean.is_empty(),
+                    (!clean.is_empty()).then_some(clean),
                     inc_ts,
                 ) {
                     CustomCellAction::Keep => {}

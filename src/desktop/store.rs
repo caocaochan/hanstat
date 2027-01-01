@@ -1550,6 +1550,7 @@ impl YeduStore {
             .map(|rb| ReadBookSnapshot {
                 id: rb.id.clone(),
                 lang: rb.lang(),
+                rule: (rb.percent, rb.min_count),
                 no_words: rb.no_words,
                 words: rb.words.clone(),
             })
@@ -1590,8 +1591,22 @@ impl YeduStore {
                 }
             }
         }
-        for (lang, words) in update.across_by_lang {
-            if next.set_across(lang, words) {
+        for (lang, snapshot) in update.across_by_lang {
+            let active = next
+                .read
+                .iter()
+                .filter(|b| b.lang() == lang && !b.no_words)
+                .count();
+            let previous = if next
+                .read
+                .iter()
+                .any(|b| b.lang() == lang && bumped_ids.contains(&b.id))
+            {
+                Default::default()
+            } else {
+                next.across_snapshot(lang)
+            };
+            if next.set_across_snapshot(lang, snapshot.refresh(previous, active)) {
                 changed = true;
             }
         }
@@ -1692,6 +1707,7 @@ impl YeduStore {
                 .map(|rb| ReadBookSnapshot {
                     id: rb.id.clone(),
                     lang: rb.lang(),
+                    rule: (rb.percent, rb.min_count),
                     no_words: rb.no_words,
                     words: rb.words.clone(),
                 })
@@ -1700,8 +1716,17 @@ impl YeduStore {
             let update = compute_read_rule_update_for_langs(
                 &hist_path, &snapshots, &langs, percent, min_count, fold_zh, false,
             );
-            for (lang, words) in update.across_by_lang {
-                next.set_across(lang, words);
+            for (lang, snapshot) in update.across_by_lang {
+                let active = snapshots
+                    .iter()
+                    .filter(|b| b.lang == lang && !b.no_words)
+                    .count();
+                let previous = if unmarked.is_empty() {
+                    next.across_snapshot(lang)
+                } else {
+                    Default::default()
+                };
+                next.set_across_snapshot(lang, snapshot.refresh(previous, active));
             }
         }
         next.save()?;
@@ -3096,7 +3121,12 @@ impl Flatten<'_> {
         }
         let uncounted = parent_uncounted || block.uncounted;
         let spoiler = parent_spoiler || block.spoiler.is_some();
-        let st = self.style(block.style).cloned();
+        let mut st = self.style(block.style).cloned();
+        if let Some(s) = st.as_mut().filter(|_| root && self.in_cell) {
+            // The table draws its cells' fills and lines.
+            s.background = None;
+            s.border = Default::default();
+        }
         if !root && st.as_ref().is_some_and(|s| s.break_before) {
             self.break_next = true;
         }
@@ -3953,10 +3983,11 @@ fn estimate_known_total(k: &known::Settings) -> usize {
 
 /// Snapshot of one `ReadBook` needed to recompute its selected words and
 /// cross-book (`across_books`) words off the UI thread.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReadBookSnapshot {
     pub id: String,
     pub lang: Lang,
+    pub rule: (u8, u32),
     pub no_words: bool,
     pub words: Vec<String>,
 }
@@ -3969,7 +4000,7 @@ pub struct ReadRuleUpdate {
     pub min_count: u32,
     pub reselect_books: bool,
     pub reselected: HashMap<String, Vec<String>>,
-    pub across_by_lang: Vec<(Lang, Vec<String>)>,
+    pub across_by_lang: Vec<(Lang, hanstat_sync::lan::AcrossSync)>,
 }
 
 /// Load the word-count profile of a book marked read, freezing a copy under
@@ -4027,16 +4058,19 @@ fn compute_read_rule_update_for_langs(
 ) -> ReadRuleUpdate {
     let percent = percent.clamp(1, 100);
     let min_count = min_count.max(1);
-    let mut loaded: Vec<(Lang, hanstat::profile::Profile, Vec<String>)> = Vec::new();
+    let mut loaded = Vec::new();
     let mut reselected: HashMap<String, Vec<String>> = HashMap::new();
     for b in books {
         if b.no_words {
             continue;
         }
-        let Some(prof) = load_or_freeze_read_profile(hist_path, &b.id) else {
-            continue;
-        };
-        let taken = if reselect_books {
+        let prof = load_or_freeze_read_profile(hist_path, &b.id);
+        // A synced selection already made with this rule is authoritative.
+        // Re-running a different local analyzer must not create a newer mark.
+        let taken = if let Some(prof) = &prof
+            && reselect_books
+            && b.rule != (percent, min_count)
+        {
             let words: Vec<String> = known::read_selection(&prof.words, percent, min_count)
                 .into_iter()
                 .map(|(w, _)| w.clone())
@@ -4050,17 +4084,37 @@ fn compute_read_rule_update_for_langs(
     }
     let mut across_by_lang = Vec::with_capacity(langs.len());
     for &lang in langs {
+        // Even a missing profile has a synced selection to exclude from across.
+        let mut profiles = 0;
         let input: Vec<known::ReadCounts<'_>> = loaded
             .iter()
             .filter(|(l, _, _)| *l == lang)
-            .map(|(_, prof, taken)| (prof.words.as_slice(), taken.as_slice()))
+            .map(|(_, prof, taken)| {
+                profiles += usize::from(prof.is_some());
+                (
+                    prof.as_ref()
+                        .map(|p| p.words.as_slice())
+                        .unwrap_or_default(),
+                    taken.as_slice(),
+                )
+            })
             .collect();
-        let across = if input.len() >= 2 {
+        let across = if profiles >= 2 {
             known::across_books(&input, min_count, lang.is_zh() && fold_zh)
         } else {
             Vec::new()
         };
-        across_by_lang.push((lang, across));
+        across_by_lang.push((
+            lang,
+            hanstat_sync::lan::AcrossSync {
+                words: across,
+                meta: hanstat_sync::lan::AcrossMeta {
+                    profiles,
+                    min_count,
+                    fold: lang.is_zh() && fold_zh,
+                },
+            },
+        ));
     }
     ReadRuleUpdate {
         percent,
@@ -4723,6 +4777,7 @@ Chapter 30 -
 
         let snapshots = vec![
             ReadBookSnapshot {
+                rule: (90, 10),
                 id: "book_a".to_owned(),
                 lang: Lang::Zh,
                 no_words: false,
@@ -4730,24 +4785,28 @@ Chapter 30 -
                 words: vec!["苹果".into(), "孤立".into(), "宝剑".into(), "這個".into()],
             },
             ReadBookSnapshot {
+                rule: (90, 10),
                 id: "book_b".to_owned(),
                 lang: Lang::Zh,
                 no_words: false,
                 words: vec!["天空".into(), "宝剑".into(), "这个".into()],
             },
             ReadBookSnapshot {
+                rule: (90, 10),
                 id: "book_c".to_owned(),
                 lang: Lang::Zh,
                 no_words: true,
                 words: Vec::new(),
             },
             ReadBookSnapshot {
+                rule: (90, 10),
                 id: "ja_1".to_owned(),
                 lang: Lang::Ja,
                 no_words: false,
                 words: vec!["食べる".into()],
             },
             ReadBookSnapshot {
+                rule: (90, 10),
                 id: "ja_2".to_owned(),
                 lang: Lang::Ja,
                 no_words: false,
@@ -4767,7 +4826,7 @@ Chapter 30 -
             .across_by_lang
             .iter()
             .find(|(l, _)| *l == Lang::Zh)
-            .map(|(_, w)| w.as_slice())
+            .map(|(_, w)| w.words.as_slice())
             .unwrap();
         assert_eq!(zh_across, &["宝剑", "这个"]);
         assert!(!zh_across.contains(&"孤立".to_owned()));
@@ -4776,7 +4835,7 @@ Chapter 30 -
             .across_by_lang
             .iter()
             .find(|(l, _)| *l == Lang::Ja)
-            .map(|(_, w)| w.as_slice())
+            .map(|(_, w)| w.words.as_slice())
             .unwrap();
         assert_eq!(ja_across, &["森"]);
 
@@ -4795,8 +4854,25 @@ Chapter 30 -
             .across_by_lang
             .iter()
             .find(|(l, _)| *l == Lang::Zh)
-            .map(|(_, w)| w.as_slice())
+            .map(|(_, w)| w.words.as_slice())
             .unwrap();
         assert_eq!(zh_across_unfolded, &["宝剑"]);
+
+        let mut synced = snapshots;
+        synced.push(ReadBookSnapshot {
+            rule: (100, 30),
+            id: "missing".into(),
+            lang: Lang::Zh,
+            no_words: false,
+            words: vec!["寶劍".into()],
+        });
+        let update = compute_read_rule_update(&hist_path, &synced, 100, 30, true, true);
+        let (_, zh) = update
+            .across_by_lang
+            .iter()
+            .find(|(lang, _)| *lang == Lang::Zh)
+            .unwrap();
+        assert_eq!(zh.meta.profiles, 2);
+        assert_eq!(zh.words, ["这个"]);
     }
 }

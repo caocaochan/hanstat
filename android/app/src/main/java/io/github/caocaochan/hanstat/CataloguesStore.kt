@@ -135,6 +135,7 @@ internal data class CatalogueEditionRecord(
     val updatedAt: Long,
     val chapterCount: Int,
     val hasAudio: Boolean,
+    val optionsJson: String = "",
 )
 
 internal data class SlowChineseDownloadResult(
@@ -312,6 +313,7 @@ internal class CataloguesStore(context: Context, accountPrefsName: String = "duc
                                 updatedAt = obj.optLong("updatedAt", 0L),
                                 chapterCount = obj.optInt("chapterCount", 1),
                                 hasAudio = obj.optBoolean("hasAudio", false),
+                                optionsJson = obj.optString("optionsJson", ""),
                             ),
                         )
                     }
@@ -332,6 +334,7 @@ internal class CataloguesStore(context: Context, accountPrefsName: String = "duc
                     put("updatedAt", v.updatedAt)
                     put("chapterCount", v.chapterCount)
                     put("hasAudio", v.hasAudio)
+                    if (v.optionsJson.isNotEmpty()) put("optionsJson", v.optionsJson)
                 },
             )
         }

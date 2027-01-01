@@ -335,7 +335,7 @@ internal class ProgressHistory(
                 val code = bucket.lang
                 val credits = v.readBooks.filter { it.lang == code && !it.noWords }
                 val lists = v.wordLists.filter { it.lang == code && it.enabled }
-                val across = v.acrossByLang[code].orEmpty()
+                val across = v.across(code)
                 val sig = listOf(
                     bucket, full.matchScriptVariants, availability,
                     if (code == "zh") listOf(full.hsk2025Levels, full.hsk2021Levels, full.hsk2Levels, full.tocflLevels) else emptyList<Any>(),

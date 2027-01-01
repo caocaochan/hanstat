@@ -689,7 +689,24 @@ impl YeduApp {
         if outcome.need_saved_words_reload {
             self.saved_words = crate::saved_words::words().unwrap_or_default();
         }
-        if let Some((ps, choice)) = outcome.applied_reader_settings {
+        if let Some((mut ps, choice)) = outcome.applied_reader_settings {
+            if !outcome.sync_layout_across_form_factors
+                && ps.form_factor.as_deref() != Some("desktop")
+            {
+                if let Some(dir) = &mut ps.direction {
+                    dir.spread = layout == ReaderLayoutMode::TwoPageSpread;
+                    dir.continuous_scroll = layout == ReaderLayoutMode::ContinuousScroll;
+                }
+                if let Some(typo) = &mut ps.typography {
+                    typo.font_size = font_size.round() as u16;
+                    typo.line_spacing_hundredths = (line_height * 100.0).round() as u16;
+                    typo.paragraph_spacing_hundredths = self
+                        .reader_prefs
+                        .paragraph_spacing
+                        .map(|v| (v * 100.0).round() as u16);
+                    typo.margins_hundredths = (self.reader_prefs.margins * 100.0).round() as u16;
+                }
+            }
             self.apply_synced_reader_settings(&ps, choice, cx);
         }
         if outcome.need_dict_reload {

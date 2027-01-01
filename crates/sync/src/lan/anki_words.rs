@@ -196,11 +196,13 @@ pub fn should_replace_anki_lang(
     if !stored.has_signal() {
         return true;
     }
-    if incoming.cleared && incoming.is_empty() {
-        return incoming.updated_at > stored.updated_at;
-    }
-    if stored.cleared && stored.is_empty() {
-        return incoming.updated_at > stored.updated_at;
+    let cleared = |s: &AnkiLangKnownSync| s.cleared && s.is_empty();
+    if cleared(incoming) || cleared(stored) {
+        return (
+            incoming.updated_at,
+            cleared(incoming),
+            &incoming.source_device,
+        ) > (stored.updated_at, cleared(stored), &stored.source_device);
     }
     if incoming.updated_at.abs_diff(stored.updated_at) > STALE_MS {
         return incoming.updated_at > stored.updated_at;
@@ -208,7 +210,14 @@ pub fn should_replace_anki_lang(
     match incoming.effective_tier().cmp(&stored.effective_tier()) {
         std::cmp::Ordering::Greater => true,
         std::cmp::Ordering::Less => false,
-        std::cmp::Ordering::Equal => incoming.updated_at > stored.updated_at,
+        std::cmp::Ordering::Equal => {
+            (incoming.updated_at, &incoming.source_device)
+                > (stored.updated_at, &stored.source_device)
+                || (incoming.updated_at == stored.updated_at
+                    && incoming.source_device == stored.source_device
+                    && incoming != stored
+                    && serde_json::to_vec(incoming).ok() > serde_json::to_vec(stored).ok())
+        }
     }
 }
 

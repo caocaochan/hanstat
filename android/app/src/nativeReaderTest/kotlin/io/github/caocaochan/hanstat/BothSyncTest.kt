@@ -108,6 +108,9 @@ class BothSyncTest {
                 assertTrue(has("big"))
                 val one = library.books.single { it.title == "$name one" }
 
+                // Wait for the analysis produced asynchronously by the import.
+                // Its first upload is a local change, even after the book has arrived.
+                until("the imported book's analysis") { library.readSyncedAnalysisMeta(one.id) != null }
                 // 1. What came over LAN is not fetched again, and the other way round.
                 pcDropbox()
                 dropboxSync()

@@ -81,9 +81,17 @@ impl LocalSyncTombstones {
             return false;
         }
         let n = known.read.len();
-        known
-            .read
-            .retain(|b| !self.synced.is_read_unmarked(&b.id, b.read));
+        let mut removed = std::collections::BTreeSet::new();
+        known.read.retain(|b| {
+            let drop = self.synced.is_read_unmarked(&b.id, b.read);
+            if drop && !b.no_words {
+                removed.insert(b.lang());
+            }
+            !drop
+        });
+        for lang in removed {
+            known.set_across_snapshot(lang, Default::default());
+        }
         known.read.len() != n
     }
 }
