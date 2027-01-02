@@ -4198,6 +4198,7 @@ mod latin_tests {
                 serde_json::json!(["그것", "그것", "Pronoun", "pn", 398, ["that"], 4, "★★★"]),
                 serde_json::json!(["바다", "바다", "Noun", "n", 398, ["sea"], 5, "★★★"]),
                 serde_json::json!(["먹다", "먹다", "Verb", "v", 398, ["to eat"], 6, "★★★"]),
+                serde_json::json!(["하다", "하다", "Verb", "v", 500, ["to do"], 7, "★★★"]),
             ],
         );
 
@@ -4245,6 +4246,12 @@ mod latin_tests {
         assert_eq!(r.groups[0].headword, "먹다");
         let m = r.groups[0].marked_as("먹었어요", Lang::Ko, None, |_| None);
         assert_eq!((m.word.as_str(), m.form.as_str()), ("먹다", "먹었어요"));
+
+        // Pre-1988 -읍니다 matches the full 4-char span with both -았/었- and -읍니다.
+        let r = eng.lookup_limit("했읍니다.", 5, false);
+        assert_eq!(r.groups[0].headword, "하다");
+        assert_eq!(r.groups[0].matched, 4);
+        assert_eq!(r.groups[0].trace, ["-읍니다", "-았/었-"]);
     }
 
     #[test]

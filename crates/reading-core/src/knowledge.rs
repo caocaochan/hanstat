@@ -1038,6 +1038,7 @@ mod tests {
         ]);
         k.add("가게", Status::New);
         k.add("가다", Status::Mature);
+        k.add("하다", Status::Mature);
 
         assert_eq!(k.word("학교에서"), Status::NotInAnki);
         assert_eq!(k.word_form("학교에서"), Status::Listed);
@@ -1091,6 +1092,7 @@ mod tests {
         for form in [
             "먹었다",
             "먹었어요",
+            "먹읍니다",
             "먹고",
             "보았다",
             "봤다",
@@ -1098,6 +1100,7 @@ mod tests {
             "추워서",
             "추워요",
             "들었다",
+            "들읍니다",
             "몰랐어요",
             "살고",
             "삽니다",
@@ -1110,6 +1113,9 @@ mod tests {
             );
         }
         assert_eq!(k.word_form("갔다"), Status::Mature);
+        assert_eq!(k.word_form("했읍니다"), Status::Mature);
+        assert_eq!(k.word_form("했읍니까"), Status::Mature);
+        assert_eq!(k.word_form_matching("했읍니다", false), Status::NotInAnki);
         assert_eq!(
             k.word_form("가게"),
             Status::New,
@@ -1166,6 +1172,7 @@ mod tests {
         assert_eq!(korean_fallback_lemmas("갔어요"), vec!["가다"]);
         assert_eq!(korean_fallback_lemmas("추워요"), vec!["춥다"]);
         assert_eq!(korean_fallback_lemmas("뽀뽀했다"), vec!["뽀뽀하다"]);
+        assert_eq!(korean_fallback_lemmas("했읍니다"), vec!["하다"]);
         assert_eq!(korean_fallback_lemmas("학교에서"), vec!["학교"]);
         assert_eq!(korean_fallback_lemmas("기분이"), vec!["기분"]);
         assert_eq!(korean_fallback_lemmas("학생이었다"), vec!["학생"]);

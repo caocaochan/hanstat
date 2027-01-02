@@ -236,6 +236,13 @@ const AFTER_CONSONANT: &[&str] = &[
     "사와", "사외다",
 ];
 
+/// Pre-1988 spellings of `-습니다`/`-습니까`/… after consonant stems
+/// (했읍니다, 먹읍니다, 들읍니다; unified to `-습-` in the 1988 spelling reform).
+#[rustfmt::skip]
+const AFTER_CONSONANT_EUP: &[&str] = &[
+    "읍니다", "읍니까", "읍디다", "읍디까", "읍죠", "읍지요", "읍네", "읍딘다", "읍늰다",
+];
+
 /// Endings whose ㄴ, ㅂ or ㅅ drops a stem's ㄹ (사네, 산다, 사는, 삽니다).
 #[rustfmt::skip]
 const DROP_L: &[&str] = &[
@@ -382,6 +389,10 @@ fn build() -> Rules {
     // Endings after consonant stems only (먹소, 먹습디까).
     for e in AFTER_CONSONANT {
         ending(e, ST, Guard::Consonant, label(e), STEM, false);
+    }
+    // Pre-1988 `-읍-` formal endings after consonant stems (했읍니다, 들읍니다).
+    for e in AFTER_CONSONANT_EUP {
+        ending(e, PV, Guard::Consonant, label(e), STEM, false);
     }
     // Endings whose ㄴ, ㅂ, ㅅ or ㅗ drops a stem's ㄹ (살다 → 사네, 산다, 사는).
     for e in DROP_L {
@@ -1555,6 +1566,36 @@ mod tests {
         let hit = c.iter().find(|c| c.text == "먹다").unwrap();
         assert_eq!(hit.trace.first(), Some(&"-아/어요"));
         assert!(hit.trace.contains(&"-았/었-"));
+    }
+
+    #[test]
+    fn pre_1988_eupnida_endings() {
+        for (surface, dict, flags) in [
+            ("했읍니다", "하다", V | A),
+            ("했읍니까", "하다", V | A),
+            ("먹읍니다", "먹다", V),
+            ("있읍니다", "있다", V | A),
+            ("없읍니다", "없다", A),
+            ("하겠읍니다", "하다", V | A),
+            ("들읍니다", "듣다", V),
+            ("먹읍디다", "먹다", V),
+            ("먹읍디까", "먹다", V),
+            ("먹읍죠", "먹다", V),
+            ("먹읍지요", "먹다", V),
+            ("먹읍네", "먹다", V),
+        ] {
+            assert!(
+                finds(surface, dict, flags),
+                "{surface} should deinflect to {dict}"
+            );
+        }
+        // Vowel stem must not take -읍니다.
+        assert!(!finds("가읍니다", "가다", V));
+
+        let c = deinflect("했읍니다");
+        let hit = c.iter().find(|c| c.text == "하다").unwrap();
+        assert_eq!(hit.kind, CandidateKind::Normal);
+        assert_eq!(hit.trace, vec!["-읍니다", "-았/었-"]);
     }
 
     #[test]

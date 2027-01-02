@@ -343,6 +343,9 @@ pub fn dict_queries_for_label(label: &str) -> Vec<String> {
             push(format!("-습{tail}"));
         } else if let Some(tail) = rest.strip_prefix('습') {
             push(format!("-ㅂ{tail}"));
+        } else if let Some(tail) = rest.strip_prefix('읍') {
+            push(format!("-습{tail}"));
+            push(format!("-ㅂ{tail}"));
         } else if let Some(tail) = rest.strip_prefix('ㄴ') {
             push(format!("-는{tail}"));
         } else if let Some(plain) = rest.strip_suffix('요')
@@ -596,10 +599,20 @@ fn exact_note(label: &str) -> Option<(&'static str, &'static str, &'static str)>
             "formal polite statement",
             "Deferential formal statement ending (하십시오체) used in news, presentations, and formal speech.",
         ),
+        "-읍니다" => (
+            "Ending",
+            "formal polite statement (pre-1988)",
+            "Pre-1988 spelling of -습니다 after consonant stems (하십시오체, e.g. 했읍니다 → 했습니다). Still appears in older books and period dialogue.",
+        ),
         "-습니까" | "-ㅂ니까" => (
             "Ending",
             "formal polite question",
             "Deferential formal question ending (하십시오체).",
+        ),
+        "-읍니까" => (
+            "Ending",
+            "formal polite question (pre-1988)",
+            "Pre-1988 spelling of -습니까 after consonant stems (하십시오체, e.g. 했읍니까 → 했습니까).",
         ),
         "-요" => (
             "Ending",
@@ -1552,22 +1565,23 @@ fn retrospective_note(label: &str) -> Option<(&'static str, &'static str, String
 
 fn formal_humble_note(label: &str) -> Option<(&'static str, &'static str, String)> {
     let (cat, gloss, detail) = match label {
-        "-습디다" | "-ㅂ디다" | "-(으)옵디다" => (
+        "-습디다" | "-ㅂ디다" | "-읍디다" | "-(으)옵디다" => (
             "Formal",
             "formal recalled statement",
-            "Deferential formal retrospective ending reporting a witnessed past fact ('I observed that …').",
+            "Deferential formal retrospective ending reporting a witnessed past fact ('I observed that …'; -읍디다 is the pre-1988 spelling of -습디다).",
         ),
-        "-습디까" | "-ㅂ디까" | "-(으)옵디까" => (
+        "-습디까" | "-ㅂ디까" | "-읍디까" | "-(으)옵디까" => (
             "Formal",
             "formal recalled question",
-            "Deferential formal retrospective question ('did you observe that …?').",
+            "Deferential formal retrospective question ('did you observe that …?'; -읍디까 is the pre-1988 spelling of -습디까).",
         ),
-        "-습죠" | "-습지요" | "-ㅂ죠" | "-ㅂ지요" => (
+        "-습죠" | "-습지요" | "-ㅂ죠" | "-ㅂ지요" | "-읍죠" | "-읍지요" => (
             "Formal",
             "deferential agreement/offer",
-            "Polite deferential form of -지요 ('certainly', 'of course, let me …').",
+            "Polite deferential form of -지요 ('certainly', 'of course, let me …'; -읍죠/-읍지요 are the pre-1988 spellings).",
         ),
-        "-습네" | "-ㅂ네" | "-습딘다" | "-ㅂ딘다" | "-습늰다" | "-ㅂ늰다" => (
+        "-습네" | "-ㅂ네" | "-읍네" | "-습딘다" | "-ㅂ딘다" | "-읍딘다" | "-습늰다" | "-ㅂ늰다"
+        | "-읍늰다" => (
             "Formal",
             "older/regional formal statement",
             "Traditional or dialectal formal declarative ending.",
@@ -2002,6 +2016,19 @@ mod tests {
             Some("아니고요")
         );
         assert!(ani_goyo.notes[0].explanation.contains("아니고요"));
+
+        let eup = explain("했읍니다", "하다", &["-읍니다", "-았/었-"]);
+        assert_eq!(
+            eup.notes
+                .iter()
+                .map(|n| n.label.as_str())
+                .collect::<Vec<_>>(),
+            ["-았/었-", "-읍니다"]
+        );
+        assert_eq!(eup.notes[1].nikl_level, Some(1));
+        assert_eq!(eup.notes[1].dict_queries, ["-읍니다", "-습니다", "-ㅂ니다"]);
+        assert_eq!(eup.steps.first().map(|s| s.from.as_str()), Some("하다"));
+        assert_eq!(eup.steps.last().map(|s| s.to.as_str()), Some("했읍니다"));
     }
 
     #[test]
