@@ -941,14 +941,14 @@ mod tests {
         };
 
         // Reload cleanly twice after full FreeLibrary/dlclose.
-        for round in 1..=2 {
+        for _round in 1..=2 {
             let reloaded = Analyzer::shared(&[]).unwrap();
             assert!(!reloaded.analyze("꽃을 봤어요.").unwrap().is_empty());
             #[cfg(windows)]
             {
                 let m = process_memory_mb();
                 println!(
-                    "after reload #{round}: ws={:.1} MB, peak_ws={:.1} MB, private={:.1} MB",
+                    "after reload #{_round}: ws={:.1} MB, peak_ws={:.1} MB, private={:.1} MB",
                     m.0, m.1, m.2
                 );
                 assert!(
