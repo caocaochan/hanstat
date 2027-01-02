@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialogDefaults
 import androidx.compose.material3.ButtonColors
@@ -432,7 +433,11 @@ private fun EInkSlider(value: Float, range: ClosedFloatingPointRange<Float>, ste
     }
 }
 
-/** Material's chip; on e-readers a selected one is filled, as a light grey can't be told from white there. */
+/**
+ * Yedu-styled Material 3 filter chip: soft pill with accent-tinted selected state on
+ * standard displays, and high-contrast inverted fill on E-Ink. Pass [showCheckmark] = true
+ * on multi-select toggles so active filters are unmistakably indicated.
+ */
 @Composable
 internal fun FilterChip(
     selected: Boolean,
@@ -442,15 +447,42 @@ internal fun FilterChip(
     enabled: Boolean = true,
     leadingIcon: (@Composable () -> Unit)? = null,
     trailingIcon: (@Composable () -> Unit)? = null,
-    shape: Shape = FilterChipDefaults.shape,
+    showCheckmark: Boolean = false,
+    shape: Shape = if (LocalYedu.current.isEInk) FilterChipDefaults.shape else CircleShape,
     colors: SelectableChipColors = LocalYedu.current.let { p ->
         if (p.isEInk) FilterChipDefaults.filterChipColors(
             selectedContainerColor = p.text, selectedLabelColor = p.base,
             selectedLeadingIconColor = p.base, selectedTrailingIconColor = p.base,
-        ) else FilterChipDefaults.filterChipColors()
+        ) else FilterChipDefaults.filterChipColors(
+            containerColor = p.mantle.copy(alpha = if (p.dark) 0.55f else 0.7f),
+            labelColor = p.muted,
+            iconColor = p.muted,
+            selectedContainerColor = p.accent.copy(alpha = if (p.dark) 0.16f else 0.14f),
+            selectedLabelColor = p.accentText,
+            selectedLeadingIconColor = p.accentText,
+            selectedTrailingIconColor = p.accentText,
+        )
     },
-    border: BorderStroke? = FilterChipDefaults.filterChipBorder(enabled, selected),
-) = androidx.compose.material3.FilterChip(selected, onClick, label, modifier, enabled, leadingIcon, trailingIcon, shape, colors, border = border)
+    border: BorderStroke? = LocalYedu.current.let { p ->
+        if (p.isEInk) FilterChipDefaults.filterChipBorder(enabled, selected)
+        else FilterChipDefaults.filterChipBorder(
+            enabled = enabled,
+            selected = selected,
+            borderColor = p.border.soft(0.65f),
+            selectedBorderColor = p.accent.soft(if (p.dark) 0.55f else 0.5f),
+            borderWidth = 1.dp,
+            selectedBorderWidth = 1.dp,
+        )
+    },
+) {
+    val p = LocalYedu.current
+    val resolvedLeading: (@Composable () -> Unit)? = leadingIcon ?: if (showCheckmark && selected) {
+        { Symbol(Glyph.Complete, if (p.isEInk) p.base else p.accentText, 14) }
+    } else {
+        null
+    }
+    androidx.compose.material3.FilterChip(selected, onClick, label, modifier, enabled, resolvedLeading, trailingIcon, shape, colors, border = border)
+}
 
 /** Material's dialog; with an outline on e-readers, which have no shade behind it. */
 @Composable

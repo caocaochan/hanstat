@@ -15,7 +15,6 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -626,12 +625,23 @@ private fun ChapterSettings(settings: List<BiliSetting>, time: ComicTime, onChoo
 ) {
     val p = LocalYedu.current
     if (settings.isEmpty()) Text("Loading…", Modifier.padding(vertical = 20.dp), color = p.muted)
-    for (setting in settings) Column {
+    for (setting in settings) Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(setting.label, color = p.muted, style = MaterialTheme.typography.labelLarge)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            setting.options.forEachIndexed { n, option ->
-                val on = setting.chosen?.toInt() == n
-                FilterChip(on, { onChoose(setting.name, option.value) }, { Text(option.label) }, enabled = on || !setting.fixed)
+        val chosenIdx = setting.chosen?.toInt() ?: -1
+        if (setting.options.size in 2..4 && setting.options.sumOf { it.label.length } <= 44) {
+            YeduSegmentedControl(
+                options = setting.options.indices.toList(),
+                selectedOption = chosenIdx,
+                label = { setting.options[it].label },
+                onSelect = { onChoose(setting.name, setting.options[it].value) },
+                itemEnabled = { it == chosenIdx || !setting.fixed },
+            )
+        } else {
+            ChipRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                setting.options.forEachIndexed { n, option ->
+                    val on = chosenIdx == n
+                    FilterChip(on, { onChoose(setting.name, option.value) }, { Text(option.label, maxLines = 1) }, enabled = on || !setting.fixed)
+                }
             }
         }
         if (setting.fixed) Text("This comic allows no other.", color = p.muted, style = MaterialTheme.typography.bodySmall)

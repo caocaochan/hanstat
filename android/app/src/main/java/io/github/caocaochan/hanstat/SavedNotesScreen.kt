@@ -120,7 +120,7 @@ internal fun SavedNotesScreen(
                     style = MaterialTheme.typography.titleLarge,
                 )
                 AnalysisSearch("Search notes, passages and books", query) { query = it }
-                FilterChip(notedOnly, { notedOnly = !notedOnly }, { Text("Only with a note") })
+                FilterChip(notedOnly, { notedOnly = !notedOnly }, { Text("Only with a note") }, showCheckmark = true)
                 if (unreadable > 0) {
                     Text("Couldn’t read the notes of $unreadable ${if (unreadable == 1) "book" else "books"}.", color = p.red)
                 }

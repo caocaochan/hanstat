@@ -31,7 +31,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -836,10 +835,19 @@ internal fun EngineCard(
 
 @Composable
 private fun <T> Choice(label: String, options: List<Pair<T, String>>, chosen: T, onChoose: (T) -> Unit) {
-    Column {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(label, color = LocalYedu.current.muted, style = MaterialTheme.typography.labelLarge)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            options.forEach { (value, name) -> FilterChip(value == chosen, { onChoose(value) }, { Text(name) }) }
+        if (options.size in 2..4 && options.sumOf { it.second.length } <= 44) {
+            YeduSegmentedControl(
+                options = options.map { it.first },
+                selectedOption = chosen,
+                label = { v -> options.firstOrNull { it.first == v }?.second.orEmpty() },
+                onSelect = onChoose,
+            )
+        } else {
+            ChipRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                options.forEach { (value, name) -> FilterChip(value == chosen, { onChoose(value) }, { Text(name, maxLines = 1) }) }
+            }
         }
     }
 }

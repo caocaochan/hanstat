@@ -38,7 +38,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -1303,10 +1302,12 @@ internal fun VnSettingsPanel(
         Symbol(Glyph.AutoAdvance, p.muted, 16)
         Text("Auto-advance", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.labelLarge, color = p.muted)
     }
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilterChip(!settings.autoVoice, { onChange(settings.copy(autoVoice = false)) }, { Text("Reading delay") })
-        FilterChip(settings.autoVoice, { onChange(settings.copy(autoVoice = true)) }, { Text("After speech") })
-    }
+    YeduSegmentedControl(
+        options = listOf(false, true),
+        selectedOption = settings.autoVoice,
+        label = { if (it) "After speech" else "Reading delay" },
+        onSelect = { onChange(settings.copy(autoVoice = it)) },
+    )
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text((if (settings.autoVoice) "Image delay" else "Reading delay") + " · ${settings.autoSeconds} s",
             color = p.text, modifier = Modifier.weight(1f))
@@ -1319,25 +1320,28 @@ internal fun VnSettingsPanel(
     }
     Text("Tap Auto in the reader to start. Tap Stop to pause.", color = p.muted, style = MaterialTheme.typography.bodySmall)
     Text("Text per slide", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.labelLarge, color = p.muted)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        VnGrouping.entries.forEach { g ->
-            FilterChip(settings.grouping == g, { onChange(settings.copy(grouping = g)) }, { Text(g.label) })
-        }
-    }
+    YeduSegmentedControl(
+        options = VnGrouping.entries,
+        selectedOption = settings.grouping,
+        label = { it.label },
+        onSelect = { onChange(settings.copy(grouping = it)) },
+    )
     VnToggleRow("Keep quoted dialogue together", settings.keepDialogue) { onChange(settings.copy(keepDialogue = it)) }
     Text("Card placement", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.labelLarge, color = p.muted)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        VnPlacement.entries.forEach { pl ->
-            FilterChip(settings.placement == pl, { onChange(settings.copy(placement = pl)) }, { Text(pl.label) })
-        }
-        FilterChip(vertical, { onVertical(!vertical) }, { Text("Vertical text") })
-    }
+    YeduSegmentedControl(
+        options = VnPlacement.entries,
+        selectedOption = settings.placement,
+        label = { it.label },
+        onSelect = { onChange(settings.copy(placement = it)) },
+    )
+    VnToggleRow("Vertical text", vertical, onVertical)
     Text("Previous slides above text", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.labelLarge, color = p.muted)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        listOf(0, 1, 2).forEach { count ->
-            FilterChip(settings.contextLines == count, { onChange(settings.copy(contextLines = count)) }, { Text(if (count == 0) "Off" else "$count") })
-        }
-    }
+    YeduSegmentedControl(
+        options = listOf(0, 1, 2),
+        selectedOption = settings.contextLines,
+        label = { if (it == 0) "Off" else "$it" },
+        onSelect = { onChange(settings.copy(contextLines = it)) },
+    )
     if (!BuildConfig.EREADER_BUILD) {
         VnToggleRow("Typewriter reveal", settings.typewriter) { onChange(settings.copy(typewriter = it)) }
         if (settings.typewriter) {

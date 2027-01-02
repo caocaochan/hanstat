@@ -421,54 +421,44 @@ internal fun CataloguesScreen(
         }
     }
 
-    PagedLazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(22.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item(key = "header") {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    LiveCatalogueSource.entries.forEach { option ->
-                        FilterChip(
-                            selected = source == option,
-                            onClick = {
-                                source = option
-                                query = ""
-                                statusMessage = null
-                            },
-                            label = { Text(option.label) },
-                            enabled = activeJob == null,
-                        )
-                    }
-                    if (onOpenJjwxc != null) {
-                        FilterChip(
-                            selected = false,
-                            onClick = onOpenJjwxc,
-                            label = { Text("晋江 JJWXC") },
-                            trailingIcon = { Symbol(Glyph.GoToSource, p.muted, 15) },
-                            enabled = activeJob == null,
-                        )
-                    }
-                    if (onOpenGongzicp != null) {
-                        FilterChip(
-                            selected = false,
-                            onClick = onOpenGongzicp,
-                            label = { Text("长佩 Gongzicp") },
-                            trailingIcon = { Symbol(Glyph.GoToSource, p.muted, 15) },
-                            enabled = activeJob == null,
-                        )
-                    }
-                    if (onOpenMyrics != null) {
-                        FilterChip(
-                            selected = false,
-                            onClick = onOpenMyrics,
-                            label = { Text("米國度 Myrics") },
-                            trailingIcon = { Symbol(Glyph.GoToSource, p.muted, 15) },
-                            enabled = activeJob == null,
-                        )
-                    }
+    val allSourceTabs: List<Pair<String, (() -> Unit)?>> = buildList {
+        LiveCatalogueSource.entries.forEach { option ->
+            add(option.label to null)
+        }
+        if (onOpenJjwxc != null) add("晋江 JJWXC" to onOpenJjwxc)
+        if (onOpenGongzicp != null) add("长佩 Gongzicp" to onOpenGongzicp)
+        if (onOpenMyrics != null) add("米國度 Myrics" to onOpenMyrics)
+    }
+    Column(Modifier.fillMaxSize()) {
+        YeduTabRow(
+            tabs = allSourceTabs,
+            selectedTab = allSourceTabs[source.ordinal],
+            label = { it.first },
+            onSelect = { (tabLabel, externalOpen) ->
+                if (externalOpen != null) {
+                    externalOpen()
+                } else {
+                    val next = LiveCatalogueSource.entries.first { it.label == tabLabel }
+                    source = next
+                    query = ""
+                    statusMessage = null
                 }
+            },
+            enabled = activeJob == null,
+            scrollable = allSourceTabs.size > 3,
+            trailingIcon = { (_, externalOpen), _ ->
+                if (externalOpen != null) {
+                    Symbol(Glyph.GoToSource, p.muted, 14)
+                }
+            },
+        )
+        PagedLazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 22.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item(key = "header") {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
 
                 AnalysisSearch(
                     label = when (source) {
@@ -545,11 +535,11 @@ internal fun CataloguesScreen(
                             }
                         }
 
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ChipRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             FilterChip(
                                 selected = duLevelSet.isEmpty(),
                                 onClick = { duSelectedLevels = emptyList() },
-                                label = { Text("All levels") },
+                                label = { Text("All levels", maxLines = 1) },
                             )
                             listOf("Newbie", "Elementary", "Intermediate", "Upper intermediate", "Advanced", "Master")
                                 .forEach { level ->
@@ -563,23 +553,25 @@ internal fun CataloguesScreen(
                                                 duSelectedLevels + level
                                             }
                                         },
-                                        label = { Text(level) },
+                                        label = { Text(level, maxLines = 1) },
+                                        showCheckmark = true,
                                     )
                                 }
                         }
 
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ChipRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             listOf("All", "Stories", "Courses", "Articles").forEach { kind ->
                                 FilterChip(
                                     selected = duKindFilter == kind,
                                     onClick = { duKindFilter = kind },
-                                    label = { Text(kind) },
+                                    label = { Text(kind, maxLines = 1) },
                                 )
                             }
                             FilterChip(
                                 selected = duHideImported,
                                 onClick = { duHideImported = !duHideImported },
-                                label = { Text("Hide imported") },
+                                label = { Text("Hide imported", maxLines = 1) },
+                                showCheckmark = true,
                             )
                         }
 
@@ -747,23 +739,24 @@ internal fun CataloguesScreen(
                             )
                             Symbol(Glyph.GoToSource, p.accentText, 13)
                         }
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ChipRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             FilterChip(
                                 selected = duruTierFilter == 0,
                                 onClick = { duruTierFilter = 0 },
-                                label = { Text("All levels") },
+                                label = { Text("All levels", maxLines = 1) },
                             )
                             (1..6).forEach { tier ->
                                 FilterChip(
                                     selected = duruTierFilter == tier,
                                     onClick = { duruTierFilter = tier },
-                                    label = { Text("${tier}단계") },
+                                    label = { Text("${tier}단계", maxLines = 1) },
                                 )
                             }
                             FilterChip(
                                 selected = duruHideImported,
                                 onClick = { duruHideImported = !duruHideImported },
-                                label = { Text("Hide imported") },
+                                label = { Text("Hide imported", maxLines = 1) },
+                                showCheckmark = true,
                             )
                         }
                         val selectableShown = filteredDuru.filter { entry ->
@@ -998,6 +991,7 @@ internal fun CataloguesScreen(
                 }
             }
         }
+    }
     }
 
     if (showDuSignIn) {
@@ -1311,10 +1305,12 @@ private fun DuChineseSignInDialog(
         title = { Text("Sign in to DuChinese") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = !useCookie, onClick = { useCookie = false }, label = { Text("Email & password") })
-                    FilterChip(selected = useCookie, onClick = { useCookie = true }, label = { Text("Session cookie") })
-                }
+                YeduSegmentedControl(
+                    options = listOf(false, true),
+                    selectedOption = useCookie,
+                    label = { if (it) "Session cookie" else "Email & password" },
+                    onSelect = { useCookie = it },
+                )
                 if (!useCookie) {
                     OutlinedTextField(
                         value = email,

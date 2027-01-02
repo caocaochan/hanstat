@@ -34,7 +34,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -2191,28 +2190,11 @@ private fun LtChoiceChip(
     selected: Boolean,
     onClick: () -> Unit,
     label: String,
-) {
-    val p = LocalYedu.current
-    val activeInk = if (BuildConfig.EREADER_BUILD) p.text else p.mauve
-    FilterChip(
-        selected = selected,
-        onClick = onClick,
-        label = { Text(label) },
-        colors = FilterChipDefaults.filterChipColors(
-            containerColor = p.mantle,
-            labelColor = p.text,
-            selectedContainerColor = if (p.isEInk) p.text else p.mauve.copy(alpha = if (p.dark) 0.24f else 0.16f),
-            selectedLabelColor = if (p.isEInk) p.base else activeInk,
-        ),
-        border = FilterChipDefaults.filterChipBorder(
-            enabled = true,
-            selected = selected,
-            borderColor = p.border,
-            selectedBorderColor = p.mauve.copy(alpha = if (BuildConfig.EREADER_BUILD) 0.9f else 0.65f),
-            selectedBorderWidth = if (BuildConfig.EREADER_BUILD) 1.5.dp else 1.dp,
-        ),
-    )
-}
+) = FilterChip(
+    selected = selected,
+    onClick = onClick,
+    label = { Text(label, maxLines = 1) },
+)
 
 @Composable
 private fun LtStepButton(label: String, onClick: () -> Unit) {

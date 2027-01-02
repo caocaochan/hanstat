@@ -25,8 +25,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.SecondaryTabRow
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -266,35 +264,23 @@ internal fun VocabularyScreen(
     }
     Column(Modifier.fillMaxSize()) {
         val section = VocabularySection.entries.first { tab in it.pages }
-        if (BuildConfig.EREADER_BUILD) {
-            PageTabs(VocabularySection.entries.map { it.label }, section.ordinal) { i ->
-                if (section.ordinal != i) tab = VocabularySection.entries[i].pages.first()
-            }
-        } else SecondaryTabRow(
-            selectedTabIndex = section.ordinal,
-            containerColor = p.base,
-            contentColor = p.accentText,
-            divider = { HorizontalDivider(color = p.border.soft(0.6f)) },
-        ) {
-            VocabularySection.entries.forEach { option ->
-                Tab(
-                    selected = section == option,
-                    onClick = { if (section != option) tab = option.pages.first() },
-                    text = { FitText(option.label, MaterialTheme.typography.titleSmall) },
-                    selectedContentColor = p.accentText,
-                    unselectedContentColor = p.muted,
-                )
-            }
-        }
+        YeduTabRow(
+            tabs = VocabularySection.entries,
+            selectedTab = section,
+            label = { it.label },
+            onSelect = { tab = it.pages.first() },
+            scrollable = false,
+        )
         if (section.pages.size > 1) {
-            ChipRow(
-                Modifier.fillMaxWidth(), Modifier.padding(horizontal = if (BuildConfig.EREADER_BUILD) 14.dp else 22.dp).padding(top = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                section.pages.forEach { page ->
-                    FilterChip(tab == page, { tab = page; query = "" }, { Text(page.label, maxLines = 1) })
-                }
-            }
+            YeduSegmentedControl(
+                options = section.pages,
+                selectedOption = tab,
+                label = { it.label },
+                onSelect = { tab = it; query = "" },
+                modifier = Modifier
+                    .padding(horizontal = if (BuildConfig.EREADER_BUILD) 14.dp else 22.dp)
+                    .padding(top = 10.dp),
+            )
         }
 
         if (tab == VocabularyTab.Saved) {
@@ -576,7 +562,7 @@ internal fun VocabularyScreen(
                                 Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                FilterChip(learnedTakenBackOnly, { learnedTakenBackOnly = !learnedTakenBackOnly }, { Text("Taken back", maxLines = 1) })
+                                FilterChip(learnedTakenBackOnly, { learnedTakenBackOnly = !learnedTakenBackOnly }, { Text("Taken back", maxLines = 1) }, showCheckmark = true)
                             }
                             val totalLearned = remember(learned) { learned.count { !it.third } }
                             Row(
@@ -689,7 +675,7 @@ internal fun VocabularyScreen(
                                         { Text("${threshold}×+", maxLines = 1) },
                                     )
                                 }
-                                FilterChip(lookedUpHideKnown, { lookedUpHideKnown = !lookedUpHideKnown }, { Text("Hide known", maxLines = 1) })
+                                FilterChip(lookedUpHideKnown, { lookedUpHideKnown = !lookedUpHideKnown }, { Text("Hide known", maxLines = 1) }, showCheckmark = true)
                             }
                             Text(
                                 "Words whose dictionary popup stayed open for a second while reading. Words you keep looking up are worth studying.",

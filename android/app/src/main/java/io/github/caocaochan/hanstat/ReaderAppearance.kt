@@ -1085,29 +1085,33 @@ internal fun ReadingAppearancePanel(
         onValueChange = { size.value = it },
         onValueChangeFinished = { onLayout(layout.copy(fontSize = size.value)) },
     )
-    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        // First-class reading modes: Pages, Scroll, Vertical, Visual Novel.
-        FilterChip(
-            selected = !layout.continuousScroll && !layout.vertical && !layout.visualNovel,
-            onClick = { onLayout(layout.copy(continuousScroll = false, vertical = false, visualNovel = false)) },
-            label = { Text("Pages") },
-        )
-        FilterChip(
-            selected = layout.continuousScroll && !layout.visualNovel,
-            onClick = { onLayout(layout.copy(continuousScroll = true, vertical = false, visualNovel = false)) },
-            label = { Text("Scroll") },
-        )
-        FilterChip(
-            selected = layout.vertical && !layout.visualNovel,
-            onClick = { onLayout(layout.copy(vertical = true, continuousScroll = false, visualNovel = false)) },
-            label = { Text("Vertical") },
-        )
-        FilterChip(
-            selected = layout.visualNovel,
-            onClick = { onLayout(layout.copy(visualNovel = true, continuousScroll = false)) },
-            label = { Text("Visual Novel") },
-        )
+    // First-class reading modes: Pages, Scroll, Vertical, Visual Novel.
+    val activeMode = when {
+        layout.visualNovel -> 3
+        layout.vertical -> 2
+        layout.continuousScroll -> 1
+        else -> 0
     }
+    YeduSegmentedControl(
+        options = listOf(0, 1, 2, 3),
+        selectedOption = activeMode,
+        label = {
+            when (it) {
+                0 -> "Pages"
+                1 -> "Scroll"
+                2 -> "Vertical"
+                else -> "Visual Novel"
+            }
+        },
+        onSelect = { mode ->
+            when (mode) {
+                0 -> onLayout(layout.copy(continuousScroll = false, vertical = false, visualNovel = false))
+                1 -> onLayout(layout.copy(continuousScroll = true, vertical = false, visualNovel = false))
+                2 -> onLayout(layout.copy(vertical = true, continuousScroll = false, visualNovel = false))
+                else -> onLayout(layout.copy(visualNovel = true, continuousScroll = false))
+            }
+        },
+    )
     if (layout.visualNovel && onVnSettings != null) {
         ActionRow("Visual Novel options", if (layout.vertical) "Vertical cards" else "Horizontal cards", Glyph.VisualNovel, onClick = onVnSettings)
     }
@@ -1320,27 +1324,21 @@ internal fun ReadingAppearancePanel(
     ReaderSwitch("Show pronunciation guides", layout.showRuby, { onLayout(layout.copy(showRuby = it)) })
     if ((language == BookLanguage.Japanese || language == null) && layout.showRuby) {
         Text("Japanese furigana (generated)", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.labelLarge, color = LocalYedu.current.muted)
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            JapaneseFuriganaMode.entries.forEach { opt ->
-                FilterChip(
-                    selected = layout.furiganaMode == opt,
-                    onClick = { onLayout(layout.copy(furiganaMode = opt)) },
-                    label = { Text(opt.title) },
-                )
-            }
-        }
+        YeduSegmentedControl(
+            options = JapaneseFuriganaMode.entries,
+            selectedOption = layout.furiganaMode,
+            label = { it.shortTitle },
+            onSelect = { onLayout(layout.copy(furiganaMode = it)) },
+        )
     }
     if (language?.isLatin == true || language == null) {
         Text("Latin hyphenation", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.labelLarge, color = LocalYedu.current.muted)
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            LatinHyphenationMode.entries.forEach { opt ->
-                FilterChip(
-                    selected = layout.latinHyphenation == opt,
-                    onClick = { onLayout(layout.copy(latinHyphenation = opt)) },
-                    label = { Text(opt.title) },
-                )
-            }
-        }
+        YeduSegmentedControl(
+            options = LatinHyphenationMode.entries,
+            selectedOption = layout.latinHyphenation,
+            label = { it.title },
+            onSelect = { onLayout(layout.copy(latinHyphenation = it)) },
+        )
         ReaderSwitch(
             "Optical margins (hanging punctuation)",
             layout.latinOpticalMargins,
@@ -1361,25 +1359,19 @@ internal fun ReadingAppearancePanel(
     }
     if (language == BookLanguage.Korean || language == null) {
         Text("Korean line breaks", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.labelLarge, color = LocalYedu.current.muted)
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            KoreanLineBreaks.entries.forEach { opt ->
-                FilterChip(
-                    selected = layout.koBreaks == opt,
-                    onClick = { onLayout(layout.copy(koBreaks = opt)) },
-                    label = { Text(opt.shortTitle) },
-                )
-            }
-        }
+        YeduSegmentedControl(
+            options = KoreanLineBreaks.entries,
+            selectedOption = layout.koBreaks,
+            label = { it.shortTitle },
+            onSelect = { onLayout(layout.copy(koBreaks = it)) },
+        )
         Text("Korean paragraph indent", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.labelLarge, color = LocalYedu.current.muted)
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            KoreanParagraphIndent.entries.forEach { opt ->
-                FilterChip(
-                    selected = layout.koIndent == opt,
-                    onClick = { onLayout(layout.copy(koIndent = opt)) },
-                    label = { Text(opt.shortTitle) },
-                )
-            }
-        }
+        YeduSegmentedControl(
+            options = KoreanParagraphIndent.entries,
+            selectedOption = layout.koIndent,
+            label = { it.shortTitle },
+            onSelect = { onLayout(layout.copy(koIndent = it)) },
+        )
     }
     ReaderSwitch("Tap blank space to show or hide controls", tapToToggle, onTapToToggle)
     ActionRow("Page colours", theme.title, Glyph.Theme, onClick = onTheme)
@@ -1470,11 +1462,18 @@ internal fun ReaderThemePanel(
                 }
             },
         )
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(activeGroup == 0, { activeGroup = 0 }, { Text("Surface & text (7)") })
-            FilterChip(activeGroup == 1, { activeGroup = 1 }, { Text("Accents (5)") })
-            FilterChip(activeGroup == 2, { activeGroup = 2 }, { Text("Word marks (5)") })
-        }
+        YeduSegmentedControl(
+            options = listOf(0, 1, 2),
+            selectedOption = activeGroup,
+            label = {
+                when (it) {
+                    0 -> "Surface (7)"
+                    1 -> "Accents (5)"
+                    else -> "Marks (5)"
+                }
+            },
+            onSelect = { activeGroup = it },
+        )
         val roles: List<Triple<String, String, (String) -> CustomReaderColors>> = when (activeGroup) {
             0 -> listOf(
                 Triple("Page background", draft.page) { v -> draft.copy(page = v) },

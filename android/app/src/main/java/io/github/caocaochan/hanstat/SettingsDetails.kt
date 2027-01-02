@@ -464,7 +464,7 @@ private fun ReadingGoalAndSpeedSettings(
 
     SectionHeading("Daily reading goal")
     val minutePresets = listOf(0, 15, 25, 30, 45, 60)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    ChipRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         minutePresets.forEach { m ->
             FilterChip(
                 selected = settings.dailyGoalMinutes == m,
@@ -472,7 +472,7 @@ private fun ReadingGoalAndSpeedSettings(
                     onGoal(m)
                     onUpdate { it.copy(dailyGoalMinutes = m) }
                 },
-                label = { Text(if (m == 0) "Off" else "$m min") },
+                label = { Text(if (m == 0) "Off" else "$m min", maxLines = 1) },
             )
         }
     }
@@ -492,12 +492,12 @@ private fun ReadingGoalAndSpeedSettings(
     )
 
     val charPresets = listOf(0, 2000, 5000, 10000, 20000)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    ChipRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         charPresets.forEach { c ->
             FilterChip(
                 selected = settings.dailyGoalChars == c,
                 onClick = { onUpdate { it.copy(dailyGoalChars = c) } },
-                label = { Text(if (c == 0) "Chars: Off" else "${nf.format(c)} ch") },
+                label = { Text(if (c == 0) "Chars: Off" else "${nf.format(c)} ch", maxLines = 1) },
             )
         }
     }
@@ -680,7 +680,6 @@ private fun ReadingGoalAndSpeedSettings(
         onValueChangeFinished = { onUpdate { it.copy(dayStartHour = dayStartDraft.roundToInt().coerceIn(0, 23)) } },
     )
 
-    val weekStartLabels = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
     val weekStartNames = listOf("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
     val activeWeekStart = settings.weekStartDay.coerceIn(0, 6)
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -692,19 +691,12 @@ private fun ReadingGoalAndSpeedSettings(
         color = p.muted,
         style = MaterialTheme.typography.bodySmall,
     )
-    FlowRow(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        weekStartLabels.forEachIndexed { idx, lbl ->
-            FilterChip(
-                selected = activeWeekStart == idx,
-                onClick = { onUpdate { it.copy(weekStartDay = idx) } },
-                label = { Text(lbl, maxLines = 1) },
-            )
-        }
-    }
+    YeduKeyedDropdown(
+        label = "Week starts on",
+        items = weekStartNames.mapIndexed { idx, name -> idx to name },
+        selectedKey = activeWeekStart,
+        onSelect = { idx -> onUpdate { it.copy(weekStartDay = idx) } },
+    )
 
     BreakRemindersSettingsSection(
         settings = settings,
@@ -1646,18 +1638,17 @@ private fun VoiceSettingsScreen(
         ) { chosen -> onUpdate { it.copy(provider = chosen) } }
     } else {
         SectionHeading("Voice provider")
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            FilterChip(
-                selected = config.provider == ReadAloudProvider.Device,
-                onClick = { onUpdate { it.copy(provider = ReadAloudProvider.Device) } },
-                label = { Text("Device TTS (offline)") },
-            )
-            FilterChip(
-                selected = config.provider == ReadAloudProvider.Azure,
-                onClick = { onUpdate { it.copy(provider = ReadAloudProvider.Azure) } },
-                label = { Text("Azure Speech (online)") },
-            )
-        }
+        YeduSegmentedControl(
+            options = listOf(ReadAloudProvider.Device, ReadAloudProvider.Azure),
+            selectedOption = config.provider,
+            label = {
+                when (it) {
+                    ReadAloudProvider.Device -> "Device TTS (offline)"
+                    ReadAloudProvider.Azure -> "Azure Speech (online)"
+                }
+            },
+            onSelect = { chosen -> onUpdate { it.copy(provider = chosen) } },
+        )
     }
     if (config.provider == ReadAloudProvider.Azure && !config.hasAzure) {
         Text(
@@ -1732,15 +1723,12 @@ private fun VoiceSettingsScreen(
     }
 
     SectionHeading("Playback (per language)")
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        BookLanguage.entries.forEach { lang ->
-            FilterChip(
-                selected = activeLang == lang,
-                onClick = { selectedLangSlot = lang.name },
-                label = { Text(lang.label) },
-            )
-        }
-    }
+    YeduKeyedDropdown(
+        label = "Language",
+        items = BookLanguage.entries.map { it to it.label },
+        selectedKey = activeLang,
+        onSelect = { lang -> selectedLangSlot = lang.name },
+    )
     val slotSpeed = config.speedFor(activeLang)
     if (BuildConfig.EREADER_BUILD) {
         EInkStepper(
@@ -1858,7 +1846,7 @@ private fun VoiceSettingsScreen(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(12.dp),
     )
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    ChipRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         CURATED_AZURE_REGIONS.forEach { reg ->
             FilterChip(
                 selected = regionDraft.trim().equals(reg, ignoreCase = true),
@@ -1866,7 +1854,7 @@ private fun VoiceSettingsScreen(
                     regionDraft = reg
                     onUpdate { it.copy(azureRegion = reg) }
                 },
-                label = { Text(reg) },
+                label = { Text(reg, maxLines = 1) },
             )
         }
     }
@@ -2801,19 +2789,13 @@ private fun MascotSettings(prefs: android.content.SharedPreferences, onChanged: 
             style = MaterialTheme.typography.bodySmall,
         )
     }
-    FlowRow(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        langTabs.forEach { tab ->
-            FilterChip(
-                selected = tab.tag == activeTab.tag,
-                onClick = { selectedLangTag = tab.tag },
-                label = { Text(tab.nativeName, maxLines = 1) },
-            )
-        }
-    }
+    YeduTabRow(
+        tabs = langTabs,
+        selectedTab = activeTab,
+        label = { it.nativeName },
+        onSelect = { selectedLangTag = it.tag },
+        scrollable = true,
+    )
     val picker = mascotPickerSize(cropped = true)
     FlowRow(
         Modifier.fillMaxWidth().padding(vertical = 6.dp),

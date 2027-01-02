@@ -115,11 +115,12 @@ internal fun ReadAloudPreview(
         Button(onClick = { unavailable = false }) { Text("Retry sample playback") }
         return
     }
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        listOf(0.75f, 1f, 1.25f, 1.5f).forEach { rate ->
-            FilterChip(speed == rate, { onSpeed(rate) }, { Text("${rate.toString().removeSuffix(".0")}×") })
-        }
-    }
+    YeduSegmentedControl(
+        options = listOf(0.75f, 1f, 1.25f, 1.5f),
+        selectedOption = speed,
+        label = { "${it.toString().removeSuffix(".0")}×" },
+        onSelect = onSpeed,
+    )
     Button(onClick = onPlay) { Text("Play preview") }
     TextButton(onClick = { unavailable = true }) { Text("Preview unavailable voice") }
 }
@@ -165,12 +166,12 @@ internal fun LiveReadAloudSheet(
         Text(state.sentenceText)
     }
     state.error?.let { OperationStatus(it, failed = true) }
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    ChipRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         listOf(0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f).forEach { rate ->
             FilterChip(
                 selected = kotlin.math.abs(state.speed - rate) < 0.01f,
                 onClick = { onSpeed(rate) },
-                label = { Text("${rate.toString().removeSuffix(".0")}×") },
+                label = { Text("${rate.toString().removeSuffix(".0")}×", maxLines = 1) },
             )
         }
     }
@@ -180,22 +181,23 @@ internal fun LiveReadAloudSheet(
                 selected = tapToJump,
                 onClick = { onTapToJump(!tapToJump) },
                 label = { Text(if (tapToJump) "Tap text to jump: On" else "Tap text to jump") },
+                showCheckmark = true,
             )
         }
     }
     if ((voiceProfiles.size > 1 || (nativeAudioLabel != null && voiceProfiles.isNotEmpty())) && onSelectProfile != null) {
         Text("Audio source", style = MaterialTheme.typography.labelMedium, color = p.muted)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        ChipRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(
                 selected = selectedProfileId == null,
                 onClick = { onSelectProfile(null) },
-                label = { Text(nativeAudioLabel ?: "Auto") },
+                label = { Text(nativeAudioLabel ?: "Auto", maxLines = 1) },
             )
             voiceProfiles.forEach { profile ->
                 FilterChip(
                     selected = selectedProfileId == profile.profileId,
                     onClick = { onSelectProfile(profile.profileId) },
-                    label = { Text("${profile.label} (${profile.cachedClips})") },
+                    label = { Text("${profile.label} (${profile.cachedClips})", maxLines = 1) },
                 )
             }
         }
@@ -645,17 +647,17 @@ internal fun ReaderSessionStats(
 
         SectionHeading("Bottom bar items")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            FilterChip(bottomBarSettings.pageNumber, { onUpdateBottomBarSettings { it.copy(pageNumber = !it.pageNumber) } }, { Text("Page number") })
-            FilterChip(bottomBarSettings.goalBar, { onUpdateBottomBarSettings { it.copy(goalBar = !it.goalBar) } }, { Text("Goal hairline") })
-            FilterChip(bottomBarSettings.sessionTime, { onUpdateBottomBarSettings { it.copy(sessionTime = !it.sessionTime) } }, { Text("Session time") })
-            FilterChip(bottomBarSettings.sessionChars, { onUpdateBottomBarSettings { it.copy(sessionChars = !it.sessionChars) } }, { Text("Session chars") })
-            FilterChip(bottomBarSettings.sessionSpeed, { onUpdateBottomBarSettings { it.copy(sessionSpeed = !it.sessionSpeed) } }, { Text("Session speed") })
-            FilterChip(bottomBarSettings.chapterTimeLeft, { onUpdateBottomBarSettings { it.copy(chapterTimeLeft = !it.chapterTimeLeft) } }, { Text("Chapter time left") })
-            FilterChip(bottomBarSettings.bookTimeLeft, { onUpdateBottomBarSettings { it.copy(bookTimeLeft = !it.bookTimeLeft) } }, { Text("Book time left") })
-            FilterChip(bottomBarSettings.chapterChars, { onUpdateBottomBarSettings { it.copy(chapterChars = !it.chapterChars) } }, { Text("Chapter chars") })
-            FilterChip(bottomBarSettings.bookChars, { onUpdateBottomBarSettings { it.copy(bookChars = !it.bookChars) } }, { Text("Book chars") })
-            FilterChip(bottomBarSettings.chapterPercent, { onUpdateBottomBarSettings { it.copy(chapterPercent = !it.chapterPercent) } }, { Text("Chapter %") })
-            FilterChip(bottomBarSettings.bookPercent, { onUpdateBottomBarSettings { it.copy(bookPercent = !it.bookPercent) } }, { Text("Book %") })
+            FilterChip(bottomBarSettings.pageNumber, { onUpdateBottomBarSettings { it.copy(pageNumber = !it.pageNumber) } }, { Text("Page number") }, showCheckmark = true)
+            FilterChip(bottomBarSettings.goalBar, { onUpdateBottomBarSettings { it.copy(goalBar = !it.goalBar) } }, { Text("Goal hairline") }, showCheckmark = true)
+            FilterChip(bottomBarSettings.sessionTime, { onUpdateBottomBarSettings { it.copy(sessionTime = !it.sessionTime) } }, { Text("Session time") }, showCheckmark = true)
+            FilterChip(bottomBarSettings.sessionChars, { onUpdateBottomBarSettings { it.copy(sessionChars = !it.sessionChars) } }, { Text("Session chars") }, showCheckmark = true)
+            FilterChip(bottomBarSettings.sessionSpeed, { onUpdateBottomBarSettings { it.copy(sessionSpeed = !it.sessionSpeed) } }, { Text("Session speed") }, showCheckmark = true)
+            FilterChip(bottomBarSettings.chapterTimeLeft, { onUpdateBottomBarSettings { it.copy(chapterTimeLeft = !it.chapterTimeLeft) } }, { Text("Chapter time left") }, showCheckmark = true)
+            FilterChip(bottomBarSettings.bookTimeLeft, { onUpdateBottomBarSettings { it.copy(bookTimeLeft = !it.bookTimeLeft) } }, { Text("Book time left") }, showCheckmark = true)
+            FilterChip(bottomBarSettings.chapterChars, { onUpdateBottomBarSettings { it.copy(chapterChars = !it.chapterChars) } }, { Text("Chapter chars") }, showCheckmark = true)
+            FilterChip(bottomBarSettings.bookChars, { onUpdateBottomBarSettings { it.copy(bookChars = !it.bookChars) } }, { Text("Book chars") }, showCheckmark = true)
+            FilterChip(bottomBarSettings.chapterPercent, { onUpdateBottomBarSettings { it.copy(chapterPercent = !it.chapterPercent) } }, { Text("Chapter %") }, showCheckmark = true)
+            FilterChip(bottomBarSettings.bookPercent, { onUpdateBottomBarSettings { it.copy(bookPercent = !it.bookPercent) } }, { Text("Book %") }, showCheckmark = true)
         }
     }
 

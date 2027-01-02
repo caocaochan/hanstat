@@ -292,11 +292,13 @@ internal fun QuoteExportPanel(
         status = null
         onOptions(it)
     }
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        QuoteLayout.entries.forEach { choice ->
-            FilterChip(layout == choice, { changeOptions(options.copy(layout = choice)) }, { Text(choice.label) }, enabled = canEdit)
-        }
-    }
+    YeduSegmentedControl(
+        options = QuoteLayout.entries,
+        selectedOption = layout,
+        label = { it.label },
+        onSelect = { changeOptions(options.copy(layout = it)) },
+        enabled = canEdit,
+    )
     TextButton(onClick = { showOptions = !showOptions }, enabled = canEdit) {
         Text(if (showOptions) "Hide card options" else "Card options")
     }
@@ -327,21 +329,25 @@ internal fun QuoteExportPanel(
                 selected = options.showBookplate,
                 onClick = { changeOptions(options.copy(showBookplate = !options.showBookplate)) },
                 label = { Text("Bookplate & 夜读 seal") },
+                showCheckmark = true,
             )
             FilterChip(
                 selected = options.showAuthor,
                 onClick = { changeOptions(options.copy(showAuthor = !options.showAuthor)) },
                 label = { Text("Author") },
+                showCheckmark = true,
             )
             FilterChip(
                 selected = options.showChapter,
                 onClick = { changeOptions(options.copy(showChapter = !options.showChapter)) },
                 label = { Text("Chapter") },
+                showCheckmark = true,
             )
             FilterChip(
                 selected = options.showDate,
                 onClick = { changeOptions(options.copy(showDate = !options.showDate)) },
                 label = { Text("Date") },
+                showCheckmark = true,
             )
         }
         AnalysisChoices("Text direction", QuoteDirection.entries.map { it.label }, options.direction.label) { label ->

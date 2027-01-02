@@ -321,25 +321,14 @@ private fun BiliSearch(shown: String, onSearch: (String) -> Unit) {
 
 @Composable
 private fun BiliTabs(view: BiliView, onGo: (BiliScreen) -> Unit) {
-    val p = LocalYedu.current
-    Column {
-        ChipRow(Modifier.fillMaxWidth(), Modifier.padding(horizontal = 12.dp)) {
-            for ((screen, label) in Tabs) {
-                val on = screen::class == view.tab::class
-                Column(
-                    Modifier.clip(RoundedCornerShape(8.dp)).clickable(role = Role.Tab) { onGo(screen) }.padding(horizontal = 8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Text(
-                        label, Modifier.padding(vertical = 11.dp), color = if (on) p.accentText else p.muted, style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1,
-                    )
-                    Box(Modifier.width(36.dp).height(2.dp).background(if (on) p.accent else Color.Transparent, CircleShape))
-                }
-            }
-        }
-        Box(Modifier.fillMaxWidth().height(1.dp).background(p.border))
-    }
+    val active = Tabs.firstOrNull { it.first::class == view.tab::class } ?: Tabs.first()
+    YeduTabRow(
+        tabs = Tabs,
+        selectedTab = active,
+        label = { it.second },
+        onSelect = { onGo(it.first) },
+        scrollable = true,
+    )
 }
 
 /** The site did not answer: what is shown is older. */

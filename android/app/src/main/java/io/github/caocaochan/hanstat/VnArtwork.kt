@@ -178,11 +178,12 @@ internal fun VnArtworkPicker(settings: VnSettings, onChange: (VnSettings) -> Uni
         }
     }
     Text("Text style", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.labelLarge, color = palette.muted)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        VnStyle.entries.forEach { choice ->
-            FilterChip(settings.style == choice, { onChange(settings.copy(style = choice)) }, { Text(choice.label) })
-        }
-    }
+    YeduSegmentedControl(
+        options = VnStyle.entries,
+        selectedOption = settings.style,
+        label = { it.label },
+        onSelect = { onChange(settings.copy(style = it)) },
+    )
     if (settings.style == VnStyle.MoonGate && settings.backgroundId !in setOf("page", "desk", "bar")) {
         Text("Drag the image inside the circle to frame it.", color = palette.muted,
             style = MaterialTheme.typography.bodySmall)

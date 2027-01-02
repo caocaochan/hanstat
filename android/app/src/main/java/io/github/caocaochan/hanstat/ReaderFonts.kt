@@ -16,8 +16,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -707,7 +705,6 @@ private const val SAMPLE_LATIN = "Quick foxes, œuvre, Übermaß, señor"
  * draw the book's script, downloads (previewed from PNGs rendered beforehand by
  * `fonts::preview` in crates/android-reader) and the user's own font files.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ReaderFontPanel(
     layout: ReaderLayout,
@@ -779,31 +776,35 @@ internal fun ReaderFontPanel(
     }
 
     SectionHeading("Fonts", "Back", onBack)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilterChip(selectedLang == BookLanguage.Simplified, { selectedLang = BookLanguage.Simplified }, { Text("Simplified") })
-        FilterChip(selectedLang == BookLanguage.Traditional, { selectedLang = BookLanguage.Traditional }, { Text("Traditional") })
-        FilterChip(selectedLang == BookLanguage.Korean, { selectedLang = BookLanguage.Korean }, { Text("Korean") })
-        FilterChip(selectedLang == BookLanguage.Japanese, { selectedLang = BookLanguage.Japanese }, { Text("Japanese") })
-        FilterChip(selectedLang.isLatin, { selectedLang = BookLanguage.English }, { Text("EN / DE / FR / ES / ID") })
-    }
+    val fontLangSlots = listOf(
+        BookLanguage.Simplified to "Simplified Chinese",
+        BookLanguage.Traditional to "Traditional Chinese",
+        BookLanguage.Korean to "Korean",
+        BookLanguage.Japanese to "Japanese",
+        BookLanguage.English to "EN / DE / FR / ES / ID",
+    )
+    val activeFontLang = if (selectedLang.isLatin) BookLanguage.English else selectedLang
+    YeduKeyedDropdown(
+        label = "Language",
+        items = fontLangSlots,
+        selectedKey = activeFontLang,
+        onSelect = { selectedLang = it },
+    )
     Text("Font slot", style = MaterialTheme.typography.labelLarge)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        val slots = if (korean || latin) listOf(ReaderFontSlot.Serif, ReaderFontSlot.Sans) else ReaderFontSlot.entries
-        for (slot in slots) {
-            FilterChip(
-                selected = selectedSlot == slot,
-                onClick = {
-                    selectedSlot = slot
-                    when (slot) {
-                        ReaderFontSlot.Serif -> onLayout(layout.copy(font = ReaderFont.Serif))
-                        ReaderFontSlot.Sans -> onLayout(layout.copy(font = ReaderFont.Sans))
-                        ReaderFontSlot.Kai -> Unit
-                    }
-                },
-                label = { Text(slot.title) },
-            )
-        }
-    }
+    val slots = if (korean || latin) listOf(ReaderFontSlot.Serif, ReaderFontSlot.Sans) else ReaderFontSlot.entries
+    YeduSegmentedControl(
+        options = slots,
+        selectedOption = selectedSlot,
+        label = { it.title },
+        onSelect = { slot ->
+            selectedSlot = slot
+            when (slot) {
+                ReaderFontSlot.Serif -> onLayout(layout.copy(font = ReaderFont.Serif))
+                ReaderFontSlot.Sans -> onLayout(layout.copy(font = ReaderFont.Sans))
+                ReaderFontSlot.Kai -> Unit
+            }
+        },
+    )
     val langLabel = when {
         selectedLang == BookLanguage.Simplified -> "Simplified Chinese"
         selectedLang == BookLanguage.Traditional -> "Traditional Chinese"
@@ -835,13 +836,22 @@ internal fun ReaderFontPanel(
                 "Body weight · ${chosen.family} (${weightDisplayName(currentWeight)})",
                 style = MaterialTheme.typography.labelLarge,
             )
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (w in weightOptions) {
-                    FilterChip(
-                        selected = currentWeight == w,
-                        onClick = { ReaderTypefaces.setBodyWeight(context, chosen.family, w) },
-                        label = { Text(weightDisplayName(w)) },
-                    )
+            if (weightOptions.size in 2..4) {
+                YeduSegmentedControl(
+                    options = weightOptions,
+                    selectedOption = currentWeight,
+                    label = { weightDisplayName(it) },
+                    onSelect = { ReaderTypefaces.setBodyWeight(context, chosen.family, it) },
+                )
+            } else {
+                ChipRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (w in weightOptions) {
+                        FilterChip(
+                            selected = currentWeight == w,
+                            onClick = { ReaderTypefaces.setBodyWeight(context, chosen.family, w) },
+                            label = { Text(weightDisplayName(w), maxLines = 1) },
+                        )
+                    }
                 }
             }
         } else if (weightOptions.size == 1) {

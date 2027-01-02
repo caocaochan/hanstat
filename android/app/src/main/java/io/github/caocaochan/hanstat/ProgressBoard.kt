@@ -244,15 +244,87 @@ internal fun Outline(b: JSONObject?, x: ProgressPanel, modifier: Modifier = Modi
 @Composable
 internal fun Pills(items: List<JSONObject>, x: ProgressPanel, wrap: Boolean = false, modifier: Modifier = Modifier) {
     val p = LocalYedu.current
+    val surface = LocalYeduSurface.current
+    val isSegmented = !wrap && items.size in 2..4 && items.count { it.yes("on") } == 1
+    if (isSegmented) {
+        val trackShape = RoundedCornerShape(if (surface.eink) 10.dp else 11.dp)
+        val pillShape = RoundedCornerShape(if (surface.eink) 7.dp else 8.dp)
+        Row(
+            modifier = modifier
+                .clip(trackShape)
+                .background(if (surface.eink) p.base else p.crust)
+                .border(
+                    if (surface.eink) 1.5.dp else 1.dp,
+                    if (surface.eink) p.border else p.border.soft(0.45f),
+                    trackShape,
+                )
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            items.forEach { b ->
+                val on = b.yes("on")
+                val bg = when {
+                    on && surface.eink -> p.text
+                    on -> p.base
+                    else -> Color.Transparent
+                }
+                val ink = when {
+                    on && surface.eink -> p.onAccent
+                    on -> p.accentText
+                    else -> p.muted
+                }
+                Press(b, x, Modifier.semantics { selected = on }) {
+                    Row(
+                        Modifier
+                            .heightIn(min = 32.dp)
+                            .clip(pillShape)
+                            .background(bg)
+                            .then(
+                                if (on && !surface.eink) Modifier.border(1.dp, p.border.soft(if (p.dark) 0.5f else 0.7f), pillShape)
+                                else Modifier
+                            )
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                        Arrangement.spacedBy(5.dp),
+                        Alignment.CenterVertically,
+                    ) {
+                        if (b.str("icon").isNotEmpty()) Icon(b.str("icon"), ink, 15)
+                        Say(b.label(), 13.5f, ink, weight = if (on) FontWeight.SemiBold else FontWeight.Medium, lines = 1)
+                    }
+                }
+            }
+        }
+        return
+    }
     @Composable
     fun one(b: JSONObject) {
         val on = b.yes("on")
+        val chipShape = if (p.isEInk) RoundedCornerShape(8.dp) else CircleShape
+        val bg = when {
+            on && p.isEInk -> p.text
+            on -> p.accent.copy(alpha = if (p.dark) 0.16f else 0.14f)
+            p.isEInk -> Color.Transparent
+            else -> p.mantle.copy(alpha = if (p.dark) 0.55f else 0.7f)
+        }
+        val edge = when {
+            on && p.isEInk -> p.text
+            on -> p.accent.soft(if (p.dark) 0.55f else 0.5f)
+            p.isEInk -> p.border
+            else -> p.border.soft(0.65f)
+        }
         Press(b, x, Modifier.semantics { selected = on }) {
-            Row(Modifier.heightIn(min = 36.dp).background(if (on) mix(p.accent, p.base, if (p.isEInk) 1f else TINT) else Color.Transparent, RoundedCornerShape(8.dp))
-                .border(1.dp, if (on) Color.Transparent else p.border, RoundedCornerShape(8.dp)).padding(horizontal = 13.dp, vertical = 6.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
-                val ink = if (on) (if (p.isEInk) p.onAccent else p.accentText) else if (b.yes("off")) p.muted else p.text
+            Row(
+                Modifier
+                    .heightIn(min = 34.dp)
+                    .background(bg, chipShape)
+                    .border(1.dp, edge, chipShape)
+                    .padding(horizontal = 13.dp, vertical = 6.dp),
+                Arrangement.spacedBy(6.dp),
+                Alignment.CenterVertically,
+            ) {
+                val ink = if (on) (if (p.isEInk) p.onAccent else p.accentText) else p.muted
                 if (b.str("icon").isNotEmpty()) Icon(b.str("icon"), ink, 16)
-                Say(b.label(), 14f, ink, weight = FontWeight.Medium, lines = 1)
+                Say(b.label(), 13.5f, ink, weight = if (on) FontWeight.SemiBold else FontWeight.Medium, lines = 1)
             }
         }
     }

@@ -2019,15 +2019,13 @@ internal fun LibraryScreen(
                         }
                         activeCustomFilterCol?.let { col ->
                             when (col.type) {
-                                CustomColumnType.YesNo -> FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    listOf("" to "Any", "yes" to "Yes", "no" to "No", "unset" to "Unset").forEach { (v, lbl) ->
-                                        FilterChip(
-                                            selected = customFilterValue == v,
-                                            onClick = { customFilterValue = v },
-                                            label = { Text(lbl) },
-                                        )
-                                    }
-                                }
+                                CustomColumnType.YesNo -> YeduSegmentedControl(
+                                    options = listOf("" to "Any", "yes" to "Yes", "no" to "No", "unset" to "Unset"),
+                                    selectedOption = listOf("" to "Any", "yes" to "Yes", "no" to "No", "unset" to "Unset")
+                                        .firstOrNull { it.first == customFilterValue } ?: ("" to "Any"),
+                                    label = { it.second },
+                                    onSelect = { customFilterValue = it.first },
+                                )
                                 CustomColumnType.Rating -> FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     listOf("" to "", "1" to "+", "2" to "+", "3" to "+", "4" to "+", "5" to "").forEach { (v, suffix) ->
                                         val sel = customFilterValue == v

@@ -312,9 +312,9 @@ private fun ShelfHeading(tab: ComicsTab, list: ComicList, finding: Boolean) {
                 }
             }
         }
-        if (list.languages.size > 1) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(tab.language == null, { tab.filter(null) }, { Text("All") })
-            list.languages.forEach { FilterChip(tab.language == it, { tab.filter(it) }, { Text(languageLabel(it)) }) }
+        if (list.languages.size > 1) ChipRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(tab.language == null, { tab.filter(null) }, { Text("All", maxLines = 1) })
+            list.languages.forEach { FilterChip(tab.language == it, { tab.filter(it) }, { Text(languageLabel(it), maxLines = 1) }) }
         }
     }
 }
@@ -655,10 +655,19 @@ private fun Notice(title: String, text: String, action: @Composable () -> Unit) 
 }
 
 @Composable
-private fun <T> ColumnScope.Choices(label: String, options: List<Pair<T, String>>, chosen: T?, onChoose: (T) -> Unit) = Column {
+private fun <T> ColumnScope.Choices(label: String, options: List<Pair<T, String>>, chosen: T?, onChoose: (T) -> Unit) = Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
     Text(label, color = LocalYedu.current.muted, style = MaterialTheme.typography.labelLarge)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        options.forEach { (value, name) -> FilterChip(value == chosen, { onChoose(value) }, { Text(name) }) }
+    if (options.size in 2..4 && options.sumOf { it.second.length } <= 44) {
+        YeduSegmentedControl<T?>(
+            options = options.map { it.first },
+            selectedOption = chosen,
+            label = { v -> options.firstOrNull { it.first == v }?.second.orEmpty() },
+            onSelect = { if (it != null) onChoose(it) },
+        )
+    } else {
+        ChipRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            options.forEach { (value, name) -> FilterChip(value == chosen, { onChoose(value) }, { Text(name, maxLines = 1) }) }
+        }
     }
 }
 

@@ -135,6 +135,7 @@ internal fun VocabularyHighlightPanel(
                         val next = if (selected) ankiMarks - mark else ankiMarks + mark
                         onAnkiMarks(next)
                     },
+                    showCheckmark = true,
                     label = {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,

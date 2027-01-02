@@ -12,7 +12,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -33,7 +32,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialogDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -742,36 +740,37 @@ private fun ChapterScreen(
                 }
             }
         } else {
-            FlowRow(
-                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+            io.github.caocaochan.hanstat.ChipRow(
+                Modifier.fillMaxWidth(),
+                Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (selectableFree.isNotEmpty()) {
-                    FilterChip(
+                    io.github.caocaochan.hanstat.FilterChip(
                         selected = selectableFree.all { it in selected },
                         onClick = { selected = selected + selectableFree },
-                        label = { Text("Free (${selectableFree.size})") },
+                        label = { Text("Free (${selectableFree.size})", maxLines = 1) },
                     )
                 }
                 if (selectableOwnedVip.isNotEmpty()) {
-                    FilterChip(
+                    io.github.caocaochan.hanstat.FilterChip(
                         selected = selectableOwnedVip.all { it in selected },
                         onClick = { selected = selected + selectableOwnedVip },
-                        label = { Text("Owned VIP (${selectableOwnedVip.size})") },
+                        label = { Text("Owned VIP (${selectableOwnedVip.size})", maxLines = 1) },
                     )
                 }
                 if (selectableAll.isNotEmpty()) {
-                    FilterChip(
+                    io.github.caocaochan.hanstat.FilterChip(
                         selected = selectableAll.all { it in selected },
                         onClick = { selected = selectableAll.toSet() },
-                        label = { Text("All (${selectableAll.size})") },
+                        label = { Text("All (${selectableAll.size})", maxLines = 1) },
                     )
                 }
                 if (selected.isNotEmpty()) {
-                    FilterChip(
+                    io.github.caocaochan.hanstat.FilterChip(
                         selected = false,
                         onClick = { selected = emptySet() },
-                        label = { Text("Clear") },
+                        label = { Text("Clear", maxLines = 1) },
                     )
                 }
             }

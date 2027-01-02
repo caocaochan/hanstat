@@ -235,23 +235,13 @@ internal fun ShelfToolsPreview(
             onSelect = { label -> onSort(ShelfSort.entries.first { it.label == label }) },
         )
         if (onToggleSortDirection != null) {
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text("Direction", color = p.muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                FilterChip(
-                    selected = sortAscending,
-                    onClick = { if (!sortAscending) onToggleSortDirection() },
-                    label = { Text("Ascending") },
-                    trailingIcon = { Symbol(Glyph.ArrowUp, if (sortAscending) p.accentText else p.muted, 15) },
-                )
-                FilterChip(
-                    selected = !sortAscending,
-                    onClick = { if (sortAscending) onToggleSortDirection() },
-                    label = { Text("Descending") },
-                    trailingIcon = { Symbol(Glyph.ArrowDown, if (!sortAscending) p.accentText else p.muted, 15) },
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Direction", color = p.muted, style = MaterialTheme.typography.bodySmall)
+                YeduSegmentedControl(
+                    options = listOf(true, false),
+                    selectedOption = sortAscending,
+                    label = { if (it) "Ascending" else "Descending" },
+                    onSelect = { asc -> if (asc != sortAscending) onToggleSortDirection() },
                 )
             }
         }
@@ -1912,26 +1902,24 @@ internal fun BookAudioScreen(
                             }
                         }
                     }
+                    YeduSegmentedControl(
+                        options = listOf("mp3", "opus"),
+                        selectedOption = pendingBundleAudioFmt,
+                        label = { if (it == "mp3") "MP3" else "Opus" },
+                        onSelect = { pendingBundleAudioFmt = it },
+                    )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        FilterChip(
-                            selected = pendingBundleAudioFmt == "mp3",
-                            onClick = { pendingBundleAudioFmt = "mp3" },
-                            label = { Text("MP3") },
-                        )
-                        FilterChip(
-                            selected = pendingBundleAudioFmt == "opus",
-                            onClick = { pendingBundleAudioFmt = "opus" },
-                            label = { Text("Opus") },
-                        )
                         FilterChip(
                             selected = pendingBundleIncludeSrt,
                             onClick = { pendingBundleIncludeSrt = !pendingBundleIncludeSrt },
                             label = { Text("+ .srt") },
+                            showCheckmark = true,
                         )
                         FilterChip(
                             selected = pendingBundleIncludeVtt,
                             onClick = { pendingBundleIncludeVtt = !pendingBundleIncludeVtt },
                             label = { Text("+ .vtt") },
+                            showCheckmark = true,
                         )
                     }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {

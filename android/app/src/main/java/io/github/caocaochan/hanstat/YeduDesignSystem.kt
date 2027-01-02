@@ -23,9 +23,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SecondaryScrollableTabRow
+import androidx.compose.material3.SecondaryTabRow
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -280,6 +283,8 @@ internal fun <T> YeduSegmentedControl(
     label: (T) -> String,
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    itemEnabled: (T) -> Boolean = { true },
 ) {
     val p = LocalYedu.current
     val surface = LocalYeduSurface.current
@@ -300,12 +305,15 @@ internal fun <T> YeduSegmentedControl(
     ) {
         options.forEach { option ->
             val isSelected = option == selectedOption
+            val canClick = enabled && itemEnabled(option)
             val bg = when {
                 isSelected && surface.eink -> p.text
                 isSelected -> p.base
                 else -> Color.Transparent
             }
             val fg = when {
+                !canClick && isSelected && surface.eink -> p.onAccent
+                !canClick -> p.muted.copy(alpha = 0.45f)
                 isSelected && surface.eink -> p.onAccent
                 isSelected -> p.accentText
                 else -> p.muted
@@ -323,7 +331,7 @@ internal fun <T> YeduSegmentedControl(
                             m
                         }
                     }
-                    .clickable(role = Role.Tab) { onSelect(option) }
+                    .clickable(enabled = canClick, role = Role.Tab) { onSelect(option) }
                     .semantics { selected = isSelected }
                     .padding(horizontal = 8.dp, vertical = 6.dp),
                 contentAlignment = Alignment.Center,
@@ -337,6 +345,99 @@ internal fun <T> YeduSegmentedControl(
                 )
             }
         }
+    }
+}
+
+/**
+ * Material 3 secondary tab strip for switching peer views of a screen.
+ * Uses [SecondaryScrollableTabRow] when [scrollable] is true (default for 4+ tabs)
+ * and [SecondaryTabRow] for 2–3 short tabs, delegating to [PageTabs] on E-Ink builds.
+ */
+@Composable
+internal fun <T> YeduTabRow(
+    tabs: List<T>,
+    selectedTab: T,
+    label: (T) -> String,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    scrollable: Boolean = tabs.size > 3,
+    containerColor: Color = LocalYedu.current.base,
+    trailingIcon: (@Composable (T, Boolean) -> Unit)? = null,
+) {
+    if (tabs.isEmpty()) return
+    val p = LocalYedu.current
+    val selectedIndex = tabs.indexOf(selectedTab).coerceAtLeast(0)
+    if (BuildConfig.EREADER_BUILD) {
+        PageTabs(tabs.map(label), selectedIndex, modifier) { idx ->
+            if (enabled && idx != selectedIndex) onSelect(tabs[idx])
+        }
+        return
+    }
+    val divider: @Composable () -> Unit = {
+        HorizontalDivider(color = p.border.soft(0.65f))
+    }
+    val tabContent: @Composable () -> Unit = {
+        tabs.forEachIndexed { idx, tab ->
+            val isSelected = idx == selectedIndex
+            val titleStyle = MaterialTheme.typography.titleSmall.copy(
+                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+            )
+            Tab(
+                selected = isSelected,
+                onClick = { if (enabled && !isSelected) onSelect(tab) },
+                enabled = enabled,
+                text = {
+                    if (trailingIcon != null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Text(
+                                text = label(tab),
+                                style = titleStyle,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            trailingIcon(tab, isSelected)
+                        }
+                    } else if (scrollable) {
+                        Text(
+                            text = label(tab),
+                            style = titleStyle,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    } else {
+                        FitText(label(tab), titleStyle)
+                    }
+                },
+                selectedContentColor = p.accentText,
+                unselectedContentColor = p.muted,
+            )
+        }
+    }
+    if (scrollable) {
+        SecondaryScrollableTabRow(
+            selectedTabIndex = selectedIndex,
+            modifier = modifier.fillMaxWidth(),
+            containerColor = containerColor,
+            contentColor = p.accentText,
+            edgePadding = 16.dp,
+            divider = divider,
+            tabs = tabContent,
+        )
+    } else {
+        SecondaryTabRow(
+            selectedTabIndex = selectedIndex,
+            modifier = modifier.fillMaxWidth(),
+            containerColor = containerColor,
+            contentColor = p.accentText,
+            divider = divider,
+            tabs = tabContent,
+        )
     }
 }
 

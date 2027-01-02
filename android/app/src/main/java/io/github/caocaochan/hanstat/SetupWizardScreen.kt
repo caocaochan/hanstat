@@ -1388,16 +1388,13 @@ private fun WizardVocabularyBody(
     )
 
     if (selectedCodes.size > 1) {
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            selectedCodes.forEach { code ->
-                val lang = BookLanguage.fromTag(code)
-                FilterChip(
-                    selected = code == currentCode,
-                    onClick = { onSelectLang(code) },
-                    label = { Text(lang.groupLabel) },
-                )
-            }
-        }
+        YeduTabRow(
+            tabs = selectedCodes,
+            selectedTab = currentCode,
+            label = { BookLanguage.fromTag(it).groupLabel },
+            onSelect = onSelectLang,
+            scrollable = selectedCodes.size > 3,
+        )
     }
 
     if (currentCode == "zh") {
@@ -1411,6 +1408,7 @@ private fun WizardVocabularyBody(
                         selected = on,
                         onClick = { onToggleLevel(CurriculumKind.HSK2025, lvl, !on) },
                         label = { Text(if (lvl == 7) "HSK 7–9" else "HSK $lvl") },
+                        showCheckmark = true,
                     )
                 }
             }
@@ -1425,6 +1423,7 @@ private fun WizardVocabularyBody(
                         selected = on,
                         onClick = { onToggleLevel(CurriculumKind.HSK2, lvl, !on) },
                         label = { Text("HSK 2.0 · $lvl") },
+                        showCheckmark = true,
                     )
                 }
                 (1..7).forEach { lvl ->
@@ -1433,6 +1432,7 @@ private fun WizardVocabularyBody(
                         selected = on,
                         onClick = { onToggleLevel(CurriculumKind.TOCFL, lvl, !on) },
                         label = { Text("TOCFL $lvl") },
+                        showCheckmark = true,
                     )
                 }
             }
@@ -1458,6 +1458,7 @@ private fun WizardVocabularyBody(
                         selected = on,
                         onClick = { onToggleLevel(kind, lvl, !on) },
                         label = { Text(label) },
+                        showCheckmark = true,
                     )
                 }
             }
@@ -1613,12 +1614,12 @@ private fun WizardPersonalizeBody(
     YeduCard(Modifier.fillMaxWidth()) {
         Text("DAILY READING GOAL", style = kickerStyle(), color = p.muted)
         Spacer(Modifier.height(8.dp))
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        ChipRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(0, 15, 25, 30, 45, 60).forEach { mins ->
                 FilterChip(
                     selected = readingGoalMinutes == mins,
                     onClick = { onReadingGoalMinutes(mins) },
-                    label = { Text(if (mins == 0) "Off" else "$mins min") },
+                    label = { Text(if (mins == 0) "Off" else "$mins min", maxLines = 1) },
                 )
             }
         }
@@ -1637,15 +1638,14 @@ private fun WizardPersonalizeBody(
                 Spacer(Modifier.height(10.dp))
                 val activeTab = if (mascotLangTab in selectedLangCodes) mascotLangTab else selectedLangCodes.first()
                 if (selectedLangCodes.size > 1) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        selectedLangCodes.forEach { code ->
-                            FilterChip(
-                                selected = code == activeTab,
-                                onClick = { onMascotLangTab(code) },
-                                label = { Text(BookLanguage.fromTag(code).groupLabel) },
-                            )
-                        }
-                    }
+                    YeduTabRow(
+                        tabs = selectedLangCodes,
+                        selectedTab = activeTab,
+                        label = { BookLanguage.fromTag(it).groupLabel },
+                        onSelect = onMascotLangTab,
+                        scrollable = selectedLangCodes.size > 3,
+                        containerColor = p.mantle,
+                    )
                     Spacer(Modifier.height(8.dp))
                 }
                 val matchingDesigns = remember(activeTab) {

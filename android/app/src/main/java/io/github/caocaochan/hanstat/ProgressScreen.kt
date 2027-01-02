@@ -33,9 +33,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
@@ -160,21 +159,15 @@ private fun Header(x: ProgressPanel, page: ProgressPage?, local: Boolean, room: 
             if (!local) More(x, page)
             else if (close == null) LocalOpenSettings.current?.let { GlyphButton(Glyph.Settings, "Settings", onClick = it) }
         }
-        if (local && room != Room.Wide && BuildConfig.EREADER_BUILD) {
-            PageTabs(LOCAL_TABS, LOCAL_TABS.indexOf(x.tab)) { x.go(LOCAL_TABS[it]) }
-        } else if (local && room != Room.Wide) {
-            // Large text needs more than the width of a phone, and four words more than that of a small one.
+        if (local && room != Room.Wide) {
             val large = LocalDensity.current.fontScale >= 1.3f || windowWidth() < 340
-            Row((if (large) Modifier.horizontalScroll(rememberScrollState()) else Modifier.fillMaxWidth()).padding(start = if (room == Room.Phone) 14.dp else 16.dp, end = 16.dp), if (large) Arrangement.Start else if (room == Room.Phone) Arrangement.SpaceBetween else Arrangement.spacedBy(20.dp)) {
-                LOCAL_TABS.forEach { tab ->
-                    val on = x.tab == tab
-                    Box(Modifier.width(IntrinsicSize.Max).clickable(role = Role.Tab) { x.go(tab) }.semantics { selected = on }.heightIn(min = 46.dp), Alignment.Center) {
-                        Say(tab, 14.5f, if (on) p.accentText else p.muted, Modifier.padding(horizontal = 11.dp), FontWeight.Medium, lines = 1)
-                        if (on) Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 5.dp).height(3.dp).background(p.accent, RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp)))
-                    }
-                }
-            }
-            Hairline()
+            YeduTabRow(
+                tabs = LOCAL_TABS,
+                selectedTab = x.tab,
+                label = { it },
+                onSelect = { x.go(it) },
+                scrollable = large,
+            )
         }
         if (x.working) {
             if (BuildConfig.EREADER_BUILD) Say("Loading…", 13f, p.muted, Modifier.padding(horizontal = side, vertical = 2.dp))
@@ -226,9 +219,10 @@ private fun Languages(x: ProgressPanel, active: Set<String>, bare: Boolean, glob
     val name = x.language.groupLabel
     Box(modifier) {
         val act = { open = true }
-        Row(Modifier.then(if (bare) Modifier else Modifier.border(1.dp, p.border, RoundedCornerShape(8.dp))).clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button, onClick = act)
+        val langShape = if (p.isEInk) RoundedCornerShape(8.dp) else CircleShape
+        Row(Modifier.then(if (bare) Modifier else Modifier.background(if (p.isEInk) Color.Transparent else p.mantle, langShape).border(1.dp, p.border.soft(if (p.isEInk) 1f else 0.75f), langShape)).clip(langShape).clickable(role = Role.Button, onClick = act)
             .clearAndSetSemantics { contentDescription = "Language: $name"; role = Role.Button; onClick { act(); true } }
-            .heightIn(min = if (bare) 44.dp else 38.dp).then(if (bare) Modifier else Modifier.widthIn(min = if (globe) 136.dp else 108.dp)).padding(horizontal = if (bare) 6.dp else 11.dp), if (bare) Arrangement.spacedBy(7.dp) else Arrangement.SpaceBetween, Alignment.CenterVertically) {
+            .heightIn(min = if (bare) 44.dp else 38.dp).then(if (bare) Modifier else Modifier.widthIn(min = if (globe) 136.dp else 108.dp)).padding(horizontal = if (bare) 6.dp else 13.dp), if (bare) Arrangement.spacedBy(7.dp) else Arrangement.SpaceBetween, Alignment.CenterVertically) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             if (globe) Icon("globe", p.text, if (bare) 17 else 16)
             Say(name, if (bare) 15f else 14.5f, p.text, weight = FontWeight.Medium, lines = 1)
@@ -272,7 +266,10 @@ private fun Chips(x: ProgressPanel, board: JSONObject, local: Boolean, room: Roo
             Box(middle.then(if (local && !month && !large && phone) Modifier.weight(1f) else Modifier), Alignment.CenterEnd) { Press(f, x, Modifier, f.str("label")) {
                 if (local && !month && !small) Row(Modifier.heightIn(min = 38.dp).padding(horizontal = 2.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                     Icon("filters", if (f.yes("on")) p.accentText else p.text, 19); Say(f.str("label"), 14.5f, if (f.yes("on")) p.accentText else p.text, weight = FontWeight.Medium, lines = 1)
-                } else Box(Modifier.size(45.dp, 38.dp).border(1.dp, if (f.yes("on")) p.accent else p.border, RoundedCornerShape(8.dp)), Alignment.Center) { Icon("filters", if (f.yes("on")) p.accentText else p.text, 19) }
+                } else {
+                    val fShape = if (p.isEInk) RoundedCornerShape(8.dp) else CircleShape
+                    Box(Modifier.size(45.dp, 38.dp).background(if (p.isEInk) Color.Transparent else p.mantle, fShape).border(1.dp, if (f.yes("on")) p.accent else p.border.soft(0.75f), fShape), Alignment.Center) { Icon("filters", if (f.yes("on")) p.accentText else p.text, 19) }
+                }
             } }
         }
         if (books && (scope.texts("books").isNotEmpty() || x.menu == "scope")) ScopeChip(scope, x, true, Modifier.fillMaxWidth())
@@ -289,15 +286,20 @@ private fun ScopeChip(v: JSONObject, x: ProgressPanel, stretch: Boolean, modifie
 @Composable
 private fun Chip(label: String, icon: String, menu: List<JSONObject>, x: ProgressPanel, stretch: Boolean, modifier: Modifier, say: String, wanted: Boolean = false) {
     val p = LocalYedu.current
+    val shape = if (p.isEInk) RoundedCornerShape(8.dp) else CircleShape
     var open by remember { mutableStateOf(false) }
     val act = { open = true }
     Box(modifier) {
-        Row((if (stretch) Modifier.fillMaxWidth() else Modifier).border(1.dp, p.border, RoundedCornerShape(8.dp)).clip(RoundedCornerShape(8.dp)).then(if (menu.isEmpty()) Modifier else Modifier.clickable(role = Role.Button, onClick = act))
+        Row((if (stretch) Modifier.fillMaxWidth() else Modifier)
+            .background(if (p.isEInk) Color.Transparent else p.mantle, shape)
+            .border(1.dp, p.border.soft(if (p.isEInk) 1f else 0.75f), shape)
+            .clip(shape)
+            .then(if (menu.isEmpty()) Modifier else Modifier.clickable(role = Role.Button, onClick = act))
             .clearAndSetSemantics { contentDescription = "Showing: $say"; if (menu.isNotEmpty()) { role = Role.Button; onClick { act(); true } } }
-            .heightIn(min = 38.dp).padding(horizontal = 11.dp), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) {
+            .heightIn(min = 38.dp).padding(horizontal = 13.dp), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) {
             if (icon.isNotEmpty()) Icon(icon, p.text, 16)
             Say(label, 14f, p.text, Modifier.weight(1f, stretch), FontWeight.Medium, lines = 1)
-            if (menu.isNotEmpty()) Icon("down", p.muted, 13)
+            if (menu.isNotEmpty()) Icon("down", p.accentText, 13)
         }
         Choices(menu, open || wanted && menu.isNotEmpty(), x) { open = false; x.menu = "" }
     }

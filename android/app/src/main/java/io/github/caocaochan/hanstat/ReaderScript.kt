@@ -107,10 +107,12 @@ internal fun ReaderScriptSection(
             )
         }
         if (target == ScriptTarget.TRADITIONAL) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = !official, onClick = { onOfficial(false) }, label = { Text("台 秘 了解") })
-                FilterChip(selected = official, onClick = { onOfficial(true) }, label = { Text("臺 祕 瞭解") })
-            }
+            YeduSegmentedControl(
+                options = listOf(false, true),
+                selectedOption = official,
+                label = { if (it) "臺 祕 瞭解" else "台 秘 了解" },
+                onSelect = onOfficial,
+            )
         }
     }
 }

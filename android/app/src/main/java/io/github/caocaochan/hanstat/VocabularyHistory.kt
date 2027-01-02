@@ -12,8 +12,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.layout.onPlaced
-import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -172,23 +170,15 @@ internal fun VocabularyHistoryRow(row: JSONObject, host: RowHost) {
         }
         val buttons = row.objects("buttons").filter { it.optString("action") != "scan" }
         // The section switcher stays one line, so the page starts high up.
-        if (row.optBoolean("nav")) {
-            val scroll = rememberScrollState()
-            // The chosen one is never out of sight.
-            var chosen by remember { mutableStateOf(0 to 0) }
-            LaunchedEffect(chosen, scroll.viewportSize, scroll.maxValue) {
-                val (from, to) = chosen
-                if (from < scroll.value || to > scroll.value + scroll.viewportSize) scroll.scrollTo(to - scroll.viewportSize * 3 / 4)
-            }
-            Row(Modifier.horizontalScroll(scroll), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                buttons.forEach { b ->
-                    val on = b.optBoolean("on")
-                    FilterChip(on, { activate(b) }, label = { Text(b.getString("label")) }, modifier = if (!on) Modifier else Modifier.onPlaced {
-                        val x = it.positionInParent().x.toInt()
-                        chosen = x to x + it.size.width
-                    })
-                }
-            }
+        if (row.optBoolean("nav") && buttons.isNotEmpty()) {
+            val active = buttons.firstOrNull { it.optBoolean("on") } ?: buttons.first()
+            YeduTabRow(
+                tabs = buttons,
+                selectedTab = active,
+                label = { it.getString("label") },
+                onSelect = { activate(it) },
+                scrollable = true,
+            )
         }
         else if (buttons.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             buttons.forEachIndexed { index, b ->

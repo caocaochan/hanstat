@@ -15,7 +15,6 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
@@ -430,12 +429,12 @@ private fun PageSheet(web: OpenWeb, time: ComicTime, onFull: () -> Unit, onStart
         inner = Modifier.padding(horizontal = 20.dp).padding(bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Text("Language of the page", color = p.muted, style = MaterialTheme.typography.labelLarge)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            BookLanguage.languageGroups.forEach {
-                FilterChip(it.dictCode == web.language.dictCode, { web.choose(it); onDone() }, { Text(it.groupLabel) })
-            }
-        }
+        YeduKeyedDropdown(
+            label = "Language of the page",
+            items = BookLanguage.languageGroups.map { it to it.groupLabel },
+            selectedKey = BookLanguage.languageGroups.firstOrNull { it.dictCode == web.language.dictCode } ?: web.language,
+            onSelect = { web.choose(it); onDone() },
+        )
         HorizontalDivider(Modifier.padding(vertical = 6.dp), color = p.border)
         ComicTimeRow(time)
         SheetRow("Load again", Glyph.Refresh) { web.reload(); onDone() }

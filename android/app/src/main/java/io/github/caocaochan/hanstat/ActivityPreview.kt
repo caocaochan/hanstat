@@ -297,20 +297,19 @@ internal fun ActivityPreview(
     val speedChars = totalReadChars + if (speedAudio) totalAudioChars else 0
     val periodSpeed = if (speedSeconds >= 60.0 && speedChars > 0) ((speedChars * 60.0) / speedSeconds).toInt() else null
     PreviewPanel {
-        // Metric and period on tidy single-line scrollable rows (language lives in the Top App Bar).
-        ChipRow(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            ActivityChartMetric.entries.forEach { option ->
-                val label = if (option == ActivityChartMetric.Characters) {
+        // Metric segmented control and single-line scrollable period row (language lives in the Top App Bar).
+        YeduSegmentedControl(
+            options = ActivityChartMetric.entries,
+            selectedOption = metric,
+            label = { option ->
+                if (option == ActivityChartMetric.Characters) {
                     language.countUnitPlural.replaceFirstChar { it.uppercase() }
                 } else {
                     option.label
                 }
-                FilterChip(metric == option, { metric = option }, { Text(label, maxLines = 1) })
-            }
-        }
+            },
+            onSelect = { metric = it },
+        )
         ChipRow(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),

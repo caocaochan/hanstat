@@ -482,24 +482,27 @@ private fun RealBookAnalysisScreen(
         }
     }
 
-    PagedLazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(22.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                AnalysisTab.entries.filter {
-                    (it != AnalysisTab.Grammar || report?.lang == "ko") && (it != AnalysisTab.Characters || !effectiveBookLang.isLatin)
-                }.forEach { option ->
-                    FilterChip(tab == option, { tab = option; query = "" }, { Text(option.title) })
-                }
+    val availableTabs = remember(report?.lang, effectiveBookLang) {
+        AnalysisTab.entries.filter {
+            (it != AnalysisTab.Grammar || report?.lang == "ko") && (it != AnalysisTab.Characters || !effectiveBookLang.isLatin)
+        }
+    }
+    Column(Modifier.fillMaxSize()) {
+        YeduTabRow(
+            tabs = availableTabs,
+            selectedTab = tab,
+            label = { it.title },
+            onSelect = { tab = it; query = "" },
+        )
+        PagedLazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 22.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (current == null) {
+                item { Text("Analyzing ${book.title}…", color = p.muted) }
+                return@PagedLazyColumn
             }
-        }
-        if (current == null) {
-            item { Text("Analyzing ${book.title}…", color = p.muted) }
-            return@PagedLazyColumn
-        }
         val reportLang = BookLanguage.fromTag(current.lang)
                 val isKorean = reportLang == BookLanguage.Korean
                 val isJapanese = reportLang == BookLanguage.Japanese
@@ -859,7 +862,7 @@ private fun RealBookAnalysisScreen(
                 val matches = filteredWords
                 item { AnalysisSearch("Search ${formatCount(indexedWords.size)} words", query, { query = it }) }
                 item {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    ChipRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         AnalysisWordFilter.entries.forEach { option ->
                             FilterChip(wordFilter == option, { wordFilter = option }, { Text(option.label, maxLines = 1) })
                         }
@@ -1134,6 +1137,7 @@ private fun RealBookAnalysisScreen(
             }
         }
     }
+    }
 
     if (optionsOpen) {
         YeduSheet(close = { optionsOpen = false }, color = LocalYedu.current.base) {
@@ -1157,20 +1161,16 @@ private fun RealBookAnalysisScreen(
                 if (bookIsChinese) {
                     Text("Chinese segmenter (this book)", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
                     val segChoices = listOf(null to "Auto", "ltp" to "LTP", "jieba" to "Jieba")
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                        segChoices.forEach { (key, label) ->
-                            val enabled = key != "ltp" || ltpReady
-                            FilterChip(
-                                selected = segmenterOverride == key,
-                                onClick = {
-                                    segmenterOverride = key
-                                    persistOverrides(nextSeg = key)
-                                },
-                                label = { Text(label) },
-                                enabled = enabled,
-                            )
-                        }
-                    }
+                    YeduSegmentedControl(
+                        options = segChoices,
+                        selectedOption = segChoices.firstOrNull { it.first == segmenterOverride } ?: segChoices.first(),
+                        label = { it.second },
+                        onSelect = { (key, _) ->
+                            segmenterOverride = key
+                            persistOverrides(nextSeg = key)
+                        },
+                        itemEnabled = { (key, _) -> key != "ltp" || ltpReady },
+                    )
                     if (!ltpReady) {
                         Text(
                             "Download the LTP model in Settings › Storage & models to enable per-book LTP override.",
@@ -1180,25 +1180,23 @@ private fun RealBookAnalysisScreen(
                     }
                 }
                 if (imported.format == ImportFormat.TXT) {
-                    Text("Text encoding (TXT)", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                        ImportEncoding.entries.forEach { enc ->
-                            val selected = (encodingOverride == null && enc == ImportEncoding.Auto) ||
-                                encodingOverride.equals(enc.wire, ignoreCase = true)
-                            FilterChip(
-                                selected = selected,
-                                onClick = {
-                                    val nextWire = if (enc == ImportEncoding.Auto) null else enc.wire
-                                    encodingOverride = nextWire
-                                    persistOverrides(nextEnc = nextWire)
-                                    if (imported.options.encoding != enc) {
-                                        offlineLibrary.update(imported, imported.options.copy(encoding = enc))
-                                    }
-                                },
-                                label = { Text(if (enc == ImportEncoding.Auto) "Auto" else enc.label) },
-                            )
-                        }
-                    }
+                    val selectedEnc = ImportEncoding.entries.firstOrNull {
+                        (encodingOverride == null && it == ImportEncoding.Auto) ||
+                            encodingOverride.equals(it.wire, ignoreCase = true)
+                    } ?: ImportEncoding.Auto
+                    YeduKeyedDropdown(
+                        label = "Text encoding (TXT)",
+                        items = ImportEncoding.entries.map { it to if (it == ImportEncoding.Auto) "Auto" else it.label },
+                        selectedKey = selectedEnc,
+                        onSelect = { enc ->
+                            val nextWire = if (enc == ImportEncoding.Auto) null else enc.wire
+                            encodingOverride = nextWire
+                            persistOverrides(nextEnc = nextWire)
+                            if (imported.options.encoding != enc) {
+                                offlineLibrary.update(imported, imported.options.copy(encoding = enc))
+                            }
+                        },
+                    )
                 }
                 Text(
                     "Language, segmenter, and excluded-section choices are saved for this book.",
@@ -1297,16 +1295,8 @@ private fun RealBookAnalysisScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 SectionHeading("Book report card preview", "Close") { pngPreviewOpen = false }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    BookReportMode.entries.forEach { m ->
-                        FilterChip(selected = pngMode == m, onClick = { pngMode = m }, label = { Text(m.label) })
-                    }
-                }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    BookReportTheme.entries.forEach { t ->
-                        FilterChip(selected = pngTheme == t, onClick = { pngTheme = t }, label = { Text(t.label) })
-                    }
-                }
+                YeduSegmentedControl(BookReportMode.entries, pngMode, { it.label }, { pngMode = it })
+                YeduSegmentedControl(BookReportTheme.entries, pngTheme, { it.label }, { pngTheme = it })
                 val bmp = previewBmp
                 if (bmp != null) {
                     androidx.compose.foundation.Image(
@@ -1783,22 +1773,25 @@ private fun SampleBookAnalysisScreen(
     val analysis = current
     val term = query.trim()
 
-    PagedLazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(22.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                AnalysisTab.entries.filter { it != AnalysisTab.Grammar && it != AnalysisTab.FromReading && it != AnalysisTab.Notes }.forEach { option ->
-                    FilterChip(tab == option, { tab = option; query = "" }, { Text(option.title) })
-                }
+    val sampleTabs = remember {
+        AnalysisTab.entries.filter { it != AnalysisTab.Grammar && it != AnalysisTab.FromReading && it != AnalysisTab.Notes }
+    }
+    Column(Modifier.fillMaxSize()) {
+        YeduTabRow(
+            tabs = sampleTabs,
+            selectedTab = tab,
+            label = { it.title },
+            onSelect = { tab = it; query = "" },
+        )
+        PagedLazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 22.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (analysis == null) {
+                item { Text("Preparing sample analysis…", color = p.muted) }
+                return@PagedLazyColumn
             }
-        }
-        if (analysis == null) {
-            item { Text("Preparing sample analysis…", color = p.muted) }
-            return@PagedLazyColumn
-        }
         when (tab) {
             AnalysisTab.Overview -> {
                 item { SectionHeading(book.title, "Analysis options") { optionsOpen = true } }
@@ -1870,6 +1863,7 @@ private fun SampleBookAnalysisScreen(
             AnalysisTab.Grammar, AnalysisTab.FromReading, AnalysisTab.Notes -> Unit
         }
     }
+    }
 
     if (optionsOpen) {
         YeduSheet(close = { optionsOpen = false }, color = LocalYedu.current.base) {
@@ -1931,8 +1925,12 @@ internal fun AnalysisSearch(label: String, text: String, onChange: (String) -> U
 internal fun AnalysisChoices(title: String, choices: List<String>, selected: String, onChange: (String) -> Unit) {
     if (BuildConfig.EREADER_BUILD) return EInkChoices(title, choices.map { it to it }, selected, onChoose = onChange)
     Text(title, style = MaterialTheme.typography.titleSmall)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-        choices.forEach { choice -> FilterChip(selected == choice, { onChange(choice) }, { Text(choice) }) }
+    if (choices.size in 2..4 && choices.maxOf { it.length } <= 28 && choices.sumOf { it.length } <= 58) {
+        YeduSegmentedControl(choices, selected, { it }, onChange)
+    } else {
+        ChipRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            choices.forEach { choice -> FilterChip(selected == choice, { onChange(choice) }, { Text(choice, maxLines = 1) }) }
+        }
     }
 }
 
