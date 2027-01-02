@@ -40,6 +40,8 @@ internal enum class ThemeFamily { Yedu, Catppuccin }
 internal enum class Appearance(val title: String, val fixed: ReaderTheme?) {
     YeduDay("Yedu Day", ReaderTheme.YeduDay),
     YeduNight("Yedu Night", ReaderTheme.YeduNight),
+    MatchaLinen("Matcha Linen", ReaderTheme.MatchaLinen),
+    ApricotTea("Apricot Tea", ReaderTheme.ApricotTea),
     Light("Catppuccin Latte", ReaderTheme.CatppuccinLatte),
     Frappe("Catppuccin Frappé", ReaderTheme.CatppuccinFrappe),
     Macchiato("Catppuccin Macchiato", ReaderTheme.CatppuccinMacchiato),
@@ -52,14 +54,12 @@ internal enum class Appearance(val title: String, val fixed: ReaderTheme?) {
         else -> if (systemDark) ReaderTheme.CatppuccinMocha else ReaderTheme.CatppuccinLatte
     }
 
-    fun palette(systemDark: Boolean): YeduPalette = when (readerTheme(systemDark)) {
-        ReaderTheme.YeduDay -> Wisteria
-        ReaderTheme.YeduNight -> HarvestMoon
+    fun palette(systemDark: Boolean): YeduPalette = when (val theme = readerTheme(systemDark)) {
         ReaderTheme.CatppuccinLatte -> Latte
         ReaderTheme.CatppuccinFrappe -> FrappePalette
         ReaderTheme.CatppuccinMacchiato -> MacchiatoPalette
         ReaderTheme.CatppuccinMocha -> Mocha
-        else -> error("Unknown app theme $name")
+        else -> checkNotNull(theme.yeduPalette) { "Unknown app theme $name" }
     }
 
     companion object {
@@ -184,12 +184,12 @@ internal val Latte = YeduPalette(
     words = listOf(Color(0xFFD20F39), Color(0xFF1E66F5), Color(0xFFDF8E1D), Color(0xFF179299), Color(0xFF327526)),
 )
 
-private fun yeduPalette(dark: Boolean): YeduPalette {
-    val p = io.github.caocaochan.hanstat.readerbridge.themeYeduPalette(dark)
+private fun yeduPalette(theme: ReaderTheme): YeduPalette {
+    val p = checkNotNull(io.github.caocaochan.hanstat.readerbridge.themeYeduPalette(checkNotNull(theme.id)))
     val c = p.reader.asColors()
     // Compose paints the window with base and raised cards with mantle.
     return YeduPalette(
-        family = ThemeFamily.Yedu, dark = dark, base = c.bar, mantle = c.page, crust = c.desk,
+        family = ThemeFamily.Yedu, dark = p.reader.dark, base = c.bar, mantle = c.page, crust = c.desk,
         surface = rgb(p.surface), border = rgb(p.border), text = c.text, muted = c.muted,
         accent = c.accent, onAccent = rgb(p.onAccent), accentInk = rgb(p.accentInk),
         mauve = c.accent, gradientEnd = rgb(p.gradientEnd),
@@ -199,8 +199,20 @@ private fun yeduPalette(dark: Boolean): YeduPalette {
     )
 }
 
-internal val Wisteria by lazy { yeduPalette(false) }
-internal val HarvestMoon by lazy { yeduPalette(true) }
+internal val Wisteria by lazy { yeduPalette(ReaderTheme.YeduDay) }
+internal val HarvestMoon by lazy { yeduPalette(ReaderTheme.YeduNight) }
+private val MatchaLinenPalette by lazy { yeduPalette(ReaderTheme.MatchaLinen) }
+private val ApricotTeaPalette by lazy { yeduPalette(ReaderTheme.ApricotTea) }
+
+internal val ReaderTheme.yeduPalette: YeduPalette?
+    get() = when (this) {
+        ReaderTheme.YeduDay -> Wisteria
+        ReaderTheme.YeduNight -> HarvestMoon
+        ReaderTheme.MatchaLinen -> MatchaLinenPalette
+        ReaderTheme.ApricotTea -> ApricotTeaPalette
+        else -> null
+    }
+
 internal val LocalReducedMotion = staticCompositionLocalOf { androidx.compose.runtime.mutableStateOf(false) }
 internal val LocalYedu = staticCompositionLocalOf { Mocha }
 internal val LocalBaseDensity = staticCompositionLocalOf { Density(1f, 1f) }

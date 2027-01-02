@@ -10,8 +10,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.core.view.WindowCompat
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.caocaochan.hanstat.readerbridge.SeasonStage
 import io.github.caocaochan.hanstat.readerbridge.mascotHat
@@ -95,6 +97,14 @@ class SeasonalEffectsTest {
                     seasonDay = LocalDate.parse(day)
                     if (!app) activity.setContent {
                         YeduTheme(theme) {
+                            // Replacing MainActivity's content also replaces its system bar setup.
+                            val dark = LocalYedu.current.dark
+                            SideEffect {
+                                WindowCompat.getInsetsController(activity.window, activity.window.decorView).apply {
+                                    isAppearanceLightStatusBars = !dark
+                                    isAppearanceLightNavigationBars = !dark
+                                }
+                            }
                             val motion = LocalYeduMotion.current
                             CompositionLocalProvider(
                                 LocalSeason provides season,

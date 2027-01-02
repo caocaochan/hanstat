@@ -13,7 +13,7 @@ fn read(rel: &str) -> String {
 
 #[test]
 fn android_reader_themes_match_desktop() {
-    assert_eq!(READER_THEMES.len(), 19, "shared theme count");
+    assert_eq!(READER_THEMES.len(), 21, "shared theme count");
     let text = read("android/app/src/main/java/io/github/caocaochan/hanstat/ReaderAppearance.kt");
     let start = text
         .find("internal enum class ReaderTheme(")

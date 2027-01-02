@@ -1573,6 +1573,8 @@ private fun WizardPersonalizeBody(
             ReaderTheme.FollowApp,
             ReaderTheme.YeduDay,
             ReaderTheme.YeduNight,
+            ReaderTheme.MatchaLinen,
+            ReaderTheme.ApricotTea,
             ReaderTheme.Paper,
             ReaderTheme.Ecru,
             ReaderTheme.SolarizedLight,

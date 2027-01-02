@@ -2773,6 +2773,8 @@ fn render_step_personalize(
     let featured_ids = [
         "yedu-day",
         "yedu-night",
+        "matcha-linen",
+        "apricot-tea",
         "paper",
         "ecru",
         "solarized-light",

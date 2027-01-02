@@ -45,9 +45,14 @@ class YeduAppearanceTest {
         assertEquals("#6843ab", Wisteria.accent.toHex())
         assertEquals("#13192e", HarvestMoon.base.toHex())
         assertEquals("#fadc95", HarvestMoon.accent.toHex())
-        for (app in listOf(Wisteria, HarvestMoon)) {
-            val theme = Appearance.YeduSystem.readerTheme(app.dark)
+        assertEquals("#5f7054", Appearance.MatchaLinen.palette(true).accent.toHex())
+        assertEquals("#885c49", Appearance.ApricotTea.palette(true).accent.toHex())
+        for (option in listOf(Appearance.YeduDay, Appearance.YeduNight, Appearance.MatchaLinen, Appearance.ApricotTea)) {
+            val app = option.palette(false)
+            val theme = option.readerTheme(false)
             val reader = theme.palette(Mocha)
+            assertEquals(theme.colors!!.bar, app.base)
+            assertEquals(theme.colors!!.desk, app.crust)
             assertEquals(theme.colors!!.page, reader.base)
             assertEquals(theme.colors!!.ink, reader.bodyInk)
             assertEquals(theme.colors!!.words, app.wordColors)

@@ -4,7 +4,7 @@
 use gpui::{BoxShadow, Hsla, Pixels, Rgba, hsla, point, px, rgb, rgba};
 use hanstat::anki::Difficulty;
 use hanstat::settings::Theme;
-use hanstat_reading_core::theme::{CatppuccinDark, yedu_palette};
+use hanstat_reading_core::theme::{CatppuccinDark, YeduPalette, yedu_palette};
 
 /// Convert a 24-bit hex literal (`0xRRGGBB`) to GPUI `Hsla`.
 pub fn hex(v: u32) -> Hsla {
@@ -256,15 +256,17 @@ impl YeduTheme {
             Theme::Dark => Self::mocha(),
             Theme::Frappe => Self::catppuccin_dark(CatppuccinDark::Frappe),
             Theme::Macchiato => Self::catppuccin_dark(CatppuccinDark::Macchiato),
-            Theme::YeduDay => Self::yedu(false),
-            Theme::YeduNight => Self::yedu(true),
+            Theme::YeduDay | Theme::YeduNight | Theme::MatchaLinen | Theme::ApricotTea => {
+                let id = mode.palette_id(system_dark);
+                Self::yedu(yedu_palette(id).expect("built-in app palette"))
+            }
             Theme::System | Theme::YeduSystem => unreachable!(),
         }
     }
 
-    fn yedu(dark: bool) -> Self {
-        let p = yedu_palette(dark);
+    fn yedu(p: &YeduPalette) -> Self {
         let r = p.reader;
+        let dark = r.dark;
         let crust = hex(r.desk);
         let base = hex(r.page);
         let surface0 = hex(p.surface);
@@ -337,8 +339,8 @@ impl YeduTheme {
     /// drawers, and popovers) automatically follows light/dark Reader themes
     /// like Ecru, Paper, Solarized Light, Nord, Tokyo Night, and Gruvbox Dark.
     pub fn for_reader_theme(rth: &ReaderTheme, ui_scale: f32) -> Self {
-        if rth.id == yedu_palette(rth.dark).reader.id {
-            return Self::yedu(rth.dark).with_scale(ui_scale);
+        if let Some(p) = yedu_palette(rth.id) {
+            return Self::yedu(p).with_scale(ui_scale);
         }
         let mut t = Self::for_dark(rth.dark).with_scale(ui_scale);
         let desk = rth.desk();

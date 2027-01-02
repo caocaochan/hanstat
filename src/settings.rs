@@ -263,6 +263,8 @@ pub enum Theme {
     Macchiato,
     YeduDay,
     YeduNight,
+    MatchaLinen,
+    ApricotTea,
     #[default]
     YeduSystem,
 }
@@ -273,9 +275,11 @@ impl Theme {
         Self::System
     }
 
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::YeduDay,
         Self::YeduNight,
+        Self::MatchaLinen,
+        Self::ApricotTea,
         Self::Light,
         Self::Frappe,
         Self::Macchiato,
@@ -288,6 +292,8 @@ impl Theme {
         match self {
             Self::YeduDay => "Yedu Day",
             Self::YeduNight => "Yedu Night",
+            Self::MatchaLinen => "Matcha Linen",
+            Self::ApricotTea => "Apricot Tea",
             Self::Light => "Catppuccin Latte",
             Self::Frappe => "Catppuccin Frappé",
             Self::Macchiato => "Catppuccin Macchiato",
@@ -308,7 +314,10 @@ impl Theme {
     }
 
     pub fn is_dark(self, system_dark: bool) -> bool {
-        !matches!(self.resolve(system_dark), Self::Light | Self::YeduDay)
+        !matches!(
+            self.resolve(system_dark),
+            Self::Light | Self::YeduDay | Self::MatchaLinen | Self::ApricotTea
+        )
     }
 
     pub fn palette_id(self, system_dark: bool) -> &'static str {
@@ -319,6 +328,8 @@ impl Theme {
             Self::Frappe => CatppuccinDark::Frappe.id(),
             Self::YeduDay => "yedu-day",
             Self::YeduNight => "yedu-night",
+            Self::MatchaLinen => "matcha-linen",
+            Self::ApricotTea => "apricot-tea",
             Self::System | Self::YeduSystem => unreachable!(),
         }
     }

@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- **Matcha Linen and Apricot Tea** are two new light themes on desktop and Android. Choose either for the app, the reader or both.
+
 ## [2027.01.02.01] - 2027-01-02
 
 Your Library is analysed again once after this update.

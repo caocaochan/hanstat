@@ -6087,7 +6087,7 @@ pub fn render_custom_theme_modal(
         );
     }
 
-    // Start-from preset row (all 19 built-in themes)
+    // Start-from preset row (all built-in themes)
     let mut base_row = div().flex().flex_wrap().gap(px(5.0));
     for (bi, t) in READER_THEMES.iter().enumerate() {
         base_row = base_row.child(

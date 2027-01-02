@@ -8439,6 +8439,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             Appearance.YeduSystem -> "yedu_system"
             Appearance.YeduDay -> "yedu_day"
             Appearance.YeduNight -> "yedu_night"
+            Appearance.MatchaLinen -> "matcha_linen"
+            Appearance.ApricotTea -> "apricot_tea"
             Appearance.System -> "system"
             Appearance.Light -> "light"
             Appearance.Dark -> "dark"
@@ -8469,6 +8471,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             "yedu_system" -> Appearance.YeduSystem
             "yedu_day" -> Appearance.YeduDay
             "yedu_night" -> Appearance.YeduNight
+            "matcha_linen" -> Appearance.MatchaLinen
+            "apricot_tea" -> Appearance.ApricotTea
             "system" -> Appearance.System
             "light" -> Appearance.Light
             "dark" -> Appearance.Dark

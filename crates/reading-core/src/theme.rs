@@ -53,8 +53,8 @@ const fn make_theme(
     }
 }
 
-/// Wisteria and Harvest Moon share their paper, typography and semantic colours
-/// with the reader. Both front ends consume these same sRGB values.
+/// App palettes that share paper, typography and semantic colours with the
+/// reader. Both front ends consume these same sRGB values.
 pub struct YeduPalette {
     pub reader: ReaderTheme,
     pub surface: u32,
@@ -125,8 +125,68 @@ pub const YEDU_NIGHT: YeduPalette = YeduPalette {
     yellow_ink: 0xfadc95,
 };
 
-pub fn yedu_palette(dark: bool) -> &'static YeduPalette {
-    if dark { &YEDU_NIGHT } else { &YEDU_DAY }
+pub const MATCHA_LINEN: YeduPalette = YeduPalette {
+    reader: ReaderTheme {
+        id: "matcha-linen",
+        name: "Matcha Linen",
+        dark: false,
+        page: 0xf9f8f1,
+        desk: 0xe3e6d9,
+        bar: 0xeff0e7,
+        ink: 0x40423a,
+        text: 0x40423a,
+        subtle: 0x595e51,
+        muted: 0x686d60,
+        accent: 0x5f7054,
+        yellow: 0xb49752,
+        cyan: 0x608984,
+        red: 0x994755,
+        orange: 0xbb9375,
+        words: [0x994755, 0x465e78, 0xb49752, 0x608984, 0x4d6b40],
+    },
+    surface: 0xdde4d1,
+    border: 0xd8dbcd,
+    accent_ink: 0x485a40,
+    on_accent: 0xfffdf7,
+    gradient_end: 0xa6b196,
+    teal_ink: 0x3c665e,
+    peach_ink: 0x865042,
+    yellow_ink: 0x815a27,
+};
+
+pub const APRICOT_TEA: YeduPalette = YeduPalette {
+    reader: ReaderTheme {
+        id: "apricot-tea",
+        name: "Apricot Tea",
+        dark: false,
+        page: 0xfcf7f1,
+        desk: 0xece0d7,
+        bar: 0xf4ebe4,
+        ink: 0x473e39,
+        text: 0x473e39,
+        subtle: 0x69594f,
+        muted: 0x79675e,
+        accent: 0x885c49,
+        yellow: 0xac946b,
+        cyan: 0x648888,
+        red: 0x984757,
+        orange: 0xc98e6d,
+        words: [0x984757, 0x515e7b, 0xac946b, 0x648888, 0x52683f],
+    },
+    surface: 0xeed8cb,
+    border: 0xe7d7ca,
+    accent_ink: 0x734835,
+    on_accent: 0xfffdf8,
+    gradient_end: 0xcca38e,
+    teal_ink: 0x3e6264,
+    peach_ink: 0x84522b,
+    yellow_ink: 0x795926,
+};
+
+pub fn yedu_palette(id: &str) -> Option<&'static YeduPalette> {
+    [&YEDU_DAY, &YEDU_NIGHT, &MATCHA_LINEN, &APRICOT_TEA]
+        .into_iter()
+        .find(|p| p.reader.id == id)
 }
 
 #[rustfmt::skip]
@@ -157,6 +217,8 @@ pub const READER_THEMES: &[ReaderTheme] = &[
         0x928374, 0x076678, 0xd79921, 0x689d6a, 0x9d0006, 0xaf3a03,
     ], [0x9d0006, 0x076678, 0xd79921, 0x689d6a, 0x79740e]),
     YEDU_DAY.reader,
+    MATCHA_LINEN.reader,
+    APRICOT_TEA.reader,
     // Dark themes
     YEDU_NIGHT.reader,
     make_theme("paper-dark", "Paper (dark)", true, [
@@ -659,7 +721,7 @@ mod tests {
 
     #[test]
     fn built_in_themes_match_dark_classification_and_alias() {
-        assert_eq!(READER_THEMES.len(), 19);
+        assert_eq!(READER_THEMES.len(), 21);
         for t in READER_THEMES {
             assert_eq!(
                 is_dark_surface(t.page),
@@ -684,11 +746,11 @@ mod tests {
 
     #[test]
     fn yedu_ui_contrast_and_reader_identity() {
-        for dark in [false, true] {
-            let p = yedu_palette(dark);
+        for id in ["yedu-day", "yedu-night", "matcha-linen", "apricot-tea"] {
+            let p = yedu_palette(id).unwrap();
             let r = p.reader;
             assert_eq!(reader_theme_by_id_opt(r.id), Some(&r));
-            assert_eq!(r.dark, dark);
+            assert_eq!(r.dark, id == "yedu-night");
             assert!(contrast_ratio(r.accent, p.on_accent) >= 4.5);
             for bg in [r.page, r.bar] {
                 for fg in [

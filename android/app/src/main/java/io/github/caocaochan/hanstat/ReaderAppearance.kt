@@ -237,6 +237,8 @@ internal enum class ReaderTheme(
     RosePineDawn("Rosé Pine Dawn", "rose-pine-dawn", false),
     GruvboxLight("Gruvbox Light", "gruvbox-light", false),
     YeduDay("Yedu Day", "yedu-day", false),
+    MatchaLinen("Matcha Linen", "matcha-linen", false),
+    ApricotTea("Apricot Tea", "apricot-tea", false),
     YeduNight("Yedu Night", "yedu-night", true),
     DarkPaper("Paper (dark)", "paper-dark", true),
     SolarizedDark("Solarized Dark", "solarized-dark", true),
@@ -900,12 +902,7 @@ internal fun ReaderTheme.palette(
     ink: String = "#302723",
     customColors: CustomReaderColors? = null,
 ): YeduPalette {
-    val palette = when (this) {
-        ReaderTheme.FollowApp -> app
-        ReaderTheme.YeduDay -> Wisteria
-        ReaderTheme.YeduNight -> HarvestMoon
-        else -> null
-    }
+    val palette = if (this == ReaderTheme.FollowApp) app else yeduPalette
     if (palette != null) {
         return if (palette.family == ThemeFamily.Yedu) palette.copy(base = palette.mantle) else palette
     }

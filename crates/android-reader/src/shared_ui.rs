@@ -52,9 +52,9 @@ pub struct SharedYeduPalette {
 }
 
 #[uniffi::export]
-pub fn theme_yedu_palette(dark: bool) -> SharedYeduPalette {
-    let p = theme::yedu_palette(dark);
-    SharedYeduPalette {
+pub fn theme_yedu_palette(id: String) -> Option<SharedYeduPalette> {
+    let p = theme::yedu_palette(&id)?;
+    Some(SharedYeduPalette {
         reader: to_shared_theme(&p.reader),
         surface: p.surface,
         border: p.border,
@@ -64,7 +64,7 @@ pub fn theme_yedu_palette(dark: bool) -> SharedYeduPalette {
         teal_ink: p.teal_ink,
         peach_ink: p.peach_ink,
         yellow_ink: p.yellow_ink,
-    }
+    })
 }
 
 #[uniffi::export]

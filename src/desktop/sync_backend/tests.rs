@@ -768,6 +768,25 @@ fn vn_pictures_of_other_devices_join_the_own_ones() {
 }
 
 #[test]
+fn app_theme_sync_keeps_fixed_light_palettes_distinct() {
+    use hanstat::settings::{Settings, Theme};
+    let mut here = Settings::default();
+    for (theme, wire) in [
+        (Theme::MatchaLinen, "matcha_linen"),
+        (Theme::ApricotTea, "apricot_tea"),
+    ] {
+        let there = Settings {
+            theme,
+            ..Settings::default()
+        };
+        let sent = export_desktop_app_appearance(&there, 5);
+        assert_eq!(sent.app_theme, wire);
+        assert!(apply_desktop_app_appearance(&mut here, &sent));
+        assert_eq!(here.theme, theme);
+    }
+}
+
+#[test]
 fn mascot_place_travels_in_tenths_and_stays_if_it_is_the_same() {
     let mut there = hanstat::settings::Settings {
         mascot_pos: Some([0.31, 1.0]),

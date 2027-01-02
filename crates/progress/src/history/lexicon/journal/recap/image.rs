@@ -6,9 +6,11 @@ use super::*;
 const WIDTH: i32 = 1080;
 const HEIGHT: i32 = 1350;
 const EDGE: i32 = 72;
-pub(super) const THEMES: [(&str, &str); 6] = [
+pub(super) const THEMES: [(&str, &str); 8] = [
     ("Night", "yedu-night"),
     ("Day", "yedu-day"),
+    ("Matcha Linen", "matcha-linen"),
+    ("Apricot Tea", "apricot-tea"),
     ("Latte", "catppuccin-latte"),
     ("Frappé", "catppuccin-frappe"),
     ("Macchiato", "catppuccin-macchiato"),
