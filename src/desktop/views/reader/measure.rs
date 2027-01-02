@@ -25,6 +25,7 @@ pub(crate) struct ParaSetter {
     knowledge: Option<Arc<hanstat::anki::Knowledge>>,
     lang: Lang,
     ko_indent: hanstat_reading_core::typeset::KoIndent,
+    no_paragraph_indent: bool,
 }
 
 impl ParaSetter {
@@ -88,6 +89,7 @@ impl ParaSetter {
             knowledge: app.knowledge_of(open.lang).cloned(),
             lang: open.lang,
             ko_indent: app.reader_prefs.ko_indent,
+            no_paragraph_indent: app.reader_prefs.no_paragraph_indent,
         }
     }
 
@@ -103,6 +105,7 @@ impl ParaSetter {
         self.show_ruby.hash(&mut h);
         (self.furigana as u8).hash(&mut h);
         (self.ko_indent as u8).hash(&mut h);
+        self.no_paragraph_indent.hash(&mut h);
         h.finish()
     }
 
@@ -220,6 +223,11 @@ impl ParaSetter {
         };
         let size = self.para_font_size(chapter, idx);
         let raw = em * size + lay.indent_pct * avail_w;
+        let raw = if self.no_paragraph_indent && raw > 0.0 {
+            0.0
+        } else {
+            raw
+        };
         let left_room = (lay.start_em * size + lay.start_pct * avail_w).max(0.0);
         raw.max(-left_room)
     }

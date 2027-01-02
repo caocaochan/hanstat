@@ -228,6 +228,7 @@ internal fun EInkAppearanceTabs(
         if (!layout.bookDefaultParagraphSpacing) {
             EInkStepper("Paragraph spacing", layout.effectiveParagraphSpacing, 0f..2f, 0.05f, { "${two(it)} em" }) { onLayout(layout.copy(paragraphSpacing = it)) }
         }
+        EInkToggleRow("Remove paragraph indent", null, layout.noParagraphIndent) { onLayout(layout.copy(noParagraphIndent = it)) }
         EInkStepper("Side margins", layout.effectiveMarginH.toFloat(), 4f..64f, 1f, { "${it.roundToInt()} dp" }) { onLayout(layout.copy(marginH = it.roundToInt())) }
         EInkStepper("Top and bottom margins", layout.effectiveMarginV.toFloat(), 4f..48f, 1f, { "${it.roundToInt()} dp" }) { onLayout(layout.copy(marginV = it.roundToInt())) }
         // One step below the shortest line stands for no limit.

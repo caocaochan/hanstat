@@ -95,7 +95,7 @@ impl YeduApp {
         let chapter = &open.chapters[ch_idx];
         let measured = chapter.paragraphs.iter().map(String::len).sum::<usize>()
             <= crate::views::reader::measure::MEASURED_CHAPTER_BYTES;
-        let pages = Arc::new(paginate_chapter_with_ko_indent(
+        let pages = Arc::new(paginate_chapter_with_indent(
             chapter,
             open.lang,
             content_w,
@@ -104,6 +104,7 @@ impl YeduApp {
             line_height,
             self.reader_prefs.paragraph_spacing,
             self.reader_prefs.ko_indent,
+            self.reader_prefs.no_paragraph_indent,
             &mut |idx, width| {
                 measured
                     .then(|| setter.measure(chapter, idx, width, window, cx))

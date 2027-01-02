@@ -120,6 +120,7 @@ pub(super) struct VerticalTypo {
     pub(super) latin_gap: bool,
     pub(super) ko_breaks: crate::typography::KoBreaks,
     pub(super) ko_indent: hanstat_reading_core::typeset::KoIndent,
+    pub(super) no_paragraph_indent: bool,
     /// Advances of `' '..='~'` in thousandths of a cell (`row_step`), for
     /// Latin set sideways.
     pub(super) latin_adv: [u16; 95],
@@ -174,6 +175,7 @@ impl Default for VerticalTypo {
             latin_gap: true,
             ko_breaks: crate::typography::KoBreaks::Auto,
             ko_indent: hanstat_reading_core::typeset::KoIndent::None,
+            no_paragraph_indent: false,
             latin_adv: [500; 95],
             punct_room,
         }
@@ -200,6 +202,7 @@ impl VerticalTypo {
             latin_gap: app.reader_prefs.latin_gap,
             ko_breaks: app.reader_prefs.ko_breaks,
             ko_indent: app.reader_prefs.ko_indent,
+            no_paragraph_indent: app.reader_prefs.no_paragraph_indent,
             latin_adv,
             punct_room,
         }
@@ -820,12 +823,17 @@ pub(super) fn cached_vertical_columns(
                 let indent_f = if *spoiler {
                     0.0
                 } else {
-                    match lang {
+                    let raw = match lang {
                         Lang::Ja => chapter.ja_indent_em(*para_idx),
                         Lang::Ko => chapter.ko_indent_em(*para_idx, typo.ko_indent),
                         Lang::Zh => chapter.zh_indent_em(*para_idx),
                         l if l.is_latin() => lay.indent_em,
                         _ => lay.indent_em,
+                    };
+                    if typo.no_paragraph_indent && raw > 0.0 {
+                        0.0
+                    } else {
+                        raw
                     }
                 };
                 let indent = indent_f.round() as isize;

@@ -1368,6 +1368,19 @@ pub(super) fn render_settings_reader(
                     ),
                     th,
                 ))
+                .child(setting_row(
+                    "Remove paragraph indent",
+                    "Turn off first-line indentation on new paragraphs across all languages",
+                    toggle_switch("sr-no-para-indent", app.reader_prefs.no_paragraph_indent, th)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.reader_prefs.no_paragraph_indent =
+                                !this.reader_prefs.no_paragraph_indent;
+                            this.reader_pages_cache_key = None;
+                            this.save_reader_prefs();
+                            cx.notify();
+                        })),
+                    th,
+                ))
                 .child(
                     div()
                         .px(px(16.0))

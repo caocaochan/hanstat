@@ -190,6 +190,8 @@ pub struct PresetTypography {
     pub paragraph_spacing_hundredths: Option<u16>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub use_book_paragraph_spacing: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub no_paragraph_indent: bool,
     /// Horizontal margin scale × 100 (`20..=320`; 100 = Desktop 1.0× / Android 20 dp).
     #[serde(default = "default_margins")]
     pub margins_h_hundredths: u16,
@@ -223,6 +225,7 @@ impl Default for PresetTypography {
             line_spacing_hundredths: default_line_spacing(),
             paragraph_spacing_hundredths: None,
             use_book_paragraph_spacing: false,
+            no_paragraph_indent: false,
             margins_h_hundredths: default_margins(),
             margins_v_hundredths: default_margins(),
             max_line_width: None,
@@ -566,6 +569,7 @@ pub fn preset_matches_snapshot(
         && pt.line_spacing_hundredths == at.line_spacing_hundredths
         && pt.paragraph_spacing_hundredths == at.paragraph_spacing_hundredths
         && pt.use_book_paragraph_spacing == at.use_book_paragraph_spacing
+        && pt.no_paragraph_indent == at.no_paragraph_indent
         && margins_close
         && pt.max_line_width == at.max_line_width
         && pt.show_ruby == at.show_ruby
@@ -660,6 +664,7 @@ mod tests {
                 line_spacing_hundredths: 180,
                 paragraph_spacing_hundredths: Some(60),
                 use_book_paragraph_spacing: false,
+                no_paragraph_indent: false,
                 margins_h_hundredths: 110,
                 margins_v_hundredths: 100,
                 max_line_width: Some(780),
@@ -757,6 +762,12 @@ mod tests {
 
         // Changing font size marks it modified everywhere.
         active.typography.font_size = 24;
+        assert!(!preset_matches_snapshot(&p, &active, false));
+        assert!(!preset_matches_snapshot(&p, &active, true));
+
+        // Toggling no_paragraph_indent marks it modified everywhere.
+        active.typography.font_size = p.typography.font_size;
+        active.typography.no_paragraph_indent = true;
         assert!(!preset_matches_snapshot(&p, &active, false));
         assert!(!preset_matches_snapshot(&p, &active, true));
     }

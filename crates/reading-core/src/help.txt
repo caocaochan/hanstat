@@ -579,6 +579,7 @@ D:-|Mouse wheel turns pages|Use wheel steps for page navigation.
 -|Optical margin alignment|Let punctuation hang at the edge for visually aligned lines.
 -|Squeeze adjacent punctuation|Reduce excess space between neighboring punctuation marks.
 -|Space around Latin letters & digits|Adjust spacing where Latin and East Asian text meet.
+-|Remove paragraph indent|Turn off first-line indentation on new paragraphs across all languages.
 -|Korean paragraph indent|Set the first-line indentation for Korean paragraphs.
 #Dictionaries
 dictionary|Popup & display|Choose the lookup trigger, language and which information appears in each entry.|On desktop No key, Alt, Ctrl or Shift selects the lookup modifier.

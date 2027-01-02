@@ -7874,6 +7874,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             .put("ko_indent", current.layout.koIndent != KoreanParagraphIndent.None)
             .put("ko_indent_mode", koIndentWire)
             .put("show_ruby", current.layout.showRuby)
+            .put("no_paragraph_indent", current.layout.noParagraphIndent)
             .put("highlight_underline", hlUnderline)
             .put("highlight_statuses", hlStatuses)
             .put("quote", quoteJson)
@@ -7908,6 +7909,13 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             val sr = incoming.optBoolean("show_ruby", true)
             if (rPrefs.getBoolean("default_ruby", true) != sr) {
                 editor.putBoolean("default_ruby", sr)
+                changed = true
+            }
+        }
+        if (incoming.has("no_paragraph_indent")) {
+            val ni = incoming.optBoolean("no_paragraph_indent", false)
+            if (rPrefs.getBoolean("default_no_paragraph_indent", false) != ni) {
+                editor.putBoolean("default_no_paragraph_indent", ni)
                 changed = true
             }
         }

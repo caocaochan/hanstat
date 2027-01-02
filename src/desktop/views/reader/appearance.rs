@@ -603,6 +603,32 @@ pub(super) fn render_aa_popover(
                             div()
                                 .text_size(gpui::rems(12.5 / 16.0))
                                 .text_color(rth.text())
+                                .child("Remove paragraph indent"),
+                        )
+                        .child(
+                            toggle_switch(
+                                "aa-no-para-indent",
+                                app.reader_prefs.no_paragraph_indent,
+                                app_th,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.reader_prefs.no_paragraph_indent =
+                                    !this.reader_prefs.no_paragraph_indent;
+                                this.reader_pages_cache_key = None;
+                                this.save_reader_prefs();
+                                cx.notify();
+                            })),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(gpui::rems(12.5 / 16.0))
+                                .text_color(rth.text())
                                 .child("Margins (×)"),
                         )
                         .child(

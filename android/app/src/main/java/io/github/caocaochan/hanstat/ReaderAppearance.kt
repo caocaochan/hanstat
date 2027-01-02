@@ -141,6 +141,8 @@ internal data class ReaderLayout(
     val latinOpticalMargins: Boolean = true,
     /** Force 2-page spread even below the 720 dp automatic threshold. */
     val forceSpread: Boolean = false,
+    /** Suppress positive first-line paragraph indents across all scripts. */
+    val noParagraphIndent: Boolean = false,
 ) {
     val effectiveLineSpacing: Float get() = lineSpacing.coerceIn(1.2f, 2.6f)
     val bookDefaultParagraphSpacing: Boolean get() = paragraphSpacing < 0f
@@ -158,7 +160,7 @@ internal val ReaderLayoutSaver = listSaver<ReaderLayout, Any>(
             it.squeezePunct, it.latinGap, it.koBreaks.name, it.koIndent.name,
             it.lineSpacing, it.paragraphSpacing, it.marginH, it.marginV, it.maxLineWidthDp,
             it.visualNovel, it.furiganaMode.name, it.latinHyphenation.code,
-            it.latinOpticalMargins, it.forceSpread,
+            it.latinOpticalMargins, it.forceSpread, it.noParagraphIndent,
         )
     },
     restore = {
@@ -182,6 +184,7 @@ internal val ReaderLayoutSaver = listSaver<ReaderLayout, Any>(
             latinHyphenation = LatinHyphenationMode.fromCode(it.getOrNull(19) as? Int ?: 0),
             latinOpticalMargins = it.getOrNull(20) as? Boolean ?: true,
             forceSpread = it.getOrNull(21) as? Boolean ?: false,
+            noParagraphIndent = it.getOrNull(22) as? Boolean ?: false,
         )
     },
 )
@@ -506,6 +509,7 @@ internal class ReaderDefaultsStore(context: Context) {
                 ),
                 latinOpticalMargins = preferences.getBoolean("default_latin_optical_margins", true),
                 forceSpread = preferences.getBoolean("default_force_spread", false),
+                noParagraphIndent = preferences.getBoolean("default_no_paragraph_indent", false),
             ),
             enumValue("default_theme", ReaderTheme.entries, defaults.theme),
             paper,
@@ -613,6 +617,7 @@ internal class ReaderDefaultsStore(context: Context) {
             putBoolean("default_latin_hyphenation", layout.latinHyphenation != LatinHyphenationMode.Off)
             putBoolean("default_latin_optical_margins", layout.latinOpticalMargins)
             putBoolean("default_force_spread", layout.forceSpread)
+            putBoolean("default_no_paragraph_indent", layout.noParagraphIndent)
         }
         val dirChanged = prev.vertical != layout.vertical ||
             prev.spread != layout.spread ||
@@ -633,7 +638,8 @@ internal class ReaderDefaultsStore(context: Context) {
             prev.koIndent != layout.koIndent ||
             prev.furiganaMode != layout.furiganaMode ||
             prev.latinHyphenation != layout.latinHyphenation ||
-            prev.latinOpticalMargins != layout.latinOpticalMargins
+            prev.latinOpticalMargins != layout.latinOpticalMargins ||
+            prev.noParagraphIndent != layout.noParagraphIndent
         val keys = buildList {
             if (dirChanged) add("direction")
             if (typoChanged) add("typography")
@@ -777,6 +783,7 @@ internal class ReaderDisplayStore(context: Context, id: String) {
                 ),
                 latinOpticalMargins = preferences.getBoolean("latin_optical_margins", defaults.layout.latinOpticalMargins),
                 forceSpread = preferences.getBoolean("force_spread", defaults.layout.forceSpread),
+                noParagraphIndent = preferences.getBoolean("no_paragraph_indent", defaults.layout.noParagraphIndent),
             ),
             enumValue("theme", ReaderTheme.entries, defaults.theme),
             preferences.getString("paper", defaults.paper) ?: defaults.paper,
@@ -849,6 +856,7 @@ internal class ReaderDisplayStore(context: Context, id: String) {
             putInt("latin_hyphenation_mode", display.layout.latinHyphenation.code)
             putBoolean("latin_optical_margins", display.layout.latinOpticalMargins)
             putBoolean("force_spread", display.layout.forceSpread)
+            putBoolean("no_paragraph_indent", display.layout.noParagraphIndent)
             putString("theme", display.theme.name)
             putString("paper", display.paper)
             putString("ink", display.ink)
@@ -1291,6 +1299,11 @@ internal fun ReadingAppearancePanel(
             )
         }
     }
+    ReaderSwitch(
+        "Remove paragraph indent",
+        layout.noParagraphIndent,
+        { onLayout(layout.copy(noParagraphIndent = it)) },
+    )
     ReaderSwitch(
         "Two pages on wide screens",
         layout.spread,

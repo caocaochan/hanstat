@@ -340,6 +340,7 @@ pub fn capture_typography(
             .paragraph_spacing
             .map(|p| (p.clamp(0.0, 2.5) * 100.0).round() as u16),
         use_book_paragraph_spacing: prefs.use_book_paragraph_spacing,
+        no_paragraph_indent: prefs.no_paragraph_indent,
         margins_h_hundredths: desktop_scale_to_margins(mh),
         margins_v_hundredths: desktop_scale_to_margins(mv),
         max_line_width: prefs
@@ -398,6 +399,7 @@ pub fn apply_typography_to_prefs(prefs: &mut ReaderPrefs, typo: &PresetTypograph
         .paragraph_spacing_hundredths
         .map(|p| (f32::from(p) / 100.0).clamp(0.0, 2.5));
     prefs.use_book_paragraph_spacing = typo.use_book_paragraph_spacing;
+    prefs.no_paragraph_indent = typo.no_paragraph_indent;
     let mh = margins_to_desktop_scale(typo.margins_h_hundredths);
     let mv = margins_to_desktop_scale(typo.margins_v_hundredths);
     prefs.margins = mh;

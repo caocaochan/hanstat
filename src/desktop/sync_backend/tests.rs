@@ -536,6 +536,7 @@ fn desktop_reader_prefs_export_and_apply_round_trip() {
         squeeze_punct: false,
         latin_gap: false,
         latin_optical_margins: false,
+        no_paragraph_indent: true,
         latin_hyphenation: hanstat_reading_core::typeset::HyphenationMode::Off,
         ko_breaks: hanstat_reading_core::typeset::KoBreaks::Words,
         ko_indent: hanstat_reading_core::typeset::KoIndent::EveryParagraph,
@@ -562,6 +563,7 @@ fn desktop_reader_prefs_export_and_apply_round_trip() {
     assert_eq!(exported.ko_breaks, "words");
     assert!(exported.ko_indent);
     assert!(!exported.latin_hyphenation);
+    assert_eq!(exported.no_paragraph_indent, Some(true));
     assert!(exported.official_forms);
     assert_eq!(
         exported.lang_fonts.get("serif").map(String::as_str),
@@ -575,6 +577,7 @@ fn desktop_reader_prefs_export_and_apply_round_trip() {
     assert!(dest.official_forms);
     assert!(!dest.squeeze_punct);
     assert!(!dest.latin_gap);
+    assert!(dest.no_paragraph_indent);
     assert_eq!(
         dest.latin_hyphenation,
         hanstat_reading_core::typeset::HyphenationMode::Off

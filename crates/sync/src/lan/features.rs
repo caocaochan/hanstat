@@ -1142,6 +1142,8 @@ pub struct ReaderLearningSync {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub show_ruby: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_paragraph_indent: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub highlight_underline: Option<bool>,
     /// What "Anki" highlights mark: "unseen", "new", "learning", "young", "mature".
     #[serde(default, skip_serializing_if = "Option::is_none")]

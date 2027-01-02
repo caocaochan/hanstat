@@ -2019,6 +2019,7 @@ pub(super) fn export_reader_learning_from_prefs(
         ko_indent: prefs.ko_indent != hanstat_reading_core::typeset::KoIndent::None,
         ko_indent_mode: serde_name(&prefs.ko_indent),
         show_ruby: Some(prefs.show_ruby),
+        no_paragraph_indent: Some(prefs.no_paragraph_indent),
         highlight_underline: Some(prefs.highlight_underline),
         highlight_statuses: Some(
             (0..)
@@ -2123,6 +2124,9 @@ pub fn apply_reader_learning_to_prefs(prefs: &mut ReaderPrefs, rp: &lan::ReaderL
     merge_vn(&mut prefs.vn, &rp.vn_settings_json);
     if let Some(on) = rp.show_ruby {
         prefs.show_ruby = on;
+    }
+    if let Some(on) = rp.no_paragraph_indent {
+        prefs.no_paragraph_indent = on;
     }
     if let Some(on) = rp.highlight_underline {
         prefs.highlight_underline = on;

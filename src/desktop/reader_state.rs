@@ -1665,6 +1665,8 @@ pub struct ReaderPrefs {
     pub paragraph_spacing: Option<f32>,
     /// Honor EPUB CSS `margin-top` / `reader_gap` paragraph spacing instead of fixed gap.
     pub use_book_paragraph_spacing: bool,
+    /// Suppress positive first-line paragraph indents across all scripts.
+    pub no_paragraph_indent: bool,
     /// Show `<ruby>` pronunciation guides (book ruby & generated furigana).
     #[serde(default = "default_true")]
     pub show_ruby: bool,
@@ -1738,6 +1740,7 @@ impl Default for ReaderPrefs {
             line_spacing: 1.75,
             paragraph_spacing: None,
             use_book_paragraph_spacing: false,
+            no_paragraph_indent: false,
             show_ruby: true,
             squeeze_punct: true,
             latin_gap: true,
@@ -2684,7 +2687,7 @@ pub fn paginate_chapter(
 /// Paginate a chapter using the active Korean paragraph-indent preference.
 /// `measure` sets a paragraph to a width; where it returns `None` the lines
 /// are estimated.
-#[allow(clippy::too_many_arguments)]
+#[allow(dead_code, clippy::too_many_arguments)]
 pub fn paginate_chapter_with_ko_indent(
     chapter: &ChapterView,
     lang: Lang,
@@ -2694,6 +2697,36 @@ pub fn paginate_chapter_with_ko_indent(
     line_height_mult: f32,
     paragraph_spacing: Option<f32>,
     ko_indent: hanstat_reading_core::typeset::KoIndent,
+    measure: &mut dyn FnMut(usize, f32) -> Option<MeasuredPara>,
+) -> Vec<PageSlice> {
+    paginate_chapter_with_indent(
+        chapter,
+        lang,
+        content_w,
+        content_h,
+        font_size,
+        line_height_mult,
+        paragraph_spacing,
+        ko_indent,
+        false,
+        measure,
+    )
+}
+
+/// Paginate a chapter using the active paragraph-indent preferences.
+/// `measure` sets a paragraph to a width; where it returns `None` the lines
+/// are estimated.
+#[allow(clippy::too_many_arguments)]
+pub fn paginate_chapter_with_indent(
+    chapter: &ChapterView,
+    lang: Lang,
+    content_w: f32,
+    content_h: f32,
+    font_size: f32,
+    line_height_mult: f32,
+    paragraph_spacing: Option<f32>,
+    ko_indent: hanstat_reading_core::typeset::KoIndent,
+    no_paragraph_indent: bool,
     measure: &mut dyn FnMut(usize, f32) -> Option<MeasuredPara>,
 ) -> Vec<PageSlice> {
     let line_h = (font_size * line_height_mult).max(16.0);
@@ -2967,6 +3000,11 @@ pub fn paginate_chapter_with_ko_indent(
                     (chapter.ko_indent_em(*para_idx, ko_indent), inner_w)
                 } else {
                     (2.04, inner_w)
+                };
+                let first_em = if no_paragraph_indent && first_em > 0.0 {
+                    0.0
+                } else {
+                    first_em
                 };
                 if space_before > 0.0 && !page.items.is_empty() {
                     if page.h + space_before + para_line_h * 2.0 > usable_h {

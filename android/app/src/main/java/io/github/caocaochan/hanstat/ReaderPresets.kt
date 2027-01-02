@@ -150,6 +150,7 @@ internal data class PresetTypography(
     val lineSpacingHundredths: Int = 182,
     val paragraphSpacingHundredths: Int? = null,
     val useBookParagraphSpacing: Boolean = false,
+    val noParagraphIndent: Boolean = false,
     val marginsHHundredths: Int = 100,
     val marginsVHundredths: Int = 100,
     val maxLineWidth: Int? = null,
@@ -167,6 +168,7 @@ internal data class PresetTypography(
         put("line_spacing_hundredths", lineSpacingHundredths.coerceIn(120, 260))
         paragraphSpacingHundredths?.let { put("paragraph_spacing_hundredths", it.coerceIn(0, 250)) }
         if (useBookParagraphSpacing) put("use_book_paragraph_spacing", true)
+        if (noParagraphIndent) put("no_paragraph_indent", true)
         put("margins_h_hundredths", marginsHHundredths.coerceIn(20, 320))
         put("margins_v_hundredths", marginsVHundredths.coerceIn(20, 270))
         maxLineWidth?.takeIf { it > 0 }?.let { put("max_line_width", it.coerceIn(360, 1120)) }
@@ -190,6 +192,7 @@ internal data class PresetTypography(
                     o.optInt("paragraph_spacing_hundredths", 84).coerceIn(0, 250)
                 } else null,
                 useBookParagraphSpacing = o.optBoolean("use_book_paragraph_spacing", false),
+                noParagraphIndent = o.optBoolean("no_paragraph_indent", false),
                 marginsHHundredths = o.optInt("margins_h_hundredths", 100).coerceIn(20, 320),
                 marginsVHundredths = o.optInt("margins_v_hundredths", 100).coerceIn(20, 270),
                 maxLineWidth = if (o.has("max_line_width") && !o.isNull("max_line_width")) {
@@ -594,6 +597,7 @@ internal fun captureTypographyFromAndroid(layout: ReaderLayout): PresetTypograph
     paragraphSpacingHundredths = if (layout.bookDefaultParagraphSpacing) null
     else (layout.effectiveParagraphSpacing * 100f).roundToInt().coerceIn(0, 250),
     useBookParagraphSpacing = layout.bookDefaultParagraphSpacing,
+    noParagraphIndent = layout.noParagraphIndent,
     marginsHHundredths = ((layout.effectiveMarginH / 20f) * 100f).roundToInt().coerceIn(20, 320),
     marginsVHundredths = ((layout.effectiveMarginV / 18f) * 100f).roundToInt().coerceIn(20, 270),
     maxLineWidth = layout.effectiveMaxLineWidthDp.takeIf { it > 0 }?.coerceIn(360, 1120),
@@ -710,6 +714,7 @@ internal fun applyPresetToAndroidDisplay(
         koIndent = t.koIndent,
         latinHyphenation = t.latinHyphenation,
         latinOpticalMargins = t.latinOpticalMargins,
+        noParagraphIndent = t.noParagraphIndent,
     )
 
     val missingFonts = mutableListOf<String>()

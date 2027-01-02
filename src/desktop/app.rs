@@ -45,7 +45,7 @@ use crate::myrics_backend::{
 use crate::quote_export::{QuoteAspect, QuoteOptions, rgba_to_render_image, save_quote_card_png};
 use crate::reader_state::{
     BookmarksStore, BottomBarConfig, ContentsTab, FuriganaMode, PageSlice, ReaderSessionTimer,
-    SearchHit, WordHighlightMode, paginate_chapter_with_ko_indent,
+    SearchHit, WordHighlightMode, paginate_chapter_with_indent,
 };
 use crate::stats_engine::{
     ComputedPlan, FullBookAnalysis, InputsDigest, LibraryVocabStats, analyze_book_full,

@@ -952,3 +952,76 @@ fn vertical_columns_mark_blur_and_hit_test_duchinese_spoilers() {
         Some(1)
     );
 }
+
+#[test]
+fn vertical_no_paragraph_indent_removes_positive_indent_only() {
+    use super::{WordHighlightMode, cached_vertical_columns};
+    use crate::store::{ChapterBlock, ChapterView, ParaLayout};
+    use hanstat_reading_core::lang::Lang;
+    let para = |i: usize| ChapterBlock::Paragraph {
+        para_idx: i,
+        uncounted: false,
+        spoiler: false,
+    };
+    let ch = ChapterView {
+        spine_idx: 0,
+        spine_href: None,
+        label: "一".into(),
+        page_header: None,
+        paragraphs: vec!["その日は雨。".into(), "次の段落。".into()],
+        layout: vec![
+            ParaLayout {
+                indent_em: 1.0,
+                own_indent: true,
+                ..Default::default()
+            },
+            ParaLayout {
+                start_em: 2.0,
+                indent_em: -1.0,
+                own_indent: true,
+                ..Default::default()
+            },
+        ],
+        has_indents: true,
+        blocks: vec![para(0), para(1)],
+        loaded: true,
+        ..Default::default()
+    };
+    let names = std::collections::HashSet::new();
+    let cols_default = cached_vertical_columns(
+        "test-vertical-no-indent-off",
+        0,
+        &ch,
+        12,
+        8,
+        None,
+        &names,
+        WordHighlightMode::Off,
+        Lang::Ja,
+        true,
+        super::VerticalTypo::default(),
+    );
+    let cols_no_indent = cached_vertical_columns(
+        "test-vertical-no-indent-on",
+        0,
+        &ch,
+        12,
+        8,
+        None,
+        &names,
+        WordHighlightMode::Off,
+        Lang::Ja,
+        true,
+        super::VerticalTypo {
+            no_paragraph_indent: true,
+            ..super::VerticalTypo::default()
+        },
+    );
+    let text = |c: &[super::VCellBase]| c.iter().map(|c| c.ch).collect::<String>();
+    // Default keeps the 1-em first-line indent.
+    assert_eq!(text(&cols_default[0]), "\u{3000}その日は雨。");
+    // Removing paragraph indent strips positive first-line indent.
+    assert_eq!(text(&cols_no_indent[0]), "その日は雨。");
+    // Negative hanging indent (outdent from start_em = 2.0 -> pos 1.0) is preserved.
+    assert_eq!(cols_no_indent[1][0].pos, cols_default[1][0].pos);
+}

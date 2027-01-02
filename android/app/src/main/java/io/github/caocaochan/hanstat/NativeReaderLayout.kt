@@ -556,6 +556,7 @@ internal object NativeReaderLayoutEngine {
         val latinHyphenation: LatinHyphenationMode,
         val latinOpticalMargins: Boolean,
         val forceSpread: Boolean,
+        val noParagraphIndent: Boolean,
     )
 
     private val cache = LinkedHashMap<CacheKey, LaidOutChapter>(8, 0.75f, true)
@@ -662,6 +663,7 @@ internal object NativeReaderLayoutEngine {
         latinHyphenation = if (language.isLatin) layout.latinHyphenation else LatinHyphenationMode.Auto,
         latinOpticalMargins = if (language.isLatin) layout.latinOpticalMargins else true,
         forceSpread = layout.forceSpread,
+        noParagraphIndent = layout.noParagraphIndent,
     )
 
     fun cachedLayout(
@@ -893,6 +895,7 @@ internal object NativeReaderLayoutEngine {
         val indent: Float,
         val trailing: Float,
         val dropCapText: String? = null,
+        val textOffset: Int = 0,
         val dropCapOffset: Int = 0,
         val dropCapLines: Int = 0,
         val dropCapFontSize: Float = 0f,
@@ -1302,7 +1305,7 @@ internal object NativeReaderLayoutEngine {
                 TextAlign.START -> 0
             }
             val firstCp = if (paragraph.isNotEmpty()) paragraph.codePointAt(0) else 0
-            val rawFirstIndent = if (isHeading || style?.listItem == true && !style.ownIndent) {
+            val computedFirstIndent = if (isHeading || style?.listItem == true && !style.ownIndent) {
                 0f
             } else {
                 NativeTypeset.paraIndentEm(
@@ -1316,6 +1319,7 @@ internal object NativeReaderLayoutEngine {
                     prevIsBodyPara = afterBody,
                 ) * fontSize + (style?.indentPct ?: 0f) * availLineW
             }
+            val rawFirstIndent = if (layout.noParagraphIndent && computedFirstIndent > 0f) 0f else computedFirstIndent
             // Clamp negative hanging indent against available left inset so poems never clip off-page.
             val firstIndent = if (rawFirstIndent < 0f) rawFirstIndent.coerceAtLeast(-leftEdge) else rawFirstIndent
             // CSS letter spacing also follows the last character; centring goes by the ink.
@@ -1354,25 +1358,29 @@ internal object NativeReaderLayoutEngine {
                 (dcPaint.measureText(dcText) + bodyPx * 0.25f).coerceAtMost(availLineW * 0.45f)
             } else 0f
 
-            val bodyText = if (useDropCap) displayParagraph.substring(dcLen) else displayParagraph
+            val leadTrim = if (layout.noParagraphIndent && !isHeading && align == TextAlign.START && !useDropCap) {
+                displayParagraph.indexOfFirst { it != '\u3000' }.let { if (it > 0) it else 0 }
+            } else 0
+            val textShift = if (useDropCap) dcLen else leadTrim
+            val bodyText = if (textShift > 0) displayParagraph.substring(textShift) else displayParagraph
             val readings = mergeParagraphReadings(
                 paragraph = paragraph,
                 bookRuby = chapter.rubyByParagraph[index].orEmpty(),
                 generatedRuby = generatedRubyByPara[index],
                 layout = layout,
             ).mapNotNull { r ->
-                if (!useDropCap) r
+                if (textShift == 0) r
                 else {
-                    val ns = (r.start - dcLen).coerceAtLeast(0)
-                    val ne = r.end - dcLen
+                    val ns = (r.start - textShift).coerceAtLeast(0)
+                    val ne = r.end - textShift
                     if (ne > ns) ParagraphRuby(ns, ne, r.reading, r.generated) else null
                 }
             }
 
             // Inline runs in other looks: the paragraph cut into (start, end, look) pieces, measured once.
-            val shiftedSpans = if (!useDropCap) spans else spans.mapNotNull { sp ->
-                val ns = (sp.start - dcLen).coerceAtLeast(0)
-                val ne = sp.end - dcLen
+            val shiftedSpans = if (textShift == 0) spans else spans.mapNotNull { sp ->
+                val ns = (sp.start - textShift).coerceAtLeast(0)
+                val ne = sp.end - textShift
                 if (ne > ns) StyledSpan(ns, ne, sp.look) else null
             }
             val pieces: List<StyledSpan>? = if (shiftedSpans.isEmpty()) null else buildList {
@@ -1455,7 +1463,7 @@ internal object NativeReaderLayoutEngine {
                 }
             }
             val effLatinLang = effectiveLatinLangCode(language, style?.lang)
-            val pictures = inLines.of(index, dcLen, fontSize, lineHeight, minOf(fontSize * 10f, availLineW * 0.9f), vertical = false)
+            val pictures = inLines.of(index, textShift, fontSize, lineHeight, minOf(fontSize * 10f, availLineW * 0.9f), vertical = false)
 
             // Compose the paragraph with optimal Knuth–Plass backward DP, pre-wrap optical
             // punctuation squeeze, CJK–Latin quarter-em spacing, and full East Asian / Korean
@@ -1606,7 +1614,7 @@ internal object NativeReaderLayoutEngine {
                 lines = composedLines, ruby = rubyByLine, pieces = pieces, lineHeight = lineHeight, hasBox = hasBox,
                 insetL = insetL, insetR = insetR, leftEdge = leftEdge, availLineW = availLineW,
                 indent = effectiveIndent, trailing = trailing,
-                dropCapText = dcText, dropCapOffset = dcLen, dropCapLines = dcLines,
+                dropCapText = dcText, textOffset = textShift, dropCapOffset = dcLen, dropCapLines = dcLines,
                 dropCapFontSize = dcFontSize, dropCapAdvance = dcAdvance,
                 dropCapBaseline = dcSize?.baseline ?: 0f, dropCapLook = dcLook,
             )
@@ -1627,6 +1635,7 @@ internal object NativeReaderLayoutEngine {
             val availLineW = done.availLineW
             val effectiveIndent = done.indent
             val trailing = done.trailing
+            val textShift = done.textOffset
             val dcShift = done.dropCapOffset
             val dcLines = done.dropCapLines
             val dcAdvance = done.dropCapAdvance
@@ -1688,8 +1697,8 @@ internal object NativeReaderLayoutEngine {
                 pending.add(
                     PendingLine(
                         text = lineText,
-                        localStart = cursor + dcShift,
-                        localEnd = lineEnd + dcShift,
+                        localStart = cursor + textShift,
+                        localEnd = lineEnd + textShift,
                         x = x,
                         width = lineW,
                         offsets = cl.offsets,
@@ -2414,7 +2423,7 @@ internal object NativeReaderLayoutEngine {
                 TextAlign.START -> 0
             }
             val firstCp = if (paragraph.isNotEmpty()) paragraph.codePointAt(0) else 0
-            val firstIndent = if (isHeading || style?.listItem == true && !style.ownIndent) {
+            val computedFirstIndent = if (isHeading || style?.listItem == true && !style.ownIndent) {
                 0f
             } else {
                 NativeTypeset.paraIndentEm(
@@ -2428,6 +2437,7 @@ internal object NativeReaderLayoutEngine {
                     prevIsBodyPara = koParagraphSeen && !koAfterHeading,
                 ) * fontSize
             }
+            val firstIndent = if (layout.noParagraphIndent && computedFirstIndent > 0f) 0f else computedFirstIndent
             if (isHeading) {
                 koAfterHeading = true
             } else if (!isQuote && readerGap) {
@@ -2450,14 +2460,30 @@ internal object NativeReaderLayoutEngine {
             val topPad = topPadBase + boxPadV
             val bottomPad = bottomPadBase + boxPadV
 
+            val leadTrim = if (layout.noParagraphIndent && !isHeading && align == TextAlign.START) {
+                paragraph.indexOfFirst { it != '\u3000' }.let { if (it > 0) it else 0 }
+            } else 0
             val readings = mergeParagraphReadings(
                 paragraph = paragraph,
                 bookRuby = chapter.rubyByParagraph[index].orEmpty(),
                 generatedRuby = generatedRubyByPara[index],
                 layout = layout,
-            )
+            ).mapNotNull { r ->
+                if (leadTrim == 0) r
+                else {
+                    val ns = (r.start - leadTrim).coerceAtLeast(0)
+                    val ne = r.end - leadTrim
+                    if (ne > ns) ParagraphRuby(ns, ne, r.reading, r.generated) else null
+                }
+            }
 
-            val spans = style?.runs.orEmpty().filter { it.end > it.start && it.start >= 0 && it.end <= paragraph.length }
+            val rawSpans = style?.runs.orEmpty().filter { it.end > it.start && it.start >= 0 && it.end <= paragraph.length }
+            val spans = if (leadTrim == 0) rawSpans else rawSpans.mapNotNull { sp ->
+                val ns = (sp.start - leadTrim).coerceAtLeast(0)
+                val ne = sp.end - leadTrim
+                if (ne > ns) StyledSpan(ns, ne, sp.look) else null
+            }
+            val shown = transformed(paragraph, look, rawSpans).let { if (leadTrim > 0) it.substring(leadTrim) else it }
             val pieces: List<StyledSpan>? = if (spans.isEmpty()) null else buildList {
                 var at = 0
                 for (span in spans.sortedBy { it.start }) {
@@ -2466,10 +2492,10 @@ internal object NativeReaderLayoutEngine {
                     add(span)
                     at = span.end
                 }
-                if (at < paragraph.length) add(StyledSpan(at, paragraph.length, look))
+                if (at < shown.length) add(StyledSpan(at, shown.length, look))
             }
             val piecePaints: Array<Paint>? = pieces?.let { list ->
-                Array(paragraph.length) { paintFor(look) }.also { arr ->
+                Array(shown.length) { paintFor(look) }.also { arr ->
                     for (piece in list) {
                         val p = paintFor(piece.look)
                         for (k in piece.start until piece.end) arr[k] = p
@@ -2489,15 +2515,14 @@ internal object NativeReaderLayoutEngine {
                     if (r.end > r.start) add(r.start until r.end)
                 }
                 for (span in spans) {
-                    if (span.look.valign != 0 && span.start > 0 && span.end <= paragraph.length) {
-                        val prevStart = Character.offsetByCodePoints(paragraph, span.start, -1)
+                    if (span.look.valign != 0 && span.start > 0 && span.end <= shown.length) {
+                        val prevStart = Character.offsetByCodePoints(shown, span.start, -1)
                         add(prevStart until span.end)
                     }
                 }
             }
 
             val availColH = (pageHeight - topPad - bottomPad).coerceAtLeast(fontSize)
-            val shown = transformed(paragraph, look, spans)
             val composedCols = EastAsianTypography.composeVertical(
                 paragraph = shown,
                 basePaint = paintFor(look),
@@ -2512,7 +2537,7 @@ internal object NativeReaderLayoutEngine {
                 koBreaks = effectiveKoBreaks,
                 keep = keepRanges,
                 piecePaints = piecePaints,
-                pictures = inLines.of(index, 0, fontSize, step - rubyBand, minOf(fontSize * 10f, availColH * 0.9f), vertical = true),
+                pictures = inLines.of(index, leadTrim, fontSize, step - rubyBand, minOf(fontSize * 10f, availColH * 0.9f), vertical = true),
             )
 
             // Pre-split any ruby whose base wraps across multiple columns (JLREQ §3.3.7).
@@ -2628,7 +2653,7 @@ internal object NativeReaderLayoutEngine {
                     if (colIdx == 0) here = columnsHere(0, colRight)
                     if (here == 0) {
                         commitVerticalBox()
-                        flushPage(start + cc.utf16Start)
+                        flushPage(start + leadTrim + cc.utf16Start)
                         if (hasBox) colRight -= boxPadRight
                         here = columnsHere(colIdx, colRight).coerceAtLeast(1)
                     }
@@ -2683,8 +2708,8 @@ internal object NativeReaderLayoutEngine {
                 lines.add(
                     NativeTextLine(
                         text = colText,
-                        utf16Start = start + colStart,
-                        utf16End = start + cursor,
+                        utf16Start = start + leadTrim + colStart,
+                        utf16End = start + leadTrim + cursor,
                         x = centerX,
                         y = startY,
                         baseline = centerX,
