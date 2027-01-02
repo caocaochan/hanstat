@@ -38,10 +38,56 @@ pub struct ConjugationExplanation {
     pub notes: Vec<GrammarNote>,
 }
 
+/// Contraction/particle trace label when Kiwi lemmatizes a contracted Korean
+/// pronoun (e.g. `내` → `나`, `네` → `너`, `제` → `저`, `누가` → `누구`,
+/// `그게` → `그것`) that [`ko::deinflect`] did not already trace from the
+/// surface alone.
+pub fn contraction_trace(text: &str, len: usize, lemma: &str) -> Option<&'static str> {
+    let split = text.char_indices().nth(len).map_or(text.len(), |(b, _)| b);
+    let surface = &text[..split];
+    let rest = &text[split..];
+    match (surface, lemma) {
+        ("내", "나") | ("네", "너") | ("제", "저") => {
+            if rest.starts_with('가') {
+                Some("-가 (contracted)")
+            } else if rest.starts_with('게') {
+                Some("-에게 (contracted)")
+            } else {
+                Some("-의 (contracted)")
+            }
+        }
+        ("누", "누구") if rest.starts_with('가') => Some("-가 (contracted)"),
+        ("그게", "그것") | ("이게", "이것") | ("저게", "저것") => {
+            Some("-이 (contracted)")
+        }
+        ("그건", "그것") | ("이건", "이것") | ("저건", "저것") => {
+            Some("-는 (contracted)")
+        }
+        ("그걸", "그것") | ("이걸", "이것") | ("저걸", "저것") => {
+            Some("-를 (contracted)")
+        }
+        _ => None,
+    }
+}
+
 /// Build the full grammar explanation for a deinflected Korean match.
 /// `trace` is outermost-first (as stored on `Group::trace`).
 pub fn explain(surface: &str, headword: &str, trace: &[&str]) -> ConjugationExplanation {
-    let steps = ko::explain_conjugation(surface, headword, trace).unwrap_or_default();
+    let mut steps = ko::explain_conjugation(surface, headword, trace).unwrap_or_default();
+    if steps.is_empty()
+        && !surface.is_empty()
+        && !headword.is_empty()
+        && surface != headword
+        && let [label] = trace
+        && label.ends_with("(contracted)")
+    {
+        steps.push(ConjugationStep {
+            from: headword.to_owned(),
+            to: surface.to_owned(),
+            label: (*label).to_owned(),
+            mechanical: false,
+        });
+    }
     let notes = trace
         .iter()
         .rev()
@@ -152,6 +198,19 @@ pub fn dict_queries_for_label(label: &str) -> Vec<String> {
         "-이 (contracted)" => {
             push("이".into());
             push("가".into());
+            return out;
+        }
+        "-의 (contracted)" => {
+            push("의".into());
+            return out;
+        }
+        "-가 (contracted)" => {
+            push("가".into());
+            push("이".into());
+            return out;
+        }
+        "-에게 (contracted)" => {
+            push("에게".into());
             return out;
         }
         "-았/었-" => {
@@ -437,6 +496,21 @@ fn exact_note(label: &str) -> Option<(&'static str, &'static str, &'static str)>
             "Particle",
             "subject particle (contracted)",
             "Subject particle 이 contracted with 거 (것): 그것이 → 그게 ('that thing' as subject).",
+        ),
+        "-의 (contracted)" => (
+            "Particle",
+            "possessive particle (contracted)",
+            "Possessive particle 의 contracted with 나/너/저: 나의 → 내 ('my'), 너의 → 네 ('your'), 저의 → 제 ('my', humble).",
+        ),
+        "-가 (contracted)" => (
+            "Particle",
+            "subject particle (before -가)",
+            "Subject particle 가 changes a preceding pronoun stem: 나 + 가 → 내가 ('I'), 너 + 가 → 네가 ('you'), 저 + 가 → 제가 ('I', humble), 누구 + 가 → 누가 ('who').",
+        ),
+        "-에게 (contracted)" => (
+            "Particle",
+            "dative particle (contracted)",
+            "Dative particle 에게 ('to') contracted with 나/너/저: 나에게 → 내게 ('to me'), 너에게 → 네게 ('to you'), 저에게 → 제게 ('to me', humble).",
         ),
 
         // --- Prefinals (선어말어미) & built-in auxiliaries ---
@@ -1951,5 +2025,65 @@ mod tests {
         assert_eq!(nikl_level_for_label("-(으)면"), Some(2));
         assert_eq!(nikl_level_for_label("-잖-"), Some(3));
         assert_eq!(nikl_level_for_label("-더라도"), Some(4));
+        assert_eq!(nikl_level_for_label("-의 (contracted)"), Some(1));
+        assert_eq!(nikl_level_for_label("-가 (contracted)"), Some(1));
+        assert_eq!(nikl_level_for_label("-에게 (contracted)"), Some(1));
+    }
+
+    #[test]
+    fn explains_pronoun_contractions() {
+        assert_eq!(
+            contraction_trace("내 기분", 1, "나"),
+            Some("-의 (contracted)")
+        );
+        assert_eq!(
+            contraction_trace("내가 했다", 1, "나"),
+            Some("-가 (contracted)")
+        );
+        assert_eq!(
+            contraction_trace("내 가방", 1, "나"),
+            Some("-의 (contracted)")
+        );
+        assert_eq!(
+            contraction_trace("내게 줘", 1, "나"),
+            Some("-에게 (contracted)")
+        );
+        assert_eq!(
+            contraction_trace("네 기분", 1, "너"),
+            Some("-의 (contracted)")
+        );
+        assert_eq!(
+            contraction_trace("제가 했다", 1, "저"),
+            Some("-가 (contracted)")
+        );
+        assert_eq!(
+            contraction_trace("누가 왔어", 1, "누구"),
+            Some("-가 (contracted)")
+        );
+        assert_eq!(
+            contraction_trace("그게 좋아", 2, "그것"),
+            Some("-이 (contracted)")
+        );
+        assert_eq!(contraction_trace("한 달 내", 1, "한"), None);
+
+        let e = explain("내", "나", &["-의 (contracted)"]);
+        assert_eq!(e.steps.len(), 1);
+        assert_eq!(
+            (e.steps[0].from.as_str(), e.steps[0].to.as_str()),
+            ("나", "내")
+        );
+        assert_eq!(e.notes[0].category, "Particle");
+        assert_eq!(e.notes[0].nikl_level, Some(1));
+        assert_eq!(e.notes[0].dict_queries, ["의"]);
+
+        let g = explain("내", "나", &["-가 (contracted)"]);
+        assert_eq!(g.steps.len(), 1);
+        assert_eq!(g.notes[0].nikl_level, Some(1));
+        assert_eq!(g.notes[0].dict_queries, ["가", "이"]);
+
+        let d = explain("내", "나", &["-에게 (contracted)"]);
+        assert_eq!(d.steps.len(), 1);
+        assert_eq!(d.notes[0].nikl_level, Some(1));
+        assert_eq!(d.notes[0].dict_queries, ["에게"]);
     }
 }

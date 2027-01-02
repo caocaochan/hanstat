@@ -440,8 +440,18 @@ impl Group {
         let form = match lang {
             Lang::Ja if self.trace.is_empty() => word.clone(),
             Lang::Ja => written.clone(),
-            // 바다에서 is no form of 바다: only the ending of a verb is.
-            Lang::Ko if written.starts_with(&word) => word.clone(),
+            // 바다에서 and contracted pronouns (내 → 나, 난 → 나, 우린 → 우리,
+            // 바단 → 바다) are noun/pronoun + particle, not separate forms;
+            // only conjugated predicates split by surface form when
+            // `match_word_forms` is off (matching `highlight_korean_morphemes`).
+            Lang::Ko
+                if !word.ends_with('다')
+                    || written.starts_with(&word)
+                    || (!self.trace.is_empty()
+                        && self.trace.iter().all(|t| t.ends_with("(contracted)"))) =>
+            {
+                word.clone()
+            }
             Lang::Ko => written.clone(),
             // A verb written apart, a phrase, a compound's part.
             _ if self.extra_spans.len() > 1
@@ -1633,6 +1643,7 @@ impl Engine {
             return (Arc::new(result), true);
         }
         let dictionary = self.lookup_limit(lemma, max_groups, skip_form_strip);
+        let contraction = hanstat_reading_core::ko_grammar::contraction_trace(text, len, lemma);
         let matching: Vec<_> = dictionary
             .groups
             .iter()
@@ -1640,6 +1651,11 @@ impl Engine {
             .cloned()
             .map(|mut g| {
                 g.matched = len;
+                if g.trace.is_empty()
+                    && let Some(label) = contraction
+                {
+                    g.trace.push(label);
+                }
                 g
             })
             .collect();
@@ -1969,7 +1985,10 @@ impl Engine {
         skip_form_strip: bool,
         gloss_cache: Option<&HashMap<(usize, u32), String>>,
     ) -> Vec<Part> {
-        ms.sort_by_key(|m| (m.0, m.2));
+        ms.sort_by_key(|&(si, t, order)| {
+            let score = self.stores[si].record(t).map_or(0, |r| r.score);
+            (si, std::cmp::Reverse(score), order)
+        });
         let mut parts: Vec<Part> = Vec::new();
         for (si, t, _) in ms {
             let Some(r) = self.stores[si].record(t) else {
@@ -4115,6 +4134,117 @@ mod latin_tests {
         assert_eq!(lang, Lang::Ko);
         assert_eq!(nested.groups.len(), 1);
         assert_eq!(nested.groups[0].headword, "-으면");
+    }
+
+    #[test]
+    fn glossaries_within_dictionary_sort_by_score_descending_then_order() {
+        let (_dir, mut eng) = engine_with_raw(
+            Lang::Ko,
+            "ko",
+            &[
+                serde_json::json!(["내", "내", "Noun", "n", 198, ["creek"], 1, "★"]),
+                serde_json::json!(["내", "내", "Affix", "", 98, ["-nae suffix"], 2, ""]),
+                serde_json::json!(["내", "내", "Noun", "n", 197, ["smell"], 3, "★"]),
+                serde_json::json!([
+                    "내",
+                    "내",
+                    "Pronoun",
+                    "pn",
+                    396,
+                    ["I (before 가)"],
+                    4,
+                    "★★★"
+                ]),
+                serde_json::json!(["내", "내", "", "", 294, ["my (abbreviated 나의)"], 5, "★★"]),
+                serde_json::json!(["동점", "동점", "Noun", "n", 100, ["first equal"], 6, ""]),
+                serde_json::json!(["동점", "동점", "Noun", "n", 100, ["second equal"], 7, ""]),
+            ],
+        );
+        let res = eng.lookup("내");
+        let glosses: Vec<&str> = res.groups[0].parts[0]
+            .glossaries
+            .iter()
+            .map(|g| g.json.as_deref().unwrap())
+            .collect();
+        assert_eq!(
+            glosses,
+            [
+                r#"["I (before 가)"]"#,
+                r#"["my (abbreviated 나의)"]"#,
+                r#"["creek"]"#,
+                r#"["smell"]"#,
+                r#"["-nae suffix"]"#,
+            ]
+        );
+
+        let tie = eng.lookup("동점");
+        let tie_glosses: Vec<&str> = tie.groups[0].parts[0]
+            .glossaries
+            .iter()
+            .map(|g| g.json.as_deref().unwrap())
+            .collect();
+        assert_eq!(tie_glosses, [r#"["first equal"]"#, r#"["second equal"]"#]);
+    }
+
+    #[test]
+    fn korean_contraction_trace_and_marked_as_form_consistency() {
+        let (_dir, mut eng) = engine_with_raw(
+            Lang::Ko,
+            "ko",
+            &[
+                serde_json::json!(["나", "나", "Pronoun", "pn", 398, ["I"], 1, "★★★"]),
+                serde_json::json!(["내", "내", "", "", 294, ["my"], 2, "★★"]),
+                serde_json::json!(["누구", "누구", "Pronoun", "pn", 398, ["who"], 3, "★★★"]),
+                serde_json::json!(["그것", "그것", "Pronoun", "pn", 398, ["that"], 4, "★★★"]),
+                serde_json::json!(["바다", "바다", "Noun", "n", 398, ["sea"], 5, "★★★"]),
+                serde_json::json!(["먹다", "먹다", "Verb", "v", 398, ["to eat"], 6, "★★★"]),
+            ],
+        );
+
+        // Possessive 내 → 나 gets -의 (contracted) and keeps form == "나" (matching highlighter).
+        let (r, matched) = eng.lookup_korean_lemma("내 기분", "나", 1, true, 5, false);
+        assert!(matched);
+        assert_eq!(r.groups[0].headword, "나");
+        assert_eq!(r.groups[0].trace, ["-의 (contracted)"]);
+        let m = r.groups[0].marked_as("내 기분", Lang::Ko, None, |_| None);
+        assert_eq!(
+            (m.word.as_str(), m.form.as_str(), m.written.as_str()),
+            ("나", "나", "내")
+        );
+
+        // Subject 내가 → 나 gets -가 (contracted); 내 가방 (space) stays -의 (contracted).
+        let (r, _) = eng.lookup_korean_lemma("내가 했다", "나", 1, true, 5, false);
+        assert_eq!(r.groups[0].trace, ["-가 (contracted)"]);
+        let (r, _) = eng.lookup_korean_lemma("내 가방", "나", 1, true, 5, false);
+        assert_eq!(r.groups[0].trace, ["-의 (contracted)"]);
+
+        // Dative 내게 → 나 gets -에게 (contracted).
+        let (r, _) = eng.lookup_korean_lemma("내게 줘", "나", 1, true, 5, false);
+        assert_eq!(r.groups[0].trace, ["-에게 (contracted)"]);
+
+        // 누가 → 누구 and 그게 → 그것 get contraction traces and base form keys.
+        let (r, _) = eng.lookup_korean_lemma("누가 왔어", "누구", 1, true, 5, false);
+        assert_eq!(r.groups[0].trace, ["-가 (contracted)"]);
+        let m = r.groups[0].marked_as("누가 왔어", Lang::Ko, None, |_| None);
+        assert_eq!(m.form, "누구");
+
+        let (r, _) = eng.lookup_korean_lemma("그게 좋아", "그것", 2, true, 5, false);
+        assert_eq!(r.groups[0].trace, ["-이 (contracted)"]);
+        let m = r.groups[0].marked_as("그게 좋아", Lang::Ko, None, |_| None);
+        assert_eq!(m.form, "그것");
+
+        // Noun ending in 다 with contracted particle (바단 → 바다) stays on base form "바다".
+        let (r, _) = eng.lookup_korean_lemma("바단 넓다", "바다", 2, true, 5, false);
+        assert_eq!(r.groups[0].headword, "바다");
+        assert_eq!(r.groups[0].trace, ["-는 (contracted)"]);
+        let m = r.groups[0].marked_as("바단 넓다", Lang::Ko, None, |_| None);
+        assert_eq!(m.form, "바다");
+
+        // Conjugated verb still splits by surface form when match_word_forms is off.
+        let (r, _) = eng.lookup_korean_lemma("먹었어요", "먹다", 4, true, 5, false);
+        assert_eq!(r.groups[0].headword, "먹다");
+        let m = r.groups[0].marked_as("먹었어요", Lang::Ko, None, |_| None);
+        assert_eq!((m.word.as_str(), m.form.as_str()), ("먹다", "먹었어요"));
     }
 
     #[test]

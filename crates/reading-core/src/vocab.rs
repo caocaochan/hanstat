@@ -73,11 +73,34 @@ fn parse_tsv(tsv: &'static str) -> Vec<(u8, &'static str)> {
         .collect()
 }
 
+fn parse_korean_tsv(tsv: &'static str) -> Vec<(u8, &'static str)> {
+    tsv.lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter_map(|l| {
+            let mut fields = l.split('\t');
+            let level: u8 = fields.next()?.trim().parse().ok()?;
+            // NIKL's raw TSV combines dual-POS homographs with separators and
+            // homonym digits (e.g. `나01/나`, `백02∙백`, `불-02`).
+            let word = fields
+                .next()?
+                .trim()
+                .split(['/', '·', '‧', '∙', '・'])
+                .next()?
+                .trim()
+                .trim_end_matches(|c: char| c.is_ascii_digit());
+            if word.is_empty() {
+                return None;
+            }
+            Some((level, word))
+        })
+        .collect()
+}
+
 static HSK2025: LazyLock<Vec<(u8, &'static str)>> = LazyLock::new(|| parse_tsv(HSK2025_TSV));
 static HSK2021: LazyLock<Vec<(u8, &'static str)>> = LazyLock::new(|| parse_tsv(HSK2021_TSV));
 static HSK2: LazyLock<Vec<(u8, &'static str)>> = LazyLock::new(|| parse_tsv(HSK2_TSV));
 static TOCFL: LazyLock<Vec<(u8, &'static str)>> = LazyLock::new(|| parse_tsv(TOCFL_TSV));
-static KOREAN: LazyLock<Vec<(u8, &'static str)>> = LazyLock::new(|| parse_tsv(KOREAN_TSV));
+static KOREAN: LazyLock<Vec<(u8, &'static str)>> = LazyLock::new(|| parse_korean_tsv(KOREAN_TSV));
 static JLPT: LazyLock<Vec<(u8, &'static str)>> = LazyLock::new(|| parse_tsv(JLPT_TSV));
 static CEFR_EN: LazyLock<Vec<(u8, &'static str)>> = LazyLock::new(|| parse_tsv(CEFR_EN_TSV));
 static CEFR_DE: LazyLock<Vec<(u8, &'static str)>> = LazyLock::new(|| parse_tsv(CEFR_DE_TSV));
@@ -812,6 +835,21 @@ mod tests {
         );
         assert!(word_level(Curriculum::Hsk2025, "说话").is_some());
         assert_eq!(word_level(Curriculum::Korean, "가게"), Some(1));
+        // Normalized NIKL dual-POS/homonym entries (`나01/나`, `백02∙백`, `소극적01‧소극적`,
+        // `만세00・ 만세`, `불-02`).
+        assert_eq!(word_level(Curriculum::Korean, "나"), Some(1));
+        assert_eq!(word_level(Curriculum::Korean, "그"), Some(1));
+        assert_eq!(word_level(Curriculum::Korean, "내일"), Some(1));
+        assert_eq!(word_level(Curriculum::Korean, "백"), Some(1));
+        assert_eq!(word_level(Curriculum::Korean, "소극적"), Some(4));
+        assert_eq!(word_level(Curriculum::Korean, "만세"), Some(6));
+        assert_eq!(word_level(Curriculum::Korean, "불-"), Some(3));
+        assert!(
+            entries(Curriculum::Korean).iter().all(|&(_, w)| {
+                !w.contains(['/', '·', '‧', '∙', '・']) && !w.chars().any(|c| c.is_ascii_digit())
+            }),
+            "every Korean curriculum entry should be normalized"
+        );
 
         // European CEFR frequency-calibrated lists (CC BY-SA 4.0)
         for curr in [
