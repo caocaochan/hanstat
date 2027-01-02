@@ -5584,13 +5584,15 @@ pub fn render_catalogues_modal(
                                         th,
                                     )
                                     .flex_1()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.catalogue_tab = CatalogueTab::Jjwxc;
-                                        if !this.jj_session_checked {
-                                            this.check_jjwxc_session_status(cx);
-                                        }
-                                        cx.notify();
-                                    })),
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.catalogue_tab = CatalogueTab::Jjwxc;
+                                            if !this.jj_session_checked {
+                                                this.check_jjwxc_session_status(cx);
+                                            }
+                                            cx.notify();
+                                        },
+                                    )),
                                 )
                                 .child(
                                     segmented_item(
@@ -5600,13 +5602,15 @@ pub fn render_catalogues_modal(
                                         th,
                                     )
                                     .flex_1()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.catalogue_tab = CatalogueTab::Gongzicp;
-                                        if !this.cp_session_checked {
-                                            this.check_gongzicp_session_status(cx);
-                                        }
-                                        cx.notify();
-                                    })),
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.catalogue_tab = CatalogueTab::Gongzicp;
+                                            if !this.cp_session_checked {
+                                                this.check_gongzicp_session_status(cx);
+                                            }
+                                            cx.notify();
+                                        },
+                                    )),
                                 )
                                 .child(
                                     segmented_item(
@@ -5616,13 +5620,15 @@ pub fn render_catalogues_modal(
                                         th,
                                     )
                                     .flex_1()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.catalogue_tab = CatalogueTab::Myrics;
-                                        if !this.my_session_checked {
-                                            this.check_myrics_session_status(cx);
-                                        }
-                                        cx.notify();
-                                    })),
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.catalogue_tab = CatalogueTab::Myrics;
+                                            if !this.my_session_checked {
+                                                this.check_myrics_session_status(cx);
+                                            }
+                                            cx.notify();
+                                        },
+                                    )),
                                 )
                                 .child(
                                     segmented_item(
@@ -5632,13 +5638,15 @@ pub fn render_catalogues_modal(
                                         th,
                                     )
                                     .flex_1()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.catalogue_tab = CatalogueTab::SlowChinese;
-                                        if this.slow_episodes.is_empty() {
-                                            this.load_slow_chinese_catalogue(cx);
-                                        }
-                                        cx.notify();
-                                    })),
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.catalogue_tab = CatalogueTab::SlowChinese;
+                                            if this.slow_episodes.is_empty() {
+                                                this.load_slow_chinese_catalogue(cx);
+                                            }
+                                            cx.notify();
+                                        },
+                                    )),
                                 )
                             })
                             .when(has_ko, |d| {
@@ -5650,10 +5658,12 @@ pub fn render_catalogues_modal(
                                         th,
                                     )
                                     .flex_1()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.catalogue_tab = CatalogueTab::Duru;
-                                        cx.notify();
-                                    })),
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.catalogue_tab = CatalogueTab::Duru;
+                                            cx.notify();
+                                        },
+                                    )),
                                 )
                             }),
                     ),

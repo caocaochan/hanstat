@@ -120,8 +120,7 @@ impl YeduApp {
         if !cat_ok {
             self.catalogue_tab = self.default_catalogue_tab();
         }
-        if !self.has_visible_lang(Lang::Zh)
-            && self.web.section == crate::web_tab::Section::Bilibili
+        if !self.has_visible_lang(Lang::Zh) && self.web.section == crate::web_tab::Section::Bilibili
         {
             self.web.section = crate::web_tab::Section::Mine;
         }

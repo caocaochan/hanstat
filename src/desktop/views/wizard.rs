@@ -2934,11 +2934,12 @@ fn render_step_personalize(
         let mut mtrack = segmented_track(th).max_w_full().flex_wrap();
         for l in all_mascot_langs {
             mtrack = mtrack.child(
-                segmented_item(("wiz-mlang", l as usize), l.name(), l == mascot_lang, th)
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                segmented_item(("wiz-mlang", l as usize), l.name(), l == mascot_lang, th).on_click(
+                    cx.listener(move |this, _, _, cx| {
                         this.wizard.mascot_lang_tab = Some(l);
                         cx.notify();
-                    })),
+                    }),
+                ),
             );
         }
         mascot_card = mascot_card.child(mtrack);

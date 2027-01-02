@@ -1216,11 +1216,13 @@ private fun YeduApp(
             }
         }
         PredictiveBackHandler(enabled = canHandleTopBack) { progress ->
-            screenTransitionController.handlePredictiveBack(
-                progressFlow = progress,
-                predictTarget = ::predictBackScreen,
-                onCommit = performTopBack,
-            )
+            val session = screenTransitionController.beginPredictiveBack(predictBackScreen())
+            try {
+                progress.collect { event -> session.onEvent(event) }
+                session.onCommit(performTopBack)
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                session.onCancel()
+            }
         }
     }
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -1633,17 +1635,13 @@ private fun YeduApp(
                     activeWizardMode = null
                     returnToWizard = null
                 },
-                onPredictiveClose = if (animatedNavigation && screenTransitionController != null) {
-                    { progress, onCommit ->
-                        screenTransitionController.handlePredictiveBack(
-                            progressFlow = progress,
-                            predictTarget = {
-                                YeduScreenKey.Tab(
-                                    tab = tab,
-                                    statsPage = if (tab == Destination.Stats) statsPage else StatsPage.Overview,
-                                )
-                            },
-                            onCommit = onCommit,
+                beginPredictiveClose = if (animatedNavigation && screenTransitionController != null) {
+                    {
+                        screenTransitionController.beginPredictiveBack(
+                            YeduScreenKey.Tab(
+                                tab = tab,
+                                statsPage = if (tab == Destination.Stats) statsPage else StatsPage.Overview,
+                            ),
                         )
                     }
                 } else {

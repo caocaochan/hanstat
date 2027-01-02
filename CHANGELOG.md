@@ -1,5 +1,25 @@
 # Changelog
 
+## [2027.01.02.00] - 2027-01-02
+
+Your Library is analysed again once after this update.
+
+### Added
+
+- **Remove first-line paragraph indent,** on the computer and Android (including e-readers, presets and sync): turn on *Remove paragraph indent* in reader settings to remove first-line indentation on new paragraphs across all languages.
+- **Exported EPUB copies keep your cover and edits,** on the computer and Android: saving an EPUB copy now embeds your chosen cover image (or generated title card) along with your edited title, author, series and volume, while leaving the Library's own file unchanged.
+- **Computer: all modal dialogs are resizable,** with layout and scaling overflows fixed across modals, drawers, menus and views.
+- **Android: Material 3 predictive-back gestures,** with interactive scaling and sliding transitions when swiping back between screens.
+
+### Changed
+
+- **Language menus and settings focus on your studied languages,** on the computer and Android (including e-readers): language pickers, filters, shortcuts, catalogues, sample books, Setup Wizard steps and Review, Anki, Audio, Dictionary, Analysis, Reader and Storage settings now show only the languages you study (plus any language you already have books or data for). Existing Libraries without a saved language list pick up their languages automatically on startup. All mascots remain selectable in every language, with your studied languages listed first.
+- **Android: tabs, segmented controls, dropdowns and filter chips** now follow Material 3 styling consistently across the app.
+
+### Fixed
+
+- **Korean highlighting without the Kiwi model recognizes conjugated words and particles:** on e-readers and devices without Kiwi loaded, vocabulary highlighting now deinflects Korean verbs and adjectives and strips common particles, plurals, contractions and copula forms so words you know from Anki or your word lists are no longer marked unknown.
+
 ## [2027.01.01.02] - 2027-01-01
 
 ### Changed

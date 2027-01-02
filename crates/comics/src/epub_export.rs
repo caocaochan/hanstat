@@ -123,7 +123,14 @@ pub fn export_epub_to_writer<W: Write + Seek>(
     let (mut opf_src, _) = decode_markup(&opf_raw);
     opf_src = normalize_xml_utf8_decl(&opf_src);
 
-    let plan = build_patch_plan(&mut archive, &names, &names_lower, &opf_path, &opf_src, edits)?;
+    let plan = build_patch_plan(
+        &mut archive,
+        &names,
+        &names_lower,
+        &opf_path,
+        &opf_src,
+        edits,
+    )?;
 
     let mut writer = ZipWriter::new(out);
     let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
@@ -463,12 +470,8 @@ fn build_patch_plan<R: Read + Seek>(
             for item in &manifest_items {
                 if has_token(&item.properties, "cover-image") {
                     let stripped = remove_token(&item.properties, "cover-image");
-                    let tag = rewrite_item_tag(
-                        &opf_src[item.range.clone()],
-                        None,
-                        None,
-                        Some(&stripped),
-                    );
+                    let tag =
+                        rewrite_item_tag(&opf_src[item.range.clone()], None, None, Some(&stripped));
                     range_edits.push((item.range.clone(), tag));
                 }
             }
@@ -555,7 +558,10 @@ fn build_patch_plan<R: Read + Seek>(
             let primary = titles
                 .iter()
                 .copied()
-                .find(|t| t.attribute("id").is_none_or(|id| !refined_subtitles.contains(id)))
+                .find(|t| {
+                    t.attribute("id")
+                        .is_none_or(|id| !refined_subtitles.contains(id))
+                })
                 .or_else(|| titles.first().copied());
             if let Some(node) = primary {
                 let replacement =
@@ -679,10 +685,20 @@ fn build_patch_plan<R: Read + Seek>(
     }
 
     if !metadata_append.is_empty() {
-        append_inside_element(opf_src, metadata.range(), &metadata_append, &mut range_edits)?;
+        append_inside_element(
+            opf_src,
+            metadata.range(),
+            &metadata_append,
+            &mut range_edits,
+        )?;
     }
     if !manifest_append.is_empty() {
-        append_inside_element(opf_src, manifest.range(), &manifest_append, &mut range_edits)?;
+        append_inside_element(
+            opf_src,
+            manifest.range(),
+            &manifest_append,
+            &mut range_edits,
+        )?;
     }
 
     let new_opf = apply_range_edits(opf_src, range_edits);
@@ -742,11 +758,7 @@ fn unique_id(used: &mut HashSet<String>, base: &str) -> String {
     format!("{base}-yedu")
 }
 
-fn pick_new_cover_zip(
-    dir: &str,
-    old_zip: &str,
-    names_lower: &HashMap<String, String>,
-) -> String {
+fn pick_new_cover_zip(dir: &str, old_zip: &str, names_lower: &HashMap<String, String>) -> String {
     // If replacing `Images/cover.png`, prefer `Images/cover.jpg` when free.
     if !old_zip.is_empty()
         && let Some(stem) = old_zip
@@ -812,7 +824,10 @@ fn find_cover_pages(
 ) -> Vec<String> {
     let mut pages = Vec::new();
     let mut push = |zip_path: String| {
-        if !pages.iter().any(|p: &String| p.eq_ignore_ascii_case(&zip_path)) {
+        if !pages
+            .iter()
+            .any(|p: &String| p.eq_ignore_ascii_case(&zip_path))
+        {
             pages.push(zip_path);
         }
     };
@@ -948,7 +963,9 @@ fn patch_cover_xhtml(
         .descendants()
         .filter(|n| n.is_element() && matches!(n.tag_name().name(), "img" | "image"))
     {
-        let href_attr = node.attributes().find(|a| matches!(a.name(), "src" | "href"));
+        let href_attr = node
+            .attributes()
+            .find(|a| matches!(a.name(), "src" | "href"));
         let Some(attr) = href_attr else {
             continue;
         };
@@ -979,9 +996,9 @@ fn patch_cover_xhtml(
 
     if matched_svg_image
         && let Some((w, h)) = cover_dims
-        && let Some(svg) = doc
-            .descendants()
-            .find(|n| n.is_element() && n.tag_name().name() == "svg" && n.attribute("viewBox").is_some())
+        && let Some(svg) = doc.descendants().find(|n| {
+            n.is_element() && n.tag_name().name() == "svg" && n.attribute("viewBox").is_some()
+        })
         && let Some(open_end) = find_open_tag_end(&src[svg.range()])
     {
         let open_range = svg.range().start..svg.range().start + open_end;
@@ -1223,10 +1240,7 @@ fn find_attr_in_tag(tag: &str, local_name: &str) -> Option<(Range<usize>, Range<
     let bytes = tag.as_bytes();
     let mut i = 1; // skip '<'
     // Skip tag name.
-    while i < bytes.len()
-        && !bytes[i].is_ascii_whitespace()
-        && bytes[i] != b'>'
-        && bytes[i] != b'/'
+    while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' && bytes[i] != b'/'
     {
         i += 1;
     }
@@ -1282,7 +1296,11 @@ fn find_attr_in_tag(tag: &str, local_name: &str) -> Option<(Range<usize>, Range<
 fn replace_attr_in_tag(tag: &str, local_name: &str, new_val: &str) -> String {
     if let Some((_, val_range)) = find_attr_in_tag(tag, local_name) {
         let escaped = xml_escape_attr(new_val);
-        format!("{}{escaped}{}", &tag[..val_range.start], &tag[val_range.end..])
+        format!(
+            "{}{escaped}{}",
+            &tag[..val_range.start],
+            &tag[val_range.end..]
+        )
     } else {
         tag.to_owned()
     }
@@ -1291,7 +1309,11 @@ fn replace_attr_in_tag(tag: &str, local_name: &str, new_val: &str) -> String {
 fn set_attr_in_tag(tag: &str, name: &str, new_val: &str) -> String {
     if let Some((_, val_range)) = find_attr_in_tag(tag, name) {
         let escaped = xml_escape_attr(new_val);
-        return format!("{}{escaped}{}", &tag[..val_range.start], &tag[val_range.end..]);
+        return format!(
+            "{}{escaped}{}",
+            &tag[..val_range.start],
+            &tag[val_range.end..]
+        );
     }
     let Some(open_end) = find_open_tag_end(tag) else {
         return tag.to_owned();
@@ -1429,11 +1451,15 @@ mod tests {
   <manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest>
   <spine><itemref idref="c1"/></spine>
 </package>"#;
-        let ch1 = b"<html xmlns=\"http://www.w3.org/1999/xhtml\"><body><p>Hello world.</p></body></html>";
+        let ch1 =
+            b"<html xmlns=\"http://www.w3.org/1999/xhtml\"><body><p>Hello world.</p></body></html>";
         build_epub(
             &src,
             &[
-                ("META-INF/container.xml", &container_xml("OEBPS/content.opf")),
+                (
+                    "META-INF/container.xml",
+                    &container_xml("OEBPS/content.opf"),
+                ),
                 ("OEBPS/content.opf", opf),
                 ("OEBPS/ch1.xhtml", ch1),
             ],
@@ -1480,7 +1506,10 @@ mod tests {
         build_epub(
             &src,
             &[
-                ("META-INF/container.xml", &container_xml("OEBPS/content.opf")),
+                (
+                    "META-INF/container.xml",
+                    &container_xml("OEBPS/content.opf"),
+                ),
                 ("OEBPS/content.opf", opf),
                 ("OEBPS/images/cover.jpg", &old_cover),
                 ("OEBPS/text/cover.xhtml", covpage),
@@ -1508,7 +1537,10 @@ mod tests {
             read_entry_capped(&mut ar, "OEBPS/text/cover.xhtml", MAX_XML_BYTES).unwrap(),
         )
         .unwrap();
-        assert!(patched_cov.contains("viewBox=\"0 0 400 600\""), "{patched_cov}");
+        assert!(
+            patched_cov.contains("viewBox=\"0 0 400 600\""),
+            "{patched_cov}"
+        );
         assert!(patched_cov.contains("width=\"400\""), "{patched_cov}");
         assert!(patched_cov.contains("height=\"600\""), "{patched_cov}");
 
@@ -1519,19 +1551,34 @@ mod tests {
         .unwrap();
         assert!(!patched_opf.contains("Old Series"), "{patched_opf}");
         assert!(!patched_opf.contains("Old, Author"), "{patched_opf}");
-        assert!(patched_opf.contains("belongs-to-collection"), "{patched_opf}");
+        assert!(
+            patched_opf.contains("belongs-to-collection"),
+            "{patched_opf}"
+        );
         assert!(patched_opf.contains("Great Saga"), "{patched_opf}");
         assert!(patched_opf.contains(">2.5</meta>"), "{patched_opf}");
-        assert!(patched_opf.contains("calibre:series\" content=\"Great Saga\""), "{patched_opf}");
-        assert!(patched_opf.contains("calibre:series_index\" content=\"2.5\""), "{patched_opf}");
-        assert!(patched_opf.contains("name=\"cover\" content=\"cov\""), "{patched_opf}");
+        assert!(
+            patched_opf.contains("calibre:series\" content=\"Great Saga\""),
+            "{patched_opf}"
+        );
+        assert!(
+            patched_opf.contains("calibre:series_index\" content=\"2.5\""),
+            "{patched_opf}"
+        );
+        assert!(
+            patched_opf.contains("name=\"cover\" content=\"cov\""),
+            "{patched_opf}"
+        );
 
         // Verify reading-core parses exported EPUB cleanly with new cover + title + author + identical text.
         let epub = Epub::open(&dst, EncodingChoice::Auto, LanguageChoice::Auto).unwrap();
         assert_eq!(epub.title, "New & Better <Title>");
         assert_eq!(epub.author, "New Author");
         assert_eq!(epub.cover.as_deref(), Some("OEBPS/images/cover.jpg"));
-        assert_eq!(epub.read("OEBPS/images/cover.jpg").as_deref(), Some(new_cover.as_slice()));
+        assert_eq!(
+            epub.read("OEBPS/images/cover.jpg").as_deref(),
+            Some(new_cover.as_slice())
+        );
 
         let before_book = extract::load(&src, EncodingChoice::Auto).unwrap();
         let after_book = extract::load(&dst, EncodingChoice::Auto).unwrap();
@@ -1572,7 +1619,8 @@ mod tests {
   </guide>
 </package>"#;
         let cover_page = br#"<html xmlns="http://www.w3.org/1999/xhtml"><body><img src="cover.png" alt="cover"/></body></html>"#;
-        let ch1 = br#"<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Body text</p></body></html>"#;
+        let ch1 =
+            br#"<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Body text</p></body></html>"#;
         build_epub(
             &src,
             &[
@@ -1593,28 +1641,44 @@ mod tests {
         export_epub(&src, &dst, &edits).unwrap();
 
         let mut ar = ZipArchive::new(File::open(&dst).unwrap()).unwrap();
-        assert!(ar.by_name("cover.png").is_err(), "unreferenced old png should be dropped");
+        assert!(
+            ar.by_name("cover.png").is_err(),
+            "unreferenced old png should be dropped"
+        );
         assert!(ar.by_name("cover.jpg").is_ok());
 
-        let patched_page = String::from_utf8(
-            read_entry_capped(&mut ar, "cover.xhtml", MAX_XML_BYTES).unwrap(),
-        )
-        .unwrap();
+        let patched_page =
+            String::from_utf8(read_entry_capped(&mut ar, "cover.xhtml", MAX_XML_BYTES).unwrap())
+                .unwrap();
         assert!(patched_page.contains("src=\"cover.jpg\""), "{patched_page}");
 
-        let patched_opf = String::from_utf8(
-            read_entry_capped(&mut ar, "content.opf", MAX_XML_BYTES).unwrap(),
-        )
-        .unwrap();
-        assert!(!patched_opf.contains("properties=\"cover-image\""), "EPUB 2 should not add properties");
-        assert!(!patched_opf.contains("belongs-to-collection"), "EPUB 2 should use calibre series metas");
-        assert!(patched_opf.contains("calibre:series\" content=\"My Series\""), "{patched_opf}");
-        assert!(patched_opf.contains("calibre:series_index\" content=\"1\""), "{patched_opf}");
+        let patched_opf =
+            String::from_utf8(read_entry_capped(&mut ar, "content.opf", MAX_XML_BYTES).unwrap())
+                .unwrap();
+        assert!(
+            !patched_opf.contains("properties=\"cover-image\""),
+            "EPUB 2 should not add properties"
+        );
+        assert!(
+            !patched_opf.contains("belongs-to-collection"),
+            "EPUB 2 should use calibre series metas"
+        );
+        assert!(
+            patched_opf.contains("calibre:series\" content=\"My Series\""),
+            "{patched_opf}"
+        );
+        assert!(
+            patched_opf.contains("calibre:series_index\" content=\"1\""),
+            "{patched_opf}"
+        );
 
         let epub = Epub::open(&dst, EncodingChoice::Auto, LanguageChoice::Auto).unwrap();
         assert_eq!(epub.author, "");
         assert_eq!(epub.cover.as_deref(), Some("cover.jpg"));
-        assert_eq!(epub.read("cover.jpg").as_deref(), Some(new_cover.as_slice()));
+        assert_eq!(
+            epub.read("cover.jpg").as_deref(),
+            Some(new_cover.as_slice())
+        );
     }
 
     #[test]
@@ -1641,7 +1705,10 @@ mod tests {
         build_epub(
             &src,
             &[
-                ("META-INF/container.xml", &container_xml("OEBPS/package.opf")),
+                (
+                    "META-INF/container.xml",
+                    &container_xml("OEBPS/package.opf"),
+                ),
                 ("OEBPS/package.opf", opf),
                 ("OEBPS/ch1.xhtml", ch1),
             ],
@@ -1660,7 +1727,10 @@ mod tests {
             read_entry_capped(&mut ar, "OEBPS/package.opf", MAX_XML_BYTES).unwrap(),
         )
         .unwrap();
-        assert!(!patched_opf.contains("belongs-to-collection"), "{patched_opf}");
+        assert!(
+            !patched_opf.contains("belongs-to-collection"),
+            "{patched_opf}"
+        );
         assert!(!patched_opf.contains("calibre:series"), "{patched_opf}");
 
         let epub = Epub::open(&dst, EncodingChoice::Auto, LanguageChoice::Auto).unwrap();

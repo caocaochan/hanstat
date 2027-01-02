@@ -2,12 +2,11 @@ package io.github.caocaochan.hanstat
 
 import android.content.Context
 import android.graphics.BitmapFactory
-import androidx.activity.BackEventCompat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.CancellationException
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -88,7 +87,7 @@ internal fun SetupWizardScreen(
     onOpenDropbox: () -> Unit,
     onOpenLanSync: () -> Unit,
     onFinish: (commitLanguages: Boolean, selectedCodes: List<String>) -> Unit,
-    onPredictiveClose: (suspend (Flow<BackEventCompat>, () -> Unit) -> Unit)? = null,
+    beginPredictiveClose: (() -> ScreenTransitionController<*>.PredictiveBackSession)? = null,
 ) {
     val p = LocalYedu.current
     val surface = LocalYeduSurface.current
@@ -351,20 +350,18 @@ internal fun SetupWizardScreen(
         BackHandler(enabled = canHandleBack, onBack = onSystemBack)
     } else {
         PredictiveBackHandler(enabled = canHandleBack) { progress ->
-            if (stepIndex > 0) {
-                stepController.handlePredictiveBack(
-                    progressFlow = progress,
-                    predictTarget = { (stepIndex - 1).coerceAtLeast(0) },
-                    onCommit = onSystemBack,
-                )
-            } else if (onPredictiveClose != null) {
-                onPredictiveClose(progress, onSystemBack)
+            val session = if (stepIndex > 0) {
+                stepController.beginPredictiveBack((stepIndex - 1).coerceAtLeast(0))
+            } else if (beginPredictiveClose != null) {
+                beginPredictiveClose()
             } else {
-                stepController.handlePredictiveBack(
-                    progressFlow = progress,
-                    predictTarget = { null },
-                    onCommit = onSystemBack,
-                )
+                stepController.beginPredictiveBack(null)
+            }
+            try {
+                progress.collect { event -> session.onEvent(event) }
+                session.onCommit(onSystemBack)
+            } catch (_: CancellationException) {
+                session.onCancel()
             }
         }
     }

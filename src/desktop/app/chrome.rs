@@ -944,142 +944,156 @@ impl YeduApp {
                     ),
                 )
             }
-            OpenMenu::AddBooks => (
-                left_inset + nav_width * th.ui_scale,
-                286.0 * th.ui_scale,
-                popover_surface(&th)
-                    .min_w(th.sz(246.0))
-                    .max_w(px((vp_w - 24.0).max(200.0)))
-                    .child(
-                        div()
-                            .id("add-books-menu-scroll")
-                            .max_h(px(drop_max_h))
-                            .overflow_y_scroll()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.0))
-                            .child(
-                                menu_row(
-                                    "m-add-files",
-                                    "From files…",
-                                    Some(Icon::Import),
-                                    Some("Ctrl+O"),
-                                    &th,
+            OpenMenu::AddBooks => {
+                (
+                    left_inset + nav_width * th.ui_scale,
+                    286.0 * th.ui_scale,
+                    popover_surface(&th)
+                        .min_w(th.sz(246.0))
+                        .max_w(px((vp_w - 24.0).max(200.0)))
+                        .child(
+                            div()
+                                .id("add-books-menu-scroll")
+                                .max_h(px(drop_max_h))
+                                .overflow_y_scroll()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(
+                                    menu_row(
+                                        "m-add-files",
+                                        "From files…",
+                                        Some(Icon::Import),
+                                        Some("Ctrl+O"),
+                                        &th,
+                                    )
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.pick_and_open_book(cx)),
+                                    ),
                                 )
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.pick_and_open_book(cx)),
+                                .when(self.has_visible_catalogues(), |d| {
+                                    let has_zh = self.has_visible_lang(Lang::Zh);
+                                    let has_ko = self.has_visible_lang(Lang::Ko);
+                                    d.child(divider_h(&th))
+                                        .when(
+                                            has_zh && self.store.settings.duchinese.enabled,
+                                            |d| {
+                                                d.child(
+                                                    menu_row(
+                                                        "m-add-du",
+                                                        "DuChinese…",
+                                                        Some(Icon::Browse),
+                                                        None,
+                                                        &th,
+                                                    )
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.open_catalogue_modal(
+                                                            CatalogueTab::DuChinese,
+                                                            cx,
+                                                        );
+                                                    })),
+                                                )
+                                            },
+                                        )
+                                        .when(has_zh, |d| {
+                                            d.child(
+                                                menu_row(
+                                                    "m-add-jj",
+                                                    "JJWXC (晋江文学城)…",
+                                                    Some(Icon::Browse),
+                                                    None,
+                                                    &th,
+                                                )
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.open_catalogue_modal(
+                                                        CatalogueTab::Jjwxc,
+                                                        cx,
+                                                    );
+                                                })),
+                                            )
+                                            .child(
+                                                menu_row(
+                                                    "m-add-cp",
+                                                    "Gongzicp (长佩文学)…",
+                                                    Some(Icon::Browse),
+                                                    None,
+                                                    &th,
+                                                )
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.open_catalogue_modal(
+                                                        CatalogueTab::Gongzicp,
+                                                        cx,
+                                                    );
+                                                })),
+                                            )
+                                            .child(
+                                                menu_row(
+                                                    "m-add-my",
+                                                    "Myrics (米國度)…",
+                                                    Some(Icon::Browse),
+                                                    None,
+                                                    &th,
+                                                )
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.open_catalogue_modal(
+                                                        CatalogueTab::Myrics,
+                                                        cx,
+                                                    );
+                                                })),
+                                            )
+                                            .child(
+                                                menu_row(
+                                                    "m-add-sc",
+                                                    "Slow Chinese…",
+                                                    Some(Icon::Browse),
+                                                    None,
+                                                    &th,
+                                                )
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.open_catalogue_modal(
+                                                        CatalogueTab::SlowChinese,
+                                                        cx,
+                                                    );
+                                                })),
+                                            )
+                                        })
+                                        .when(has_ko, |d| {
+                                            d.child(
+                                                menu_row(
+                                                    "m-add-kr",
+                                                    "두루책방 (Korean)…",
+                                                    Some(Icon::Browse),
+                                                    None,
+                                                    &th,
+                                                )
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.open_catalogue_modal(
+                                                        CatalogueTab::Duru,
+                                                        cx,
+                                                    );
+                                                })),
+                                            )
+                                        })
+                                })
+                                .child(divider_h(&th))
+                                .child(
+                                    menu_row(
+                                        "m-add-hbook",
+                                        "Import audio package (.hbook)…",
+                                        Some(Icon::Audiobook),
+                                        None,
+                                        &th,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.open_menu = None;
+                                            this.import_hbook_dialog(cx);
+                                        },
+                                    )),
                                 ),
-                            )
-                            .when(self.has_visible_catalogues(), |d| {
-                                let has_zh = self.has_visible_lang(Lang::Zh);
-                                let has_ko = self.has_visible_lang(Lang::Ko);
-                                d.child(divider_h(&th))
-                                    .when(has_zh && self.store.settings.duchinese.enabled, |d| {
-                                        d.child(
-                                            menu_row(
-                                                "m-add-du",
-                                                "DuChinese…",
-                                                Some(Icon::Browse),
-                                                None,
-                                                &th,
-                                            )
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.open_catalogue_modal(
-                                                    CatalogueTab::DuChinese,
-                                                    cx,
-                                                );
-                                            })),
-                                        )
-                                    })
-                                    .when(has_zh, |d| {
-                                        d.child(
-                                            menu_row(
-                                                "m-add-jj",
-                                                "JJWXC (晋江文学城)…",
-                                                Some(Icon::Browse),
-                                                None,
-                                                &th,
-                                            )
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.open_catalogue_modal(CatalogueTab::Jjwxc, cx);
-                                            })),
-                                        )
-                                        .child(
-                                            menu_row(
-                                                "m-add-cp",
-                                                "Gongzicp (长佩文学)…",
-                                                Some(Icon::Browse),
-                                                None,
-                                                &th,
-                                            )
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.open_catalogue_modal(
-                                                    CatalogueTab::Gongzicp,
-                                                    cx,
-                                                );
-                                            })),
-                                        )
-                                        .child(
-                                            menu_row(
-                                                "m-add-my",
-                                                "Myrics (米國度)…",
-                                                Some(Icon::Browse),
-                                                None,
-                                                &th,
-                                            )
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.open_catalogue_modal(CatalogueTab::Myrics, cx);
-                                            })),
-                                        )
-                                        .child(
-                                            menu_row(
-                                                "m-add-sc",
-                                                "Slow Chinese…",
-                                                Some(Icon::Browse),
-                                                None,
-                                                &th,
-                                            )
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.open_catalogue_modal(
-                                                    CatalogueTab::SlowChinese,
-                                                    cx,
-                                                );
-                                            })),
-                                        )
-                                    })
-                                    .when(has_ko, |d| {
-                                        d.child(
-                                            menu_row(
-                                                "m-add-kr",
-                                                "두루책방 (Korean)…",
-                                                Some(Icon::Browse),
-                                                None,
-                                                &th,
-                                            )
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.open_catalogue_modal(CatalogueTab::Duru, cx);
-                                            })),
-                                        )
-                                    })
-                            })
-                            .child(divider_h(&th))
-                            .child(
-                                menu_row(
-                                    "m-add-hbook",
-                                    "Import audio package (.hbook)…",
-                                    Some(Icon::Audiobook),
-                                    None,
-                                    &th,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.open_menu = None;
-                                        this.import_hbook_dialog(cx);
-                                    },
-                                )),
-                            ),
-                    ),
-            ),
+                        ),
+                )
+            }
             OpenMenu::Help => (
                 left_inset + (nav_width + actions_width) * th.ui_scale,
                 250.0 * th.ui_scale,

@@ -33,11 +33,9 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import androidx.compose.ui.zIndex
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 
 /**
@@ -158,41 +156,40 @@ internal class ScreenTransitionController<S>(
     }
 
     /**
-     * Collects a [PredictiveBackHandler] progress flow, animating the outgoing screen interactively
-     * in the swipe direction while revealing [predictTarget] underneath, then continuing smoothly
+     * Drives a single [PredictiveBackHandler] gesture, animating the outgoing screen interactively
+     * in the swipe direction while revealing [target] underneath, then continuing smoothly
      * on commit or settling smoothly back to full screen on cancel.
      */
-    internal suspend fun handlePredictiveBack(
-        progressFlow: Flow<BackEventCompat>,
-        predictTarget: () -> S?,
-        onCommit: () -> Unit,
+    internal inner class PredictiveBackSession(
+        private val target: S?,
     ) {
-        cancelJob?.cancel()
-        cancelJob = null
+        private var initialTouchY: Float? = null
+        private var lastEdge = BackEventCompat.EDGE_LEFT
+        private var lastTouchYNorm = 0f
 
-        val target = predictTarget()
-        var initialTouchY: Float? = null
-        var lastEdge = BackEventCompat.EDGE_LEFT
-        var lastTouchYNorm = 0f
+        init {
+            cancelJob?.cancel()
+            cancelJob = null
+        }
 
-        try {
-            progressFlow.collect { event ->
-                if (activeTransition != null) {
-                    activeTransition = null
-                }
-                if (target != null && target != settledScreen) {
-                    peekTarget = target
-                }
-                lastEdge = event.swipeEdge
-                peekEdge = lastEdge
-                val startY = initialTouchY ?: event.touchY.also { initialTouchY = it }
-                val denom = (containerHeightPx * 0.45f).coerceAtLeast(1f)
-                lastTouchYNorm = ((event.touchY - startY) / denom).coerceIn(-1f, 1f)
-                dragTouchYNorm.snapTo(lastTouchYNorm)
-                val eased = PredictiveBackProgressEasing.transform(event.progress.coerceIn(0f, 1f))
-                dragProgress.snapTo(eased)
+        suspend fun onEvent(event: BackEventCompat) {
+            if (activeTransition != null) {
+                activeTransition = null
             }
+            if (target != null && target != settledScreen) {
+                peekTarget = target
+            }
+            lastEdge = event.swipeEdge
+            peekEdge = lastEdge
+            val startY = initialTouchY ?: event.touchY.also { initialTouchY = it }
+            val denom = (containerHeightPx * 0.45f).coerceAtLeast(1f)
+            lastTouchYNorm = ((event.touchY - startY) / denom).coerceIn(-1f, 1f)
+            dragTouchYNorm.snapTo(lastTouchYNorm)
+            val eased = PredictiveBackProgressEasing.transform(event.progress.coerceIn(0f, 1f))
+            dragProgress.snapTo(eased)
+        }
 
+        suspend fun onCommit(onCommit: () -> Unit) {
             // Gesture committed: hand off from the exact release point with zero snap.
             val releaseProgress = dragProgress.value
             val outgoing = settledScreen
@@ -216,7 +213,9 @@ internal class ScreenTransitionController<S>(
                 dragTouchYNorm.snapTo(0f)
                 onCommit()
             }
-        } catch (_: CancellationException) {
+        }
+
+        fun onCancel() {
             // Cancelled gesture: smoothly spring the card back to full-screen on hostScope
             // (PredictiveBackHandler's own coroutine is already cancelled here).
             if (dragProgress.value > 0.001f) {
@@ -236,6 +235,9 @@ internal class ScreenTransitionController<S>(
             }
         }
     }
+
+    internal fun beginPredictiveBack(target: S?): PredictiveBackSession =
+        PredictiveBackSession(target)
 }
 
 @Composable

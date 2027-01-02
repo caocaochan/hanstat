@@ -564,7 +564,8 @@ pub(super) fn render_settings_dictionary(
                     .gap(px(5.0))
                     .pt(px(6.0));
                 if lang_open {
-                    for (li, target_lang) in app.visible_languages(&[lang]).into_iter().enumerate() {
+                    for (li, target_lang) in app.visible_languages(&[lang]).into_iter().enumerate()
+                    {
                         let id_set = d.id.clone();
                         let is_cur = target_lang == lang;
                         lang_picker = lang_picker.child(

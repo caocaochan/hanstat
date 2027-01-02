@@ -1860,7 +1860,12 @@ pub fn render_title_card_jpeg(
     // 155° CSS linear gradient matching `components::book_cover`.
     let rad = 155.0_f32.to_radians();
     let (dx, dy) = (rad.sin(), -rad.cos());
-    let corners = [(0.0_f32, 0.0_f32), (W as f32, 0.0), (0.0, H as f32), (W as f32, H as f32)];
+    let corners = [
+        (0.0_f32, 0.0_f32),
+        (W as f32, 0.0),
+        (0.0, H as f32),
+        (W as f32, H as f32),
+    ];
     let mut min_p = f32::INFINITY;
     let mut max_p = f32::NEG_INFINITY;
     for (cx, cy) in corners {
@@ -1880,7 +1885,12 @@ pub fn render_title_card_jpeg(
             img.put_pixel(
                 x,
                 y,
-                Rgba([ch(top_c.r, bot_c.r), ch(top_c.g, bot_c.g), ch(top_c.b, bot_c.b), 255]),
+                Rgba([
+                    ch(top_c.r, bot_c.r),
+                    ch(top_c.g, bot_c.g),
+                    ch(top_c.b, bot_c.b),
+                    255,
+                ]),
             );
         }
     }
@@ -1942,7 +1952,8 @@ pub fn render_title_card_jpeg(
     let block_h = lines.len() as f32 * line_h;
     let top_bound = pad + 72.0;
     let bottom_bound = H as f32 - pad - 100.0;
-    let start_y = top_bound + ((bottom_bound - top_bound) - block_h).max(0.0) * 0.5 + title_size * 0.82;
+    let start_y =
+        top_bound + ((bottom_bound - top_bound) - block_h).max(0.0) * 0.5 + title_size * 0.82;
     let text_col = hsla_to_rgba(th.text, 1.0);
     for (i, line) in lines.iter().enumerate() {
         draw_text_mixed(
@@ -2284,9 +2295,24 @@ mod tests {
             let _ = std::fs::create_dir_all(dir);
         }
         for (tag, id, title, th) in [
-            ("zh-mocha", "0123456789abcdef", "三体 · 地球往事", crate::theme::YeduTheme::mocha()),
-            ("en-latte", "fedcba9876543210", "A Very Long English Novel Title", crate::theme::YeduTheme::latte()),
-            ("ko-mocha", "1122334455667788", "여름날의 터널", crate::theme::YeduTheme::mocha()),
+            (
+                "zh-mocha",
+                "0123456789abcdef",
+                "三体 · 地球往事",
+                crate::theme::YeduTheme::mocha(),
+            ),
+            (
+                "en-latte",
+                "fedcba9876543210",
+                "A Very Long English Novel Title",
+                crate::theme::YeduTheme::latte(),
+            ),
+            (
+                "ko-mocha",
+                "1122334455667788",
+                "여름날의 터널",
+                crate::theme::YeduTheme::mocha(),
+            ),
         ] {
             let bytes = render_title_card_jpeg(id, title, &th).unwrap();
             let decoded = image::load_from_memory(&bytes).unwrap();

@@ -592,21 +592,22 @@ pub(super) fn render_book_analysis_options_modal(
         .into_any_element();
 
     let vis_langs = app.visible_languages(&[]);
-    let choice_lang = |c: hanstat::extract::LanguageChoice| -> Option<hanstat_reading_core::lang::Lang> {
-        use hanstat::extract::LanguageChoice as LC;
-        use hanstat_reading_core::lang::Lang;
-        match c {
-            LC::Auto => None,
-            LC::Chinese => Some(Lang::Zh),
-            LC::Korean => Some(Lang::Ko),
-            LC::Japanese => Some(Lang::Ja),
-            LC::English => Some(Lang::En),
-            LC::German => Some(Lang::De),
-            LC::French => Some(Lang::Fr),
-            LC::Spanish => Some(Lang::Es),
-            LC::Indonesian => Some(Lang::Id),
-        }
-    };
+    let choice_lang =
+        |c: hanstat::extract::LanguageChoice| -> Option<hanstat_reading_core::lang::Lang> {
+            use hanstat::extract::LanguageChoice as LC;
+            use hanstat_reading_core::lang::Lang;
+            match c {
+                LC::Auto => None,
+                LC::Chinese => Some(Lang::Zh),
+                LC::Korean => Some(Lang::Ko),
+                LC::Japanese => Some(Lang::Ja),
+                LC::English => Some(Lang::En),
+                LC::German => Some(Lang::De),
+                LC::French => Some(Lang::Fr),
+                LC::Spanish => Some(Lang::Es),
+                LC::Indonesian => Some(Lang::Id),
+            }
+        };
     let mut lang_row = div().flex().flex_wrap().gap(px(6.0));
     for (i, &choice) in hanstat::extract::LanguageChoice::ALL.iter().enumerate() {
         let active = app.book_opts_lang == choice;

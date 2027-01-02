@@ -1394,7 +1394,10 @@ mod tests {
         assert!(s.is_lang_visible(Lang::Ja, &[]));
         assert!(!s.is_lang_visible(Lang::Zh, &[]));
         // Existing extra language is included without leaking unrelated languages.
-        assert_eq!(s.visible_languages(&[Lang::Ko]), vec![Lang::Ja, Lang::De, Lang::Ko]);
+        assert_eq!(
+            s.visible_languages(&[Lang::Ko]),
+            vec![Lang::Ja, Lang::De, Lang::Ko]
+        );
 
         // Re-running migration is a no-op once studied_languages is non-empty.
         assert!(!s.seed_studied_languages_from_library(&[Lang::Zh], 0));

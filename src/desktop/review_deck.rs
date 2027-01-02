@@ -359,9 +359,8 @@ impl YeduApp {
             rows.iter().filter_map(|r| r.lang).collect();
         let visible_langs = self.visible_languages(&deck_langs);
         self.review.menu = None;
-        let window = cx.new(|cx| {
-            DeckWindow::new(desk, id, page, rows, typo_overrides, visible_langs, cx)
-        });
+        let window =
+            cx.new(|cx| DeckWindow::new(desk, id, page, rows, typo_overrides, visible_langs, cx));
         cx.subscribe(&window, move |app, window, event, cx| match event {
             DeckEvent::Close => app.close_deck(cx),
             DeckEvent::Changed => {

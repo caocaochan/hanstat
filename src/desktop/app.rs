@@ -765,12 +765,14 @@ impl YeduApp {
             // Existing profile created before the Setup Wizard existed: never interrupt,
             // and pre-seed prompted languages so only genuinely new languages prompt later.
             store.settings.first_run_completed = true;
-            store.settings.mark_languages_prompted(existing_langs.iter().copied());
+            store
+                .settings
+                .mark_languages_prompted(existing_langs.iter().copied());
             init_settings_dirty = true;
         }
         // Older profiles that have not set studied_languages yet: seed from existing library books.
-        let studied_sync_ts = crate::sync_backend::SettingsSyncTimestamps::load()
-            .get("studied_languages");
+        let studied_sync_ts =
+            crate::sync_backend::SettingsSyncTimestamps::load().get("studied_languages");
         if store
             .settings
             .seed_studied_languages_from_library(&existing_langs, studied_sync_ts)

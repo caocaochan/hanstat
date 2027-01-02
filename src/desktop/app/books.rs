@@ -1009,9 +1009,7 @@ impl YeduApp {
                             .as_deref()
                             .map(str::trim)
                             .filter(|n| !n.is_empty())
-                            .map(|name| {
-                                (name.to_owned(), s.series_index_tenths.filter(|&v| v > 0))
-                            })
+                            .map(|name| (name.to_owned(), s.series_index_tenths.filter(|&v| v > 0)))
                     })
             })
             .flatten();
