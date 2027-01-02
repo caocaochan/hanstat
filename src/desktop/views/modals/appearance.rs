@@ -833,7 +833,7 @@ pub(super) fn render_settings_appearance(
                         ),
                     th,
                 ))
-                .child(setting_row(
+                .child(setting_block(
                     "Mascot night hours (囊萤夜读)",
                     if night_start == night_end {
                         "Equal dusk & dawn = always night fireflies"
@@ -841,6 +841,7 @@ pub(super) fn render_settings_appearance(
                         "Exact-minute dusk and dawn schedule for night firefly sprite sheet"
                     },
                     div()
+                        .w_full()
                         .flex()
                         .flex_wrap()
                         .items_center()

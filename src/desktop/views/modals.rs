@@ -782,7 +782,7 @@ pub(crate) fn setting_row(
 /// multiple lines. Placing a `flex_wrap()` container in a full-width column
 /// below the label prevents Taffy from shrinking it to min-content width and
 /// overflowing into subsequent rows.
-fn setting_block(
+pub(crate) fn setting_block(
     title: impl Into<gpui::SharedString>,
     desc: impl Into<gpui::SharedString>,
     control: impl IntoElement,

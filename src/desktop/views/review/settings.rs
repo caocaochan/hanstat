@@ -9,7 +9,7 @@ use crate::components::{
 };
 use crate::icons::{Icon, icon};
 use crate::theme::{YeduTheme, with_alpha};
-use crate::views::modals::setting_row;
+use crate::views::modals::{setting_block, setting_row};
 use gpui::{
     Context, CursorStyle, Div, FontWeight, MouseButton, SharedString, Stateful, Window, deferred,
     div, prelude::*, px, rems,
@@ -534,7 +534,7 @@ fn fun(rules: &Rules, th: &YeduTheme, cx: &mut Cx) -> Div {
 /// and (when Anki is set up) where cards go.
 fn popup(app: &YeduApp, rules: &Rules, th: &YeduTheme, window: &Window, cx: &mut Cx) -> Div {
     let active_kinds = rules.effective_plus_kinds();
-    let mut kind_chips = div().flex().flex_wrap().justify_end().gap(px(6.0));
+    let mut kind_chips = div().w_full().flex().flex_wrap().items_center().gap(px(6.0));
     for (i, own) in TEXT_KINDS.into_iter().enumerate() {
         let on = active_kinds.contains(&own);
         let glyph = Some(match own {
@@ -574,7 +574,7 @@ fn popup(app: &YeduApp, rules: &Rules, th: &YeduTheme, window: &Window, cx: &mut
         );
     }
 
-    let mut popup = part("+ IN THE POPUP", th).child(setting_row(
+    let mut popup = part("+ IN THE POPUP", th).child(setting_block(
         "Card types to create",
         "Pick one or more types created when you press + in the popup.",
         kind_chips,
@@ -609,7 +609,6 @@ fn popup(app: &YeduApp, rules: &Rules, th: &YeduTheme, window: &Window, cx: &mut
 
         let mut controls = div()
             .flex()
-            .flex_wrap()
             .items_center()
             .justify_end()
             .gap(px(8.0));
