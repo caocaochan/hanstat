@@ -844,6 +844,13 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
         return applied
     }
 
+    fun renameBook(bookId: String, title: String) {
+        val clean = title.trim()
+        if (clean.isEmpty()) return
+        val values = ContentValues().apply { put("book_title", clean) }
+        writableDatabase.update("sessions", values, "book_id = ?", arrayOf(bookId))
+    }
+
     fun todaySummary(
         todayEpoch: Long = LocalDate.now().toEpochDay(),
         goalListening: Boolean = false,

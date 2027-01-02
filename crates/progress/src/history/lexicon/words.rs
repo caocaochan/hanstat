@@ -492,9 +492,12 @@ pub(super) fn history(
     let mut books = from.iter().collect::<Vec<_>>();
     books.sort_by_key(|b| std::cmp::Reverse((b.1.n, b.1.at)));
     let see_kind = if s.met.is_empty() { KINDS[2] } else { KINDS[3] };
-    b.shelf("Where you met it", below("See all", json!({"evidence":see_kind})), books.iter().take(LONG).map(|(id, m)|
-        json!({"cover":id,"plain":true,"title":shelf.and_then(|s| s.find(id).map(|i| s.books[i].info.title.as_str())).unwrap_or("Removed book"),
-            "sub":format!("Chapter {} · {}",m.place.0+1,between(m.day,m.day,x.today)),"value":plural(m.n,unit),"tone":"lavender","button":passage(id,m.place)})).collect(), 3);
+    b.shelf("Where you met it", below("See all", json!({"evidence":see_kind})), books.iter().take(LONG).map(|(id, m)| {
+        let in_lib = shelf.is_some_and(|s| s.live(id).is_some());
+        json!({"cover":id,"plain":true,"title":x.book_name(shelf, id, "Removed book"),
+            "sub":format!("Chapter {} · {}",m.place.0+1,between(m.day,m.day,x.today)),"value":plural(m.n,unit),"tone":"lavender",
+            "button":if in_lib { passage(id,m.place) } else { Value::Null }})
+    }).collect(), 3);
     let mut more = vec![];
     if let Some((id, p)) = &last {
         more.push(tool("book", "Read in context", passage(id, *p)));
@@ -862,9 +865,7 @@ pub(super) fn characters(
     for w in behind.words.iter().take(LONG) {
         let e = u.words.get(*w);
         let sub = match chars::passage(x, u, k, w)? {
-            Some((id, _)) => s
-                .find(&id)
-                .map_or("Removed book".into(), |i| s.books[i].info.title.clone()),
+            Some((id, _)) => x.book_name(Some(s), &id, "Removed book"),
             None => e.map_or("Not in your Library".into(), |e| {
                 format!("{} in your Library", plural(e.count as usize, "time"))
             }),

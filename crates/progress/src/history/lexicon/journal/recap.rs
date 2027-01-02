@@ -98,8 +98,11 @@ pub(super) fn report(x: &Ctx, s: &Shelf, f: &Facts, data: &Data, p: Period) -> R
         if ms == 0 {
             continue;
         }
-        let Some(i) = s.find(id) else {
+        let Some(i) = s.live(id) else {
             gone += 1;
+            if title(x, s, id).is_some() {
+                books.insert(id.clone(), ms);
+            }
             continue;
         };
         books.insert(id.clone(), ms);
@@ -335,17 +338,28 @@ pub(super) fn show(
             r.books
                 .iter()
                 .map(|(id, ms)| {
-                    book(
-                        id,
-                        format!("{}\n{}", title(x, s, id).unwrap_or_default(), duration(*ms)),
-                        vec![open(id)],
-                    )
+                    let label = format!(
+                        "{}\n{}",
+                        title(x, s, id).unwrap_or_else(|| "Removed book".into()),
+                        duration(*ms)
+                    );
+                    if s.live(id).is_some() {
+                        book(id, label, vec![open(id)])
+                    } else {
+                        line(label)
+                    }
                 })
                 .collect(),
         );
         return Ok(());
     } else {
-        let ids = r.books.iter().take(SHOWN).map(|b| &b.0).collect::<Vec<_>>();
+        let ids = r
+            .books
+            .iter()
+            .filter(|(id, _)| s.live(id).is_some())
+            .take(SHOWN)
+            .map(|b| &b.0)
+            .collect::<Vec<_>>();
         let mut row = json!({"covers":ids,"label":plural(r.books.len(), "book") + " read"});
         row["buttons"] = json!([button(
             "All books",

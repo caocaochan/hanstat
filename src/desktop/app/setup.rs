@@ -831,6 +831,9 @@ impl YeduApp {
         if outcome.need_dict_reload {
             self.dict_engine.reload();
         }
+        if outcome.need_fonts_reload {
+            self.scan_reader_fonts_async(cx);
+        }
         if outcome.need_tts_reload {
             self.tts.config =
                 crate::tts_engine::TtsConfig::load_for_slot(self.tts.config.active_slot);

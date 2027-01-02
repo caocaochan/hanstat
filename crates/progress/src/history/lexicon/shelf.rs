@@ -242,6 +242,16 @@ impl Shelf {
     pub(super) fn is_catalog_only(&self) -> bool {
         self.catalog_only
     }
+    /// Index of a book currently in the Library (excluding finished-only catalog ghosts
+    /// that carry no title).
+    pub(super) fn live(&self, id: &str) -> Option<usize> {
+        self.find(id)
+            .filter(|&i| !self.books[i].info.title.trim().is_empty())
+    }
+    /// Title of a book currently in the Library.
+    pub(super) fn live_title(&self, id: &str) -> Option<&str> {
+        self.live(id).map(|i| self.books[i].info.title.as_str())
+    }
     /// A Library book with no saved analysis. It stays visible in a set.
     pub fn missing(&mut self, info: Edition) {
         self.books.push(Book {

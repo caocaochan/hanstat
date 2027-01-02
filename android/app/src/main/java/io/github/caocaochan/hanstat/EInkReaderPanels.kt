@@ -49,7 +49,6 @@ internal fun EInkSettingsTabs(
     PageSection("Screen", 0.dp) {
         EInkLines(
             { EInkToggleRow("Night mode", "White text on black", settings.invertNight) { v -> onUpdate { it.copy(invertNight = v) } } },
-            { BoldEnhancementControl(settings.boldEnhancement, { level -> onUpdate { it.copy(boldEnhancement = level) } }) },
             { EInkToggleRow("Greyscale pictures", "Covers and pictures without colour, with more contrast", settings.grayscaleImages) { v -> onUpdate { it.copy(grayscaleImages = v) } } },
             { EInkToggleRow("Keep screen on while reading", null, settings.keepScreenOn) { v -> onUpdate { it.copy(keepScreenOn = v) } } },
             { EInkToggleRow("Pages instead of scrolling", "Turn settings, lists and lookup page by page", settings.paginatedLists) { v -> onUpdate { it.copy(paginatedLists = v) } } },
@@ -175,8 +174,6 @@ internal fun EInkAppearanceTabs(
     onFonts: () -> Unit,
     onVnSettings: (() -> Unit)?,
     script: @Composable () -> Unit,
-    bold: Int?,
-    onBold: ((Int) -> Unit)?,
     /** The row for marking words, when a book is open. */
     marking: @Composable () -> Unit,
     /** Named reader presets tab content (monochrome paged cards). */
@@ -190,7 +187,10 @@ internal fun EInkAppearanceTabs(
     }
     PageSection("Text") {
         EInkStepper("Text size", layout.fontSize, ReaderTextSizes, 1f, { "${it.roundToInt()}" }, next = ::nextTextSize) { onLayout(layout.copy(fontSize = it)) }
-        if (bold != null && onBold != null) BoldEnhancementControl(bold, onBold)
+        BoldEnhancementControl(
+            level = layout.effectiveBoldEnhancement,
+            onChange = { level -> onLayout(layout.copy(boldEnhancement = level.coerceIn(0, EINK_BOLD_ENHANCEMENT_MAX))) },
+        )
         ActionRow("Font", readerFontLabel(layout.font, language), Glyph.Type, onClick = onFonts)
         script()
     }

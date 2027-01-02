@@ -414,8 +414,8 @@ pub(crate) fn snapshot(id: &str, b: &rs::BookStats, hour: u32) -> Value {
         rows.push(json!({"day":day,"session":sid,"started":s.start.saturating_mul(1000),"ended":s.end.max(s.start).saturating_mul(1000),"ms":(s.totals.read_secs*1000.).round() as u64,"listening":(s.totals.listen_secs*1000.).round() as u64,"units":s.totals.read_chars,"heard":s.totals.listen_chars}));
     }
     let mut out = json!({"op":"native","book":id,"lang":b.lang.tag(),"rows":rows});
-    if hanstat_stats::stats::is_comic(id) {
-        out["title"] = json!(b.title)
+    if !b.title.trim().is_empty() {
+        out["title"] = json!(b.title.trim());
     }
     out
 }

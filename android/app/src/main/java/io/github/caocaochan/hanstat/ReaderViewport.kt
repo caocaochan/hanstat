@@ -32,8 +32,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.asAndroidPath
@@ -92,7 +94,7 @@ internal data class ViewportSelection(
 )
 
 internal class ReaderViewportController {
-    internal var view: NativePageView? = null
+    internal var view: NativePageView? by mutableStateOf(null)
 
     fun turnImmediate(offset: Int): Boolean = view?.turnImmediate(offset) == true
 
@@ -291,6 +293,7 @@ internal fun ReaderViewport(
                     view.onToggleControlsTap = onToggleControlsTap
                     view.onPageSwipe = onPageSwipe
                     view.applyEInkSettings(einkSettings)
+                    view.applyBoldEnhancement(layout.effectiveBoldEnhancement)
                     view.hasPreviousChapter = hasPreviousChapter
                     view.hasNextChapter = hasNextChapter
                     view.onMarkBookRead = onMarkBookRead
@@ -348,7 +351,19 @@ internal class NativePageView(context: Context) : View(context) {
         }
     var performance: ReaderPerformance? = null
     private var einkSettings: EInkSettings = EInkSettings()
+    private var layoutBoldEnhancement: Int = 0
     private var appliedBooxDither: Boolean? = null
+
+    fun applyBoldEnhancement(level: Int) {
+        val clamped = level.coerceIn(0, EINK_BOLD_ENHANCEMENT_MAX)
+        if (layoutBoldEnhancement != clamped) {
+            layoutBoldEnhancement = clamped
+            if (BuildConfig.EREADER_BUILD) {
+                clearRenderNodeCaches()
+                invalidate()
+            }
+        }
+    }
 
     fun applyEInkSettings(settings: EInkSettings) {
         val changed = einkSettings != settings
@@ -381,7 +396,11 @@ internal class NativePageView(context: Context) : View(context) {
     }
 
     private fun applyBoldStroke(paint: Paint, sizePx: Float, ruby: Boolean = false) {
-        val level = einkSettings.boldEnhancement.coerceIn(0, EINK_BOLD_ENHANCEMENT_MAX)
+        val level = if (BuildConfig.EREADER_BUILD) {
+            layoutBoldEnhancement.coerceIn(0, EINK_BOLD_ENHANCEMENT_MAX)
+        } else {
+            einkSettings.boldEnhancement.coerceIn(0, EINK_BOLD_ENHANCEMENT_MAX)
+        }
         if (level <= 0) {
             paint.style = Paint.Style.FILL
             paint.strokeWidth = 0f
@@ -969,7 +988,7 @@ internal class NativePageView(context: Context) : View(context) {
         } else {
             View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
         }
-        if (changed) invalidate()
+        if (changed || !covered) invalidate()
     }
 
     fun show(
@@ -2362,6 +2381,7 @@ internal class NativePageView(context: Context) : View(context) {
             val gap = (line.height - fontSize).coerceAtLeast(fontSize * 0.55f)
             val emSize = typesetRubySize(fontSize, gap) ?: (fontSize * 0.45f)
             rubyPaint.textSize = emSize
+            applyBoldStroke(rubyPaint, emSize, ruby = true)
             rubyPaint.typeface = NativeReaderLayoutEngine.typefaceFor(font, bold = false, language)
             rubyPaint.color = if (BuildConfig.EREADER_BUILD) inkColor else emphasisColorArgb?.let { BookColors.bookText(it, baseArgb, darkTheme) } ?: inkColor
             val rCenter = inkCenterYOffset(rubyPaint, mark)
@@ -2686,6 +2706,7 @@ internal class NativePageView(context: Context) : View(context) {
                     val drawSz = tcySizes?.get(idx) ?: effFontSize
                     if (curSize != drawSz) {
                         textPaint.textSize = drawSz
+                        applyBoldStroke(textPaint, drawSz)
                         curSize = drawSz
                         fm = textPaint.fontMetrics
                         centerOffset = -(fm.ascent + fm.descent) * 0.5f
@@ -2745,6 +2766,7 @@ internal class NativePageView(context: Context) : View(context) {
                 if (mark.isNotEmpty() && (modeByte and VerticalGlyphPlan.FLAG_TAKES_EMPHASIS) != 0) {
                     val emSize = typesetRubySize(effFontSize, effFontSize * 0.55f) ?: (effFontSize * 0.45f)
                     rubyPaint.textSize = emSize
+                    applyBoldStroke(rubyPaint, emSize, ruby = true)
                     rubyPaint.typeface = rubyTf
                     rubyPaint.fontFeatureSettings = null
                     rubyPaint.color = if (BuildConfig.EREADER_BUILD) textPaint.color else effEmphasisColor?.let { BookColors.bookText(it, baseArgb, darkTheme) } ?: textPaint.color

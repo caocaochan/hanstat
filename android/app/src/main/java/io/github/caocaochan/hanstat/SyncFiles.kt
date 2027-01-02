@@ -98,8 +98,14 @@ internal class SyncFiles(context: Context) {
     val partial: File = File(app.filesDir, ".sync-partial")
 
     /** Put a received file in place. False if the copy here is as good or better. */
-    fun place(engine: DictionaryEngine, offer: LanAssetOffer, file: File): Boolean =
-        engine.syncPlace(dirs, offer.json().toString(), file.path)
+    fun place(engine: DictionaryEngine, offer: LanAssetOffer, file: File): Boolean {
+        val placed = engine.syncPlace(dirs, offer.json().toString(), file.path)
+        if (placed && offer.kind == "font" && ReaderTypefaces.hasRelayed(app)) {
+            val installed = runCatching { ReaderFontStore(app).scan() }.getOrDefault(emptyList())
+            ReaderTypefaces.reconcileRelayed(app, installed)
+        }
+        return placed
+    }
 
     fun noteReceived(offers: List<LanAssetOffer>) {
         if (offers.isNotEmpty()) marks.assetsReceived(offers)
@@ -128,6 +134,10 @@ internal class SyncFiles(context: Context) {
             dirs, dropbox, prefs.json().toString(), marks.load().json().toString(), allowed.coerceAtLeast(0L).toULong(), covers,
         )
         marks.absorb(result.marks)
+        if (result.downloaded > 0u && ReaderTypefaces.hasRelayed(app)) {
+            val installed = runCatching { ReaderFontStore(app).scan() }.getOrDefault(emptyList())
+            ReaderTypefaces.reconcileRelayed(app, installed)
+        }
         return result
     }
 }

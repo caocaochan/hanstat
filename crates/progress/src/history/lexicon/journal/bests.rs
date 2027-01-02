@@ -484,7 +484,7 @@ pub(super) fn show(x: &Ctx, s: &Shelf, f: &Facts, rows: &mut Vec<Value>) -> Resu
         if matches!(k.group, "Sessions" | "Streaks" | "Books") {
             t += &format!("\n{}", k.rule)
         }
-        let mut row = if s.find(&b.book).is_some() {
+        let mut row = if s.live(&b.book).is_some() {
             book(&b.book, t, vec![])
         } else {
             line(t)

@@ -25,6 +25,7 @@ pub const MAX_LINE_WIDTH_MIN: u16 = 360;
 pub const MAX_LINE_WIDTH_MAX: u16 = 1120;
 pub const BODY_WEIGHT_MIN: u16 = 100;
 pub const BODY_WEIGHT_MAX: u16 = 900;
+pub const BOLD_ENHANCEMENT_MAX: u8 = 30;
 
 pub const VALID_SCRIPTS: &[&str] = &["zh-Hans", "zh-Hant", "ja", "ko", "latin"];
 
@@ -46,6 +47,10 @@ fn default_margins() -> u16 {
 
 fn is_false(v: &bool) -> bool {
     !*v
+}
+
+fn is_zero_u8(v: &u8) -> bool {
+    *v == 0
 }
 
 fn is_zero_u32(v: &u32) -> bool {
@@ -215,6 +220,10 @@ pub struct PresetTypography {
     pub latin_hyphenation: HyphenationMode,
     #[serde(default = "default_true")]
     pub latin_optical_margins: bool,
+    /// E-reader bold text enhancement (`0..=30`; ignored on Desktop and Standard Android,
+    /// and preserved verbatim when those platforms update or sync a preset).
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub bold_enhancement: u8,
 }
 
 impl Default for PresetTypography {
@@ -236,6 +245,7 @@ impl Default for PresetTypography {
             ko_indent: KoIndent::None,
             latin_hyphenation: HyphenationMode::Auto,
             latin_optical_margins: true,
+            bold_enhancement: 0,
         }
     }
 }
@@ -440,6 +450,7 @@ pub fn sanitize_preset(p: &mut ReaderPreset) {
         .max_line_width
         .filter(|&w| w > 0)
         .map(|w| w.clamp(MAX_LINE_WIDTH_MIN, MAX_LINE_WIDTH_MAX));
+    p.typography.bold_enhancement = p.typography.bold_enhancement.min(BOLD_ENHANCEMENT_MAX);
 
     if let Some(fonts) = &mut p.fonts {
         fonts.script = clean_single_line(&fonts.script, 16);
@@ -492,6 +503,7 @@ pub fn validate_preset(p: &ReaderPreset) -> Result<(), &'static str> {
         || !(MARGINS_V_MIN..=MARGINS_V_MAX).contains(&t.margins_v_hundredths)
         || t.max_line_width
             .is_some_and(|w| !(MAX_LINE_WIDTH_MIN..=MAX_LINE_WIDTH_MAX).contains(&w))
+        || t.bold_enhancement > BOLD_ENHANCEMENT_MAX
     {
         return Err("Invalid reader preset typography values.");
     }
@@ -550,7 +562,9 @@ fn font_slot_matches(
 
 /// Returns `true` when `active` matches `preset` on every field `preset` controls.
 ///
-/// - When `ignore_theme` is `true` (Android E-Reader), `preset.theme` is skipped.
+/// - When `ignore_theme` is `true` (Android E-Reader), `preset.theme` is skipped and
+///   `bold_enhancement` is compared. On Desktop and Standard Android (`ignore_theme == false`),
+///   `bold_enhancement` is skipped instead.
 /// - `preset.fonts` is only checked when `active.fonts` targets the same script.
 /// - A preset font family not installed on the current device does not mark the preset modified.
 /// - Margin comparison allows a small rounding tolerance (±3 hundredths) for Android dp round-trips.
@@ -578,7 +592,8 @@ pub fn preset_matches_snapshot(
         && pt.ko_breaks == at.ko_breaks
         && pt.ko_indent == at.ko_indent
         && pt.latin_hyphenation == at.latin_hyphenation
-        && pt.latin_optical_margins == at.latin_optical_margins;
+        && pt.latin_optical_margins == at.latin_optical_margins
+        && (!ignore_theme || pt.bold_enhancement == at.bold_enhancement);
 
     if !typo_ok || preset.layout != active.layout {
         return false;
@@ -704,6 +719,7 @@ mod tests {
         p.typography.paragraph_spacing_hundredths = Some(500);
         p.typography.margins_h_hundredths = 5;
         p.typography.max_line_width = Some(100);
+        p.typography.bold_enhancement = 99;
         p.fonts.as_mut().unwrap().script = "invalid".to_owned();
         sanitize_preset(&mut p);
 
@@ -716,6 +732,7 @@ mod tests {
         );
         assert_eq!(p.typography.margins_h_hundredths, MARGINS_H_MIN);
         assert_eq!(p.typography.max_line_width, Some(MAX_LINE_WIDTH_MIN));
+        assert_eq!(p.typography.bold_enhancement, BOLD_ENHANCEMENT_MAX);
         assert!(p.fonts.is_none());
         assert!(validate_preset(&p).is_ok());
     }
@@ -769,6 +786,12 @@ mod tests {
         active.typography.font_size = p.typography.font_size;
         active.typography.no_paragraph_indent = true;
         assert!(!preset_matches_snapshot(&p, &active, false));
+        assert!(!preset_matches_snapshot(&p, &active, true));
+
+        // Changing bold_enhancement marks it modified on E-Reader only (ignored on Desktop/Standard).
+        active.typography.no_paragraph_indent = false;
+        active.typography.bold_enhancement = 12;
+        assert!(preset_matches_snapshot(&p, &active, false));
         assert!(!preset_matches_snapshot(&p, &active, true));
     }
 

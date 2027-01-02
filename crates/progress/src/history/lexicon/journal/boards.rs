@@ -350,7 +350,7 @@ pub(super) fn day(
         ));
         let saved: i64 = x.c.query_row("SELECT count(DISTINCT word) FROM events WHERE lang=? AND day=? AND kind='save' AND at_ms BETWEEN ? AND ?", params![x.lang, day, v.start, v.end], |r| r.get(0))?;
         facts.push(fact("Words saved", saved));
-        let here = s.find(&v.book).is_some();
+        let here = s.live(&v.book).is_some();
         let session = show(
             "View session",
             json!({"tab":"Pace","open":v.id,"day":null,"page":0}),
@@ -1731,7 +1731,7 @@ pub(super) fn recap(
     );
     let mut high = vec![];
     if let Some((id, ms)) = r.books.first() {
-        high.push(json!({"cover":id,"plain":true,"title":"Most time reading","sub":super::title(x,s,id).unwrap_or_default(),"value":hm(*ms),"tone":"lavender","button":s.find(id).map(|_| open(id))}))
+        high.push(json!({"cover":id,"plain":true,"title":"Most time reading","sub":super::title(x,s,id).unwrap_or_default(),"value":hm(*ms),"tone":"lavender","button":s.live(id).map(|_| open(id))}))
     }
     let row = |icon: &str, title: &str, sub: String, value: String, b: Value| json!({"icon":icon,"plain":true,"title":title,"sub":sub,"value":value,"tone":"lavender","button":b});
     if let Some((d, ms)) = f

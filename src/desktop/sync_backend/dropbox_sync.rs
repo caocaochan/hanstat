@@ -125,6 +125,7 @@ pub struct DropboxSyncOutcome {
     /// then is newer.
     pub settings_at: lan::SettingsSyncTimestamps,
     pub need_dict_reload: bool,
+    pub need_fonts_reload: bool,
     pub need_lt_reload: bool,
     pub need_bookmarks_reload: bool,
     pub need_voices_reload: bool,
@@ -2424,6 +2425,7 @@ pub(super) fn sync_dropbox_with(
     let files = folders.sync_cloud(client, &prefs, &mut tombstones, cfg.dict_bytes_allowed);
     client.check()?;
     outcome.need_dict_reload |= files.dictionaries > 0;
+    outcome.need_fonts_reload |= files.downloaded > 0;
     outcome.warnings.extend(files.warnings);
     outcome.ask_space = files.ask;
 

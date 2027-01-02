@@ -180,22 +180,54 @@ internal object BooxPlatform {
         )
     }
 
-    fun applyRefreshMode(view: View?, mode: BooxRefreshMode): Boolean {
+    private var initialAppScopeRefreshMode: UpdateOption? = null
+    private var appScopeRefreshModeOverridden: Boolean = false
+
+    private fun setAppScopeMode(option: UpdateOption): Boolean {
+        if (!appScopeRefreshModeOverridden) {
+            initialAppScopeRefreshMode = runCatching { EpdController.getAppScopeRefreshMode() }.getOrNull()
+            appScopeRefreshModeOverridden = true
+        }
+        return runCatching { EpdController.setAppScopeRefreshMode(option) }.getOrDefault(false)
+    }
+
+    private fun restoreInitialAppScopeMode() {
+        if (!appScopeRefreshModeOverridden) return
+        val initial = initialAppScopeRefreshMode
+        appScopeRefreshModeOverridden = false
+        if (initial != null) {
+            quietly { EpdController.setAppScopeRefreshMode(initial) }
+        }
+    }
+
+    private fun distinctViews(view: View?, secondaryView: View?): List<View> = buildList {
+        if (view != null) add(view)
+        if (secondaryView != null && secondaryView !== view) add(secondaryView)
+    }
+
+    fun applyRefreshMode(view: View?, mode: BooxRefreshMode, secondaryView: View? = null): Boolean {
         if (!hasNativeEpdDriver) return false
-        val pkg = view?.context?.packageName ?: BuildConfig.APPLICATION_ID
+        val views = distinctViews(view, secondaryView)
+        val pkg = views.firstOrNull()?.context?.packageName ?: BuildConfig.APPLICATION_ID
         return runCatching {
             when (mode) {
                 BooxRefreshMode.SystemDefault -> {
                     quietly { EpdController.clearAppScopeUpdate(true) }
-                    if (view != null) quietly { EpdController.resetViewUpdateMode(view) }
+                    restoreInitialAppScopeMode()
+                    for (v in views) quietly { EpdController.resetViewUpdateMode(v) }
                     true
                 }
                 BooxRefreshMode.Normal -> {
                     val scopeOk = hasAppScopeUpdate && runCatching {
                         EpdController.applyAppScopeUpdate(pkg, true, true, UpdateMode.GU, Int.MAX_VALUE)
                     }.getOrDefault(false)
-                    val appOk = runCatching { EpdController.setAppScopeRefreshMode(UpdateOption.NORMAL) }.getOrDefault(false)
-                    val viewOk = view != null && runCatching { EpdController.setViewDefaultUpdateMode(view, UpdateMode.GU) }.getOrDefault(false)
+                    val appOk = setAppScopeMode(UpdateOption.NORMAL)
+                    var viewOk = false
+                    for (v in views) {
+                        if (runCatching { EpdController.setViewDefaultUpdateMode(v, UpdateMode.GU) }.getOrDefault(false)) {
+                            viewOk = true
+                        }
+                    }
                     scopeOk || appOk || viewOk
                 }
                 BooxRefreshMode.Regal -> {
@@ -207,43 +239,64 @@ internal object BooxPlatform {
                     val scopeOk = hasAppScopeUpdate && runCatching {
                         EpdController.applyAppScopeUpdate(pkg, true, true, targetMode, Int.MAX_VALUE)
                     }.getOrDefault(false)
-                    val appOk = runCatching { EpdController.setAppScopeRefreshMode(UpdateOption.REGAL) }.getOrDefault(false)
-                    val viewOk = view != null && runCatching { EpdController.setViewDefaultUpdateMode(view, targetMode) }.getOrDefault(false)
+                    val appOk = setAppScopeMode(UpdateOption.REGAL)
+                    var viewOk = false
+                    for (v in views) {
+                        if (runCatching { EpdController.setViewDefaultUpdateMode(v, targetMode) }.getOrDefault(false)) {
+                            viewOk = true
+                        }
+                    }
                     scopeOk || appOk || viewOk
                 }
                 BooxRefreshMode.Balanced -> {
                     val scopeOk = hasAppScopeUpdate && runCatching {
                         EpdController.applyAppScopeUpdate(pkg, true, false, UpdateMode.DU_QUALITY, Int.MAX_VALUE)
                     }.getOrDefault(false)
-                    val appOk = runCatching { EpdController.setAppScopeRefreshMode(UpdateOption.FAST_QUALITY) }.getOrDefault(false)
-                    val viewOk = view != null && runCatching { EpdController.setViewDefaultUpdateMode(view, UpdateMode.DU_QUALITY) }.getOrDefault(false)
+                    val appOk = setAppScopeMode(UpdateOption.FAST_QUALITY)
+                    var viewOk = false
+                    for (v in views) {
+                        if (runCatching { EpdController.setViewDefaultUpdateMode(v, UpdateMode.DU_QUALITY) }.getOrDefault(false)) {
+                            viewOk = true
+                        }
+                    }
                     scopeOk || appOk || viewOk
                 }
                 BooxRefreshMode.A2 -> {
                     val scopeOk = hasAppScopeUpdate && runCatching {
                         EpdController.applyAppScopeUpdate(pkg, true, false, UpdateMode.DU, Int.MAX_VALUE)
                     }.getOrDefault(false)
-                    val appOk = runCatching { EpdController.setAppScopeRefreshMode(UpdateOption.FAST) }.getOrDefault(false)
-                    val viewOk = view != null && runCatching { EpdController.setViewDefaultUpdateMode(view, UpdateMode.DU) }.getOrDefault(false)
+                    val appOk = setAppScopeMode(UpdateOption.FAST)
+                    var viewOk = false
+                    for (v in views) {
+                        if (runCatching { EpdController.setViewDefaultUpdateMode(v, UpdateMode.DU) }.getOrDefault(false)) {
+                            viewOk = true
+                        }
+                    }
                     scopeOk || appOk || viewOk
                 }
                 BooxRefreshMode.XMode -> {
                     val scopeOk = hasAppScopeUpdate && runCatching {
                         EpdController.applyAppScopeUpdate(pkg, true, false, UpdateMode.ANIMATION_X, Int.MAX_VALUE)
                     }.getOrDefault(false)
-                    val appOk = runCatching { EpdController.setAppScopeRefreshMode(UpdateOption.FAST_X) }.getOrDefault(false)
-                    val viewOk = view != null && runCatching { EpdController.setViewDefaultUpdateMode(view, UpdateMode.ANIMATION_X) }.getOrDefault(false)
+                    val appOk = setAppScopeMode(UpdateOption.FAST_X)
+                    var viewOk = false
+                    for (v in views) {
+                        if (runCatching { EpdController.setViewDefaultUpdateMode(v, UpdateMode.ANIMATION_X) }.getOrDefault(false)) {
+                            viewOk = true
+                        }
+                    }
                     scopeOk || appOk || viewOk
                 }
             }
         }.getOrDefault(false)
     }
 
-    fun clearRefreshMode(view: View?) {
+    fun clearRefreshMode(view: View?, secondaryView: View? = null) {
         if (!hasNativeEpdDriver) return
         quietly { EpdController.clearAppScopeUpdate(true) }
-        if (view != null) {
-            quietly { EpdController.resetViewUpdateMode(view) }
+        restoreInitialAppScopeMode()
+        for (v in distinctViews(view, secondaryView)) {
+            quietly { EpdController.resetViewUpdateMode(v) }
         }
     }
 
@@ -274,15 +327,17 @@ internal object BooxPlatform {
         quietly { EpdController.enableDither(enabled) }
     }
 
-    fun requestRegalRepaint(view: View?): Boolean {
+    fun requestRegalRepaint(view: View?, mode: BooxRefreshMode = BooxRefreshMode.Regal): Boolean {
         if (!hasNativeEpdDriver || view == null || !hasViewInvalidate) return false
         return runCatching {
-            val mode = if (runCatching { EpdController.supportRegal() }.getOrDefault(true)) {
+            val updateMode = if (mode == BooxRefreshMode.Normal) {
+                UpdateMode.GU
+            } else if (runCatching { EpdController.supportRegal() }.getOrDefault(true)) {
                 UpdateMode.REGAL
             } else {
                 UpdateMode.GU
             }
-            EpdController.invalidate(view, mode)
+            EpdController.invalidate(view, updateMode)
             true
         }.getOrDefault(false)
     }

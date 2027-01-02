@@ -620,18 +620,19 @@ fn one(x: &Ctx, s: &Shelf, k: &Known, c: char, rows: &mut Vec<Value>) -> Result<
             break;
         }
         if let Some((book, place)) = passage(x, u, k, w)? {
-            let title = s
-                .find(&book)
-                .map_or("Removed book", |i| s.books[i].info.title.as_str());
+            let title = x.book_name(Some(s), &book, "Removed book");
+            let in_lib = s.live(&book).is_some();
             let mut row = reading::excerpt(line(format!("{w} · {title}")), &book, place);
-            row["buttons"] = json!([reading::passage(&book, place)]);
+            if in_lib {
+                row["buttons"] = json!([reading::passage(&book, place)]);
+            }
             rows.push(row);
             passage_rows.push(json!({
                 "cover": book,
                 "plain": true,
                 "title": u.words.get(w).map_or(w, |e| &*e.shown),
                 "sub": format!("{title} · chapter {}", place.0 + 1),
-                "button": reading::passage(&book, place),
+                "button": if in_lib { reading::passage(&book, place) } else { Value::Null },
             }));
         }
     }

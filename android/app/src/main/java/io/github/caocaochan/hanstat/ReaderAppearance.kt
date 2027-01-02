@@ -143,6 +143,8 @@ internal data class ReaderLayout(
     val forceSpread: Boolean = false,
     /** Suppress positive first-line paragraph indents across all scripts. */
     val noParagraphIndent: Boolean = false,
+    /** E-reader bold text enhancement (0..30; 0 = off). */
+    val boldEnhancement: Int = 0,
 ) {
     val effectiveLineSpacing: Float get() = lineSpacing.coerceIn(1.2f, 2.6f)
     val bookDefaultParagraphSpacing: Boolean get() = paragraphSpacing < 0f
@@ -150,6 +152,7 @@ internal data class ReaderLayout(
     val effectiveMarginH: Int get() = marginH.coerceIn(4, 64)
     val effectiveMarginV: Int get() = marginV.coerceIn(4, 48)
     val effectiveMaxLineWidthDp: Int get() = if (maxLineWidthDp <= 0) 0 else maxLineWidthDp.coerceIn(360, 960)
+    val effectiveBoldEnhancement: Int get() = boldEnhancement.coerceIn(0, EINK_BOLD_ENHANCEMENT_MAX)
 }
 
 internal val ReaderLayoutSaver = listSaver<ReaderLayout, Any>(
@@ -161,6 +164,7 @@ internal val ReaderLayoutSaver = listSaver<ReaderLayout, Any>(
             it.lineSpacing, it.paragraphSpacing, it.marginH, it.marginV, it.maxLineWidthDp,
             it.visualNovel, it.furiganaMode.name, it.latinHyphenation.code,
             it.latinOpticalMargins, it.forceSpread, it.noParagraphIndent,
+            it.boldEnhancement,
         )
     },
     restore = {
@@ -185,6 +189,7 @@ internal val ReaderLayoutSaver = listSaver<ReaderLayout, Any>(
             latinOpticalMargins = it.getOrNull(20) as? Boolean ?: true,
             forceSpread = it.getOrNull(21) as? Boolean ?: false,
             noParagraphIndent = it.getOrNull(22) as? Boolean ?: false,
+            boldEnhancement = (it.getOrNull(23) as? Int ?: 0).coerceIn(0, EINK_BOLD_ENHANCEMENT_MAX),
         )
     },
 )
@@ -476,6 +481,13 @@ internal class ReaderDefaultsStore(context: Context) {
             preferences.getInt("default_margin_v", margins.vertical).coerceIn(4, 48)
         } else margins.vertical
         val maxLineW = preferences.getInt("default_max_line_width", 0).let { if (it <= 0) 0 else it.coerceIn(360, 960) }
+        val boldEnhancement = if (preferences.contains("default_bold_enhancement")) {
+            preferences.getInt("default_bold_enhancement", 0).coerceIn(0, EINK_BOLD_ENHANCEMENT_MAX)
+        } else if (BuildConfig.EREADER_BUILD) {
+            EInkSettingsStore(appContext).load().boldEnhancement.coerceIn(0, EINK_BOLD_ENHANCEMENT_MAX)
+        } else {
+            0
+        }
         val paper = preferences.getString("default_paper", defaults.paper) ?: defaults.paper
         val ink = preferences.getString("default_ink", defaults.ink) ?: defaults.ink
         val customColors = preferences.getString("default_custom_colors", null)?.let { raw ->
@@ -510,6 +522,7 @@ internal class ReaderDefaultsStore(context: Context) {
                 latinOpticalMargins = preferences.getBoolean("default_latin_optical_margins", true),
                 forceSpread = preferences.getBoolean("default_force_spread", false),
                 noParagraphIndent = preferences.getBoolean("default_no_paragraph_indent", false),
+                boldEnhancement = boldEnhancement,
             ),
             enumValue("default_theme", ReaderTheme.entries, defaults.theme),
             paper,
@@ -618,6 +631,7 @@ internal class ReaderDefaultsStore(context: Context) {
             putBoolean("default_latin_optical_margins", layout.latinOpticalMargins)
             putBoolean("default_force_spread", layout.forceSpread)
             putBoolean("default_no_paragraph_indent", layout.noParagraphIndent)
+            putInt("default_bold_enhancement", layout.effectiveBoldEnhancement)
         }
         val dirChanged = prev.vertical != layout.vertical ||
             prev.spread != layout.spread ||
@@ -784,6 +798,8 @@ internal class ReaderDisplayStore(context: Context, id: String) {
                 latinOpticalMargins = preferences.getBoolean("latin_optical_margins", defaults.layout.latinOpticalMargins),
                 forceSpread = preferences.getBoolean("force_spread", defaults.layout.forceSpread),
                 noParagraphIndent = preferences.getBoolean("no_paragraph_indent", defaults.layout.noParagraphIndent),
+                boldEnhancement = preferences.getInt("bold_enhancement", defaults.layout.effectiveBoldEnhancement)
+                    .coerceIn(0, EINK_BOLD_ENHANCEMENT_MAX),
             ),
             enumValue("theme", ReaderTheme.entries, defaults.theme),
             preferences.getString("paper", defaults.paper) ?: defaults.paper,
@@ -857,6 +873,7 @@ internal class ReaderDisplayStore(context: Context, id: String) {
             putBoolean("latin_optical_margins", display.layout.latinOpticalMargins)
             putBoolean("force_spread", display.layout.forceSpread)
             putBoolean("no_paragraph_indent", display.layout.noParagraphIndent)
+            putInt("bold_enhancement", display.layout.effectiveBoldEnhancement)
             putString("theme", display.theme.name)
             putString("paper", display.paper)
             putString("ink", display.ink)
@@ -1052,16 +1069,13 @@ internal fun ReadingAppearancePanel(
     onVnSettings: (() -> Unit)? = null,
     /** Shown right under the reading modes (the open book's 简/繁 switch). */
     afterModes: @Composable () -> Unit = {},
-    /** Live 0–30 bold enhancement shown inside Reading Appearance on E-Ink builds. */
-    einkBoldEnhancement: Int? = null,
-    onEinkBoldEnhancement: ((Int) -> Unit)? = null,
     /** E-reader edition: the row that opens the marking of words. */
     einkMarking: @Composable () -> Unit = {},
     /** Presets strip (Standard) or Presets tab content (E-Reader). */
     presets: (@Composable () -> Unit)? = null,
 ) {
     if (BuildConfig.EREADER_BUILD) {
-        EInkAppearanceTabs(layout, onLayout, language, onFonts, onVnSettings, afterModes, einkBoldEnhancement, onEinkBoldEnhancement, einkMarking, presets)
+        EInkAppearanceTabs(layout, onLayout, language, onFonts, onVnSettings, afterModes, einkMarking, presets)
         return
     }
     val p = LocalYedu.current

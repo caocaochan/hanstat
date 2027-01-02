@@ -143,10 +143,7 @@ fn word(
         ),
         None => format!("{} · {}", plural(looks.len(), "lookup"), k.label(key)),
     }));
-    let title = |id: &str| {
-        s.find(id)
-            .map_or_else(|| "Removed book".into(), |i| s.books[i].info.title.clone())
-    };
+    let title = |id: &str| x.book_name(Some(s), id, "Removed book");
     // Lookups first: those are the sentences that caused trouble.
     let mut at = Map::<(String, Place), (i32, bool)>::new();
     for l in &looks {

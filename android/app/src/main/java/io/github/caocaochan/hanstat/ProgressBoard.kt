@@ -1,5 +1,6 @@
 package io.github.caocaochan.hanstat
 
+import io.github.caocaochan.hanstat.readerbridge.isComicId
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -410,11 +411,18 @@ private fun Lead(v: JSONObject, x: ProgressPanel, plain: Boolean) {
 @Composable
 internal fun Item(v: JSONObject, last: Boolean, x: ProgressPanel, line: Boolean = true, chain: Boolean = false) {
     val p = LocalYedu.current
-    val b = if (v.acts()) v else v.obj("button") ?: JSONObject()
+    val rawButton = if (v.acts()) v else v.obj("button") ?: JSONObject()
     val plain = v.yes("plain")
     val cover = v.str("cover")
     val book = if (cover.isEmpty()) null else remember(cover, x.page) { x.host.book(cover) }
-    val title = v.str("title").ifEmpty { if (cover.isNotEmpty()) book?.title ?: "Removed book" else "" }
+    val removed = cover.isNotEmpty() && book == null && !isComicId(cover)
+    val b = if (removed && rawButton.str("action") in setOf("open", "book")) JSONObject() else rawButton
+    val savedTitle = v.str("saved_title")
+    val title = v.str("title").ifEmpty {
+        if (cover.isNotEmpty()) {
+            book?.title ?: if (savedTitle.isNotEmpty()) "$savedTitle (not in Library)" else "Removed book"
+        } else ""
+    }
     val sub = v.str("sub").ifEmpty { if (cover.isEmpty() || book == null || v.has("sub")) "" else if (book.read) "Finished" else "${book.progress}% read" }
     val lead = listOf("cover", "emblem", "glyph", "icon", "mark").any { v.str(it).isNotEmpty() }
     val value = v.str("value")
@@ -637,7 +645,11 @@ internal fun Block(v: JSONObject, x: ProgressPanel, first: Boolean = false, wide
         }
         "covers" -> Grid(v.parts("items"), if (wide) 5 else 3, 14.dp) { c ->
             val id = c.str("cover")
-            val title = c.str("title").ifEmpty { x.host.books.firstOrNull { it.id == id }?.title ?: "Removed book" }
+            val live = x.host.books.firstOrNull { it.id == id }
+            val saved = c.str("saved_title")
+            val title = c.str("title").ifEmpty {
+                live?.title ?: if (saved.isNotEmpty()) "$saved (not in Library)" else "Removed book"
+            }
             Press(c.obj("button") ?: c, x, Modifier.fillMaxWidth(), title + ", " + c.str("value")) {
                 Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     BookCover(id, 80.dp, x, if (c.yes("on")) Modifier.border(2.dp, p.accent, RoundedCornerShape(6.dp)) else Modifier)

@@ -425,11 +425,13 @@ impl YeduApp {
         let Some(mut existing) = self.reader_presets.get(id).cloned() else {
             return;
         };
+        let preserved_bold = existing.typography.bold_enhancement;
         existing.typography = capture_typography(
             &self.reader_prefs,
             self.reader_font_size,
             self.reader_line_height,
         );
+        existing.typography.bold_enhancement = preserved_bold;
         existing.layout = capture_layout(&self.reader_prefs, self.reader_layout);
         if existing.theme.is_some() {
             existing.theme = Some(capture_theme(&self.reader_prefs, &self.reader_theme_id));

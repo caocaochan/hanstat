@@ -501,8 +501,7 @@ impl Facts {
     }
 }
 pub(super) fn title(x: &Ctx, s: &Shelf, id: &str) -> Option<String> {
-    let book = s.find(id).map(|i| s.books[i].info.title.clone());
-    book.or_else(|| x.comic(id))
+    x.known_book_name(Some(s), id)
 }
 pub(in super::super) fn weekday(day: i32) -> &'static str {
     [

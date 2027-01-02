@@ -79,6 +79,7 @@ pub(super) struct Session {
     pub id: String,
     pub book: String,
     pub title: String,
+    pub in_library: bool,
     pub author: String,
     pub genre: String,
     pub day: i32,
@@ -371,7 +372,7 @@ fn gather(x: &Ctx, shelf: Option<&Shelf>) -> Result<Data> {
     })? {
         let (id, book, day, start, end, [ms, listening, units, heard]) = row?;
         let book = aliases.get(&book).cloned().unwrap_or(book);
-        let found = shelf.and_then(|s| Some((s, s.find(&book)?)));
+        let found = shelf.and_then(|s| Some((s, s.live(&book)?)));
         let info = found.map(|(s, i)| &s.books[i].info);
         let r = root(&id);
         let mine = at.remove(&(r.to_owned(), day)).unwrap_or_default();
@@ -380,10 +381,8 @@ fn gather(x: &Ctx, shelf: Option<&Shelf>) -> Result<Data> {
         });
         let active = ms + listening;
         out.push(Session {
-            title: info.map_or_else(
-                || x.comic(&book).unwrap_or_else(|| "Removed book".into()),
-                |i| i.title.clone(),
-            ),
+            title: x.book_name(shelf, &book, "Removed book"),
+            in_library: info.is_some(),
             author: info.map_or_else(String::new, |i| i.author.clone()),
             genre: info.map_or_else(String::new, |i| i.genre.clone()),
             coverage: line

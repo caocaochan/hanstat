@@ -746,14 +746,16 @@ internal object EInkEpdBridge {
     fun requestFullRefresh(view: View?, deep: Boolean = false): Boolean =
         BooxPlatform.requestFullRefresh(view, deep)
 
-    fun applyRefreshMode(view: View?, mode: BooxRefreshMode): Boolean =
-        BooxPlatform.applyRefreshMode(view, mode)
+    fun applyRefreshMode(view: View?, mode: BooxRefreshMode, secondaryView: View? = null): Boolean =
+        BooxPlatform.applyRefreshMode(view, mode, secondaryView)
 
-    fun clearRefreshMode(view: View?) = BooxPlatform.clearRefreshMode(view)
+    fun clearRefreshMode(view: View?, secondaryView: View? = null) =
+        BooxPlatform.clearRefreshMode(view, secondaryView)
 
     fun applyDither(enabled: Boolean) = BooxPlatform.applyDither(enabled)
 
-    fun requestRegalRepaint(view: View?): Boolean = BooxPlatform.requestRegalRepaint(view)
+    fun requestRegalRepaint(view: View?, mode: BooxRefreshMode = BooxRefreshMode.Regal): Boolean =
+        BooxPlatform.requestRegalRepaint(view, mode)
 }
 
 /**

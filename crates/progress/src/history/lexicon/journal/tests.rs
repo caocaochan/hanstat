@@ -232,6 +232,31 @@ fn progress_journal_word_names_its_books() -> Result<()> {
     let p =
         m.db.apply(json!({"op":"lexicon","lang":"zh","today":DAY+5,"word":"山"}))?;
     assert!(p["need"].is_null());
+
+    // A deleted book with a saved title keeps its name with "(not in Library)",
+    // and Overview carries `saved_title` for clients to resolve when absent from Library.
+    m.db.apply(json!({
+        "op":"native","lang":"zh","book":"gone","title":"Lost Novel",
+        "rows":[{"day":DAY+2,"ms":600_000,"units":1000}]
+    }))?;
+    let t2 = labels(&m.db.view(
+        json!({"op":"lexicon","lang":"zh","today":DAY+5,"word":"鹤"}),
+        Some(&shelf(&["山"])),
+    )?);
+    assert!(
+        t2.lines().any(|l| l == "2024-10-06 · Looked up · Lost Novel (not in Library)"),
+        "{t2}"
+    );
+    let ov = m.db.apply(json!({"op":"lexicon","lang":"zh","tab":"Overview","ov_range":"all","today":DAY+5}))?.to_string();
+    assert!(ov.contains("\"saved_title\":\"Lost Novel\""), "{ov}");
+
+    // Removing the book's reading stats via retain removes the saved title too.
+    m.db.apply(json!({"op":"retain","books":[]}))?;
+    let t3 = labels(&m.db.view(
+        json!({"op":"lexicon","lang":"zh","today":DAY+5,"word":"鹤"}),
+        Some(&shelf(&["山"])),
+    )?);
+    assert!(!t3.contains("Lost Novel"), "{t3}");
     Ok(())
 }
 #[test]
@@ -377,6 +402,7 @@ fn progress_journal_flow_crosses_sessions() -> Result<()> {
         id: id.into(),
         book: "a".into(),
         title: String::new(),
+        in_library: true,
         author: String::new(),
         genre: String::new(),
         day: DAY,

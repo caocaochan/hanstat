@@ -717,6 +717,9 @@ pub fn resolve_chinese_ui_font(
 }
 
 /// Resolve the GPUI font family string for a specific style slot.
+/// When `families` has been scanned and the configured font is not installed on
+/// this device, falls back at render time to the slot's default installed font
+/// without mutating `prefs` (preserving the synced choice).
 pub fn resolve_slot_gpui_font(
     prefs: &ReaderPrefs,
     families: &[ReaderFontFamily],
@@ -724,11 +727,18 @@ pub fn resolve_slot_gpui_font(
     lang: Lang,
 ) -> String {
     let name = chosen_slot_font_name(prefs, families, slot, lang);
-    families
-        .iter()
-        .find(|f| f.name.eq_ignore_ascii_case(&name))
-        .map(|f| f.render_family().to_owned())
-        .unwrap_or(name)
+    if let Some(found) = families.iter().find(|f| f.name.eq_ignore_ascii_case(&name)) {
+        return found.render_family().to_owned();
+    }
+    if !families.is_empty() {
+        let fallback = default_font_for_slot(families, slot, lang);
+        return families
+            .iter()
+            .find(|f| f.name.eq_ignore_ascii_case(&fallback))
+            .map(|f| f.render_family().to_owned())
+            .unwrap_or(fallback);
+    }
+    name
 }
 
 /// Script-aware font slot lookup supporting independent `zh-Hans` vs `zh-Hant` slots
@@ -789,11 +799,18 @@ pub fn resolve_slot_gpui_font_for_script(
     traditional: bool,
 ) -> String {
     let name = chosen_slot_font_name_for_script(prefs, families, slot, lang, traditional);
-    families
-        .iter()
-        .find(|f| f.name.eq_ignore_ascii_case(&name))
-        .map(|f| f.render_family().to_owned())
-        .unwrap_or(name)
+    if let Some(found) = families.iter().find(|f| f.name.eq_ignore_ascii_case(&name)) {
+        return found.render_family().to_owned();
+    }
+    if !families.is_empty() {
+        let fallback = default_font_for_slot(families, slot, lang);
+        return families
+            .iter()
+            .find(|f| f.name.eq_ignore_ascii_case(&fallback))
+            .map(|f| f.render_family().to_owned())
+            .unwrap_or(fallback);
+    }
+    name
 }
 
 pub fn active_reader_font_for_script(
@@ -1481,6 +1498,37 @@ mod tests {
         assert_eq!(fam.resolve_weight(Some(300)), 290);
         assert_eq!(fam.resolve_weight(Some(600)), 700);
         assert_eq!(fam.resolve_weight(Some(900)), 700);
+    }
+
+    #[test]
+    fn missing_configured_font_falls_back_at_render_time_without_mutating_prefs() {
+        let installed = vec![ReaderFontFamily {
+            name: "Noto Serif CJK SC".to_owned(),
+            local: None,
+            legacy_name: None,
+            gpui_family: Some("Noto Serif CJK SC".to_owned()),
+            paths: Vec::new(),
+            weights: vec![400],
+            disk_faces_loaded: true,
+            chinese: true,
+            hangul: false,
+            japanese: false,
+            latin: false,
+            has_italic: false,
+        }];
+        let prefs = ReaderPrefs {
+            serif: Some("Missing Synced Font".to_owned()),
+            ..Default::default()
+        };
+        let resolved = resolve_slot_gpui_font_for_script(
+            &prefs,
+            &installed,
+            ReaderFontSlot::Serif,
+            Lang::Zh,
+            false,
+        );
+        assert_eq!(resolved, "Noto Serif CJK SC");
+        assert_eq!(prefs.serif.as_deref(), Some("Missing Synced Font"));
     }
 
     #[cfg(windows)]

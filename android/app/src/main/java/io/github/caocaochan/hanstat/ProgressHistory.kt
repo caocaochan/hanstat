@@ -385,8 +385,8 @@ internal class ProgressHistory(
         }
         val native = JSONObject().put("op", "native").put("book", id)
             .put("lang", records.firstOrNull()?.lang ?: "zh").put("rows", rows)
-        // The Library has the titles of books, not of comics.
-        if (isComicId(id)) native.put("title", records.lastOrNull()?.bookTitle.orEmpty())
+        val title = records.lastOrNull { it.bookTitle.isNotBlank() }?.bookTitle?.trim().orEmpty()
+        if (title.isNotEmpty()) native.put("title", title)
         request(native)
     }
 }

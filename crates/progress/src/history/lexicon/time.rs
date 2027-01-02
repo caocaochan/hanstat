@@ -750,14 +750,14 @@ fn detail(
         })? {
             let (id, read_ms, heard) = row?;
             let time = format!("read {} · listened {}", say(read_ms), say(heard));
-            match s.find(&id) {
+            match s.live(&id) {
                 Some(i) => rows.push(book(
                     &id,
                     format!("{}\n{time}", s.books[i].info.title),
                     vec![open(&id)],
                 )),
                 None => {
-                    let title = x.comic(&id).unwrap_or_else(|| "A removed book".into());
+                    let title = x.book_name(None, &id, "A removed book");
                     rows.push(line(format!("{title} · {time}")))
                 }
             }
@@ -891,6 +891,15 @@ mod tests {
                 && v.contains("名侦探柯南 · read 5 min"),
             "{v}"
         );
+        // A deleted book that saved its title shows its name with a "(not in Library)" indicator,
+        // and deleting its reading stats removes the saved title too.
+        db.apply(json!({"op":"native","lang":"zh","book":"deleted_named","title":"Example Book","rows":[{"day":D,"ms":600_000}]}))?;
+        let mut open2 = json!({"op":"lexicon","lang":"zh","tab":"Time","today":D,"span":"Day","at":D});
+        let v2 = db.view(open2.clone(), Some(&shelf::Shelf::default()))?.to_string();
+        assert!(v2.contains("Example Book (not in Library) · read 10 min"), "{v2}");
+        db.apply(json!({"op":"native","lang":"zh","book":"deleted_named","rows":[]}))?;
+        let v3 = db.view(open2.take(), Some(&shelf::Shelf::default()))?.to_string();
+        assert!(!v3.contains("Example Book"), "{v3}");
         Ok(())
     }
     #[test]

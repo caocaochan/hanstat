@@ -661,7 +661,11 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             val updated = storage.updateShelf(
                 book, title = edit.title, series = series?.name, seriesIndexTenths = series?.tenths, author = edit.author,
             )
-            if (edit.title != null) touch("title")
+            if (edit.title != null) {
+                touch("title")
+                stats.renameBook(id, updated.title)
+                history.reconcile(id)
+            }
             if (edit.author != null) touch("author")
             if (edit.series != null) touch("series")
             updated to before
@@ -996,7 +1000,13 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             FirstHome.libraryRead()
             review.open()
             FirstScreen.await()
-            viewModelScope.launch(Dispatchers.IO) { repairHistoryAliases() }
+            viewModelScope.launch(Dispatchers.IO) {
+                repairHistoryAliases()
+                if (ReaderTypefaces.hasRelayed(appContext)) {
+                    val scanned = runCatching { ReaderFontStore(appContext).scan() }.getOrDefault(emptyList())
+                    ReaderTypefaces.reconcileRelayed(appContext, scanned)
+                }
+            }
             history.reconcile()
             followReplacements()
             // Refresh live AnkiDroid decks/models off the critical startup path.
@@ -7824,26 +7834,12 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val vnJson = exportVnSettingsFromPrefs(rPrefs).toString()
         val langFonts = JSONObject()
         val defaultFonts = JSONArray()
-        val fontRelay = appContext.getSharedPreferences("reader_font_relay", Context.MODE_PRIVATE)
         ReaderTypefaces.init(appContext)
-        val fontSlots = listOf(
-            Triple("serif", ReaderFontSlot.Serif, BookLanguage.Simplified),
-            Triple("sans", ReaderFontSlot.Sans, BookLanguage.Simplified),
-            Triple("kai", ReaderFontSlot.Kai, BookLanguage.Simplified),
-            Triple("zh_hant_serif", ReaderFontSlot.Serif, BookLanguage.Traditional),
-            Triple("zh_hant_sans", ReaderFontSlot.Sans, BookLanguage.Traditional),
-            Triple("zh_hant_kai", ReaderFontSlot.Kai, BookLanguage.Traditional),
-            Triple("ko_serif", ReaderFontSlot.Serif, BookLanguage.Korean),
-            Triple("ko_sans", ReaderFontSlot.Sans, BookLanguage.Korean),
-            Triple("ja_serif", ReaderFontSlot.Serif, BookLanguage.Japanese),
-            Triple("ja_sans", ReaderFontSlot.Sans, BookLanguage.Japanese),
-            Triple("ja_kai", ReaderFontSlot.Kai, BookLanguage.Japanese),
-            Triple("latin_serif", ReaderFontSlot.Serif, BookLanguage.English),
-            Triple("latin_sans", ReaderFontSlot.Sans, BookLanguage.English),
-        )
-        for ((wireKey, slot, lang) in fontSlots) {
-            val fam = ReaderTypefaces.chosen(slot, lang)?.family?.takeIf { it.isNotBlank() }
-                ?: fontRelay.getString(wireKey, null)?.takeIf { it.isNotBlank() }
+        for ((wireKey, slot, lang) in ReaderTypefaces.SYNC_FONT_SLOTS) {
+            // A relayed synced font (missing on this device) takes precedence over the local
+            // fallback choice; deliberate local picks clear the relay entry.
+            val fam = ReaderTypefaces.relayed(slot, lang)?.takeIf { it.isNotBlank() }
+                ?: ReaderTypefaces.chosen(slot, lang)?.family?.takeIf { it.isNotBlank() }
             if (fam != null) {
                 langFonts.put(wireKey, fam)
             } else {
@@ -8039,23 +8035,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 if (applyVnSettingsToPrefs(rPrefs, editor, vn)) changed = true
             }
         }
-        val fontSlots = listOf(
-            Triple("serif", ReaderFontSlot.Serif, BookLanguage.Simplified),
-            Triple("sans", ReaderFontSlot.Sans, BookLanguage.Simplified),
-            Triple("kai", ReaderFontSlot.Kai, BookLanguage.Simplified),
-            Triple("zh_hant_serif", ReaderFontSlot.Serif, BookLanguage.Traditional),
-            Triple("zh_hant_sans", ReaderFontSlot.Sans, BookLanguage.Traditional),
-            Triple("zh_hant_kai", ReaderFontSlot.Kai, BookLanguage.Traditional),
-            Triple("ko_serif", ReaderFontSlot.Serif, BookLanguage.Korean),
-            Triple("ko_sans", ReaderFontSlot.Sans, BookLanguage.Korean),
-            Triple("ja_serif", ReaderFontSlot.Serif, BookLanguage.Japanese),
-            Triple("ja_sans", ReaderFontSlot.Sans, BookLanguage.Japanese),
-            Triple("ja_kai", ReaderFontSlot.Kai, BookLanguage.Japanese),
-            Triple("latin_serif", ReaderFontSlot.Serif, BookLanguage.English),
-            Triple("latin_sans", ReaderFontSlot.Sans, BookLanguage.English),
-        )
-        val slotByWire = fontSlots.associate { it.first to (it.second to it.third) }
-        val fontRelay = appContext.getSharedPreferences("reader_font_relay", Context.MODE_PRIVATE)
+        val slotByWire = ReaderTypefaces.SYNC_FONT_SLOTS.associate { it.first to (it.second to it.third) }
         val defaultFontsArr = incoming.optJSONArray("default_fonts")
         if (defaultFontsArr != null && defaultFontsArr.length() > 0) {
             ReaderTypefaces.init(appContext)
@@ -8066,14 +8046,14 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     ReaderTypefaces.choose(appContext, pair.first, pair.second, null, fromSync = true)
                     changed = true
                 }
-                if (fontRelay.contains(key)) fontRelay.edit { remove(key) }
+                ReaderTypefaces.setRelayed(appContext, key, null)
             }
         }
         val langFontsObj = incoming.optJSONObject("lang_fonts")
         if (langFontsObj != null && langFontsObj.length() > 0) {
             ReaderTypefaces.init(appContext)
             val installedFonts = runCatching { ReaderFontStore(appContext).scan() }.getOrDefault(emptyList())
-            for ((wireKey, slot, lang) in fontSlots) {
+            for ((wireKey, slot, lang) in ReaderTypefaces.SYNC_FONT_SLOTS) {
                 val fam = langFontsObj.optString(wireKey, "").trim()
                 if (fam.isNotEmpty()) {
                     val matched = installedFonts.firstOrNull { it.name.equals(fam, ignoreCase = true) }
@@ -8082,12 +8062,10 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                             ReaderTypefaces.choose(appContext, slot, lang, ChosenFont(matched.info.name, matched.info.faces), fromSync = true)
                             changed = true
                         }
-                        if (fontRelay.contains(wireKey)) fontRelay.edit { remove(wireKey) }
+                        ReaderTypefaces.setRelayed(appContext, wireKey, null)
                     } else {
-                        // Keep the font name even when not installed on this device so re-exporting doesn't drop it.
-                        if (fontRelay.getString(wireKey, null) != fam) {
-                            fontRelay.edit { putString(wireKey, fam) }
-                        }
+                        // Keep the synced font name in relay so local fallback never replaces it on sync.
+                        ReaderTypefaces.setRelayed(appContext, wireKey, fam)
                     }
                 }
             }

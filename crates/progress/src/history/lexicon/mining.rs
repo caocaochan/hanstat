@@ -286,10 +286,12 @@ pub(super) fn show(x: &Ctx, s: &Shelf, rows: &mut Vec<Value>) -> Result<Value> {
         .find(|n| data.words.iter().any(|w| w.followed(*n, x.today)))
         .unwrap_or(0);
     let follow = x.num("follow", usual).clamp(0, 3650);
-    let title = |id: &str| match s.find(id) {
-        Some(i) => s.books[i].info.title.clone(),
-        None if id == NONE => "No book recorded".into(),
-        None => "Removed book".into(),
+    let title = |id: &str| {
+        if id == NONE {
+            "No book recorded".into()
+        } else {
+            x.book_name(Some(s), id, "Removed book")
+        }
     };
     let by = x.text("mined_by", GROUPS[0]);
     let only = x.text("mined_in", "");

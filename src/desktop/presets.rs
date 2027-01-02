@@ -353,6 +353,7 @@ pub fn capture_typography(
         ko_indent: prefs.ko_indent,
         latin_hyphenation: prefs.latin_hyphenation,
         latin_optical_margins: prefs.latin_optical_margins,
+        bold_enhancement: 0,
     }
 }
 

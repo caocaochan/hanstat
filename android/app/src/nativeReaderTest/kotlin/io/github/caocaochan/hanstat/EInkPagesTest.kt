@@ -259,8 +259,8 @@ class EInkPagesTest {
         val activity = inst.startActivitySync(Intent(inst.targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
         val settings = @Composable {
             EInkAppearanceTabs(
-                ReaderLayout(), {}, BookLanguage.Simplified, {}, null,
-                { ReaderScriptSection(ScriptTarget.TRADITIONAL, false, false, false, {}, {}) }, 3, {}, {},
+                ReaderLayout(boldEnhancement = 3), {}, BookLanguage.Simplified, {}, null,
+                { ReaderScriptSection(ScriptTarget.TRADITIONAL, false, false, false, {}, {}) }, {},
             )
             PageSection("Others") {
                 for (i in 1..4) {

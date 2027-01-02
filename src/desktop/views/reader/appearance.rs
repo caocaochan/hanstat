@@ -2100,7 +2100,13 @@ pub(super) fn render_aa_popover(
                             .iter()
                             .find(|f| f.name.eq_ignore_ascii_case(&active_name))
                             .map(|f| f.label())
-                            .unwrap_or_else(|| active_name.clone());
+                            .unwrap_or_else(|| {
+                                if app.reader_fonts_scanned && explicit.is_some() {
+                                    format!("{active_name} (not installed)")
+                                } else {
+                                    active_name.clone()
+                                }
+                            });
                         let btn_hover = with_alpha(rth.muted(), 0.16);
                         let item_hover = with_alpha(rth.muted(), 0.16);
                         let item_active_bg = with_alpha(rth.accent(), 0.16);

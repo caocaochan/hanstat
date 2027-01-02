@@ -1270,34 +1270,63 @@ internal fun ReaderScreen(
                 overlay && es.booxUiRefreshMode != BooxRefreshMode.SystemDefault -> es.booxUiRefreshMode
                 else -> es.booxRefreshMode
             }
-            Triple(mode, es.useOnyxEpd, overlay)
-        }.collect { (mode, useOnyx, overlay) ->
-            val targetView = viewportController.view ?: hostView
+            listOf(mode, es.useOnyxEpd, overlay, viewportController.view)
+        }.collect { state ->
+            val mode = state[0] as BooxRefreshMode
+            val useOnyx = state[1] as Boolean
+            val overlay = state[2] as Boolean
+            val pageView = state[3] as? android.view.View
             if (useOnyx) {
-                EInkEpdBridge.applyRefreshMode(targetView, mode)
+                // Apply to both hostView (AndroidComposeView) and NativePageView so hostView is never
+                // left stuck in MainActivity's fast DU_QUALITY mode when dismissing Compose overlays.
+                EInkEpdBridge.applyRefreshMode(hostView, mode, pageView)
                 if (prevOverlay && !overlay && einkSettingsState.booxUiRefreshMode != BooxRefreshMode.SystemDefault) {
-                    EInkEpdBridge.requestRegalRepaint(targetView)
+                    EInkEpdBridge.requestRegalRepaint(pageView ?: hostView, einkSettingsState.booxRefreshMode)
                 }
             } else {
-                EInkEpdBridge.clearRefreshMode(targetView)
+                EInkEpdBridge.clearRefreshMode(hostView, pageView)
             }
             prevOverlay = overlay
+        }
+    }
+    LaunchedEffect(hostView) {
+        if (!BuildConfig.EREADER_BUILD) return@LaunchedEffect
+        var wasLookupOpen = false
+        androidx.compose.runtime.snapshotFlow { lookupState.visible }.collect { visible ->
+            if (wasLookupOpen && !visible && !menuOpen) {
+                // Wait for the Compose frame that removes ReaderLookupSheet, then trigger a flashless
+                // high-grayscale repaint so anti-aliased bold enhancement strokes stay crisp where
+                // the popup uncovered the page (without a black GC full-screen flash).
+                androidx.compose.runtime.withFrameNanos { }
+                val pageView = viewportController.view
+                pageView?.invalidate()
+                val es = einkSettingsState
+                if (EInkEpdBridge.isOnyxAvailable && es.useOnyxEpd && es.booxRefreshMode in setOf(
+                        BooxRefreshMode.Regal,
+                        BooxRefreshMode.Normal,
+                        BooxRefreshMode.SystemDefault,
+                    )
+                ) {
+                    EInkEpdBridge.requestRegalRepaint(pageView ?: hostView, es.booxRefreshMode)
+                }
+            }
+            wasLookupOpen = visible
         }
     }
     DisposableEffect(lifecycle, hostView) {
         val observer = LifecycleEventObserver { _, event ->
             if (!EInkEpdBridge.isOnyxAvailable) return@LifecycleEventObserver
-            val targetView = viewportController.view ?: hostView
+            val pageView = viewportController.view
             val es = einkSettingsState
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
                     if (es.useOnyxEpd) {
                         val overlay = menuOpen
                         val mode = if (overlay && es.booxUiRefreshMode != BooxRefreshMode.SystemDefault) es.booxUiRefreshMode else es.booxRefreshMode
-                        EInkEpdBridge.applyRefreshMode(targetView, mode)
+                        EInkEpdBridge.applyRefreshMode(hostView, mode, pageView)
                     }
                 }
-                Lifecycle.Event.ON_PAUSE -> EInkEpdBridge.clearRefreshMode(targetView)
+                Lifecycle.Event.ON_PAUSE -> EInkEpdBridge.clearRefreshMode(hostView, pageView)
                 else -> Unit
             }
         }
@@ -1305,7 +1334,7 @@ internal fun ReaderScreen(
         onDispose {
             lifecycle.removeObserver(observer)
             if (EInkEpdBridge.isOnyxAvailable) {
-                EInkEpdBridge.clearRefreshMode(viewportController.view ?: hostView)
+                EInkEpdBridge.clearRefreshMode(hostView, viewportController.view)
             }
         }
     }
@@ -3019,10 +3048,6 @@ internal fun ReaderScreen(
                                     },
                                 )
                             }
-                        },
-                        einkBoldEnhancement = einkSettings.boldEnhancement,
-                        onEinkBoldEnhancement = onUpdateEInkSettings?.let { upd ->
-                            { lvl -> upd { it.copy(boldEnhancement = lvl) } }
                         },
                         einkMarking = {
                             ActionRow("Mark words", vocabMode.label, Glyph.MarkUnknown) { panel = ReaderPanel.VocabularyHighlights }

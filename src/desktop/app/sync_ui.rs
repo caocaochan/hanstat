@@ -484,6 +484,13 @@ impl YeduApp {
             && let Some(rp) = &ps.reader_prefs
         {
             crate::sync_backend::apply_reader_learning_to_prefs(&mut self.reader_prefs, rp);
+            if self.reader_fonts_scanned {
+                crate::fonts::ensure_prefs_fonts_loaded(
+                    &self.reader_prefs,
+                    &mut self.reader_fonts,
+                    cx,
+                );
+            }
             if !rp.ja_furigana.trim().is_empty() {
                 self.reader_furigana =
                     hanstat::japanese::FuriganaMode::from_pref(Some(&rp.ja_furigana));
@@ -1023,6 +1030,9 @@ impl YeduApp {
         crate::sync_backend::SettingsSyncTimestamps(outcome.settings_at).merge_and_save();
         if outcome.need_dict_reload {
             self.dict_engine.reload();
+        }
+        if outcome.need_fonts_reload {
+            self.scan_reader_fonts_async(cx);
         }
         if outcome.need_tts_reload {
             self.tts.config =

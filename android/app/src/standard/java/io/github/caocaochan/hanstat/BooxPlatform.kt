@@ -43,11 +43,15 @@ internal object BooxPlatform {
         supportsRefreshMode = epdClass != null,
     )
 
-    fun applyRefreshMode(view: View?, mode: BooxRefreshMode): Boolean {
+    fun applyRefreshMode(view: View?, mode: BooxRefreshMode, secondaryView: View? = null): Boolean {
         val cls = epdClass ?: return false
-        val target = view ?: return false
+        val views = buildList {
+            if (view != null) add(view)
+            if (secondaryView != null && secondaryView !== view) add(secondaryView)
+        }
+        if (views.isEmpty()) return false
         if (mode == BooxRefreshMode.SystemDefault) {
-            clearRefreshMode(view)
+            clearRefreshMode(view, secondaryView)
             return true
         }
         return runCatching {
@@ -64,15 +68,20 @@ internal object BooxPlatform {
                 updateModeClass.enumConstants?.firstOrNull { (it as Enum<*>).name == n }
             } ?: return@runCatching false
             val method = cls.getMethod("setViewDefaultUpdateMode", View::class.java, updateModeClass)
-            method.invoke(null, target, constant)
+            for (target in views) {
+                method.invoke(null, target, constant)
+            }
             true
         }.getOrDefault(false)
     }
 
-    fun clearRefreshMode(view: View?) {
+    fun clearRefreshMode(view: View?, secondaryView: View? = null) {
         val cls = epdClass ?: return
         if (view != null) {
             quietly { cls.getMethod("resetViewUpdateMode", View::class.java).invoke(null, view) }
+        }
+        if (secondaryView != null && secondaryView !== view) {
+            quietly { cls.getMethod("resetViewUpdateMode", View::class.java).invoke(null, secondaryView) }
         }
     }
 
@@ -108,7 +117,7 @@ internal object BooxPlatform {
         quietly { cls.getMethod("enableDither", Boolean::class.javaPrimitiveType).invoke(null, enabled) }
     }
 
-    fun requestRegalRepaint(view: View?): Boolean = false
+    fun requestRegalRepaint(view: View?, mode: BooxRefreshMode = BooxRefreshMode.Regal): Boolean = false
 
     fun readContrast(): BooxContrastState? = null
     fun setContrast(level: Int): Boolean = false

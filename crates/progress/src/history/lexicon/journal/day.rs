@@ -145,7 +145,7 @@ pub(super) fn show(
             t.push(plural(v.looks.len(), "lookup"))
         }
         let label = format!("{}\n{}", v.title, t.join(" · "));
-        let mut row = match s.find(&v.book) {
+        let mut row = match s.live(&v.book) {
             Some(_) => book(&v.book, label, vec![]),
             None => line(label),
         };
@@ -165,7 +165,7 @@ pub(super) fn show(
             title(x, s, id).unwrap_or_else(|| "Removed book".into()),
             duration(left)
         );
-        rows.push(match s.find(id) {
+        rows.push(match s.live(id) {
             Some(_) => book(id, label, vec![open(id)]),
             None => line(label),
         })

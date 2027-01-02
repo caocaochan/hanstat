@@ -2,6 +2,7 @@ package io.github.caocaochan.hanstat
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import io.github.caocaochan.hanstat.readerbridge.FontFamilyInfo
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -114,5 +115,85 @@ class ReaderPresetUseTest {
         assertEquals(c.id, book("1").presetId())
         assertEquals(c.id, presets.activePresetId())
         assertEquals(25f, size("3"))
+    }
+
+    @Test
+    fun presetBoldEnhancementRoundTripsAndPreservesAcrossPlatforms() {
+        val raw = PresetTypography(fontSize = 22, boldEnhancement = 14)
+        val decoded = PresetTypography.fromJson(raw.toJson())
+        assertEquals(14, decoded.boldEnhancement)
+
+        // Updating a preset on Standard Android preserves an e-reader's boldEnhancement verbatim.
+        val existing = ReaderPreset(
+            id = "preset-eink-bold",
+            name = "E-Ink Bold",
+            typography = decoded,
+        )
+        val updated = capturePresetFromAndroid(
+            context = context,
+            display = sized(24f),
+            language = null,
+            name = existing.name,
+            includeTheme = false,
+            includeFonts = false,
+            device = null,
+            existing = existing,
+        )
+        if (!BuildConfig.EREADER_BUILD) {
+            assertEquals(14, updated.typography.boldEnhancement)
+        }
+        assertEquals(24, updated.typography.fontSize)
+
+        // Per-book boldEnhancement stays isolated in ReaderDisplayStore.
+        book("1").save(defaults.copy(layout = defaults.layout.copy(boldEnhancement = 6)))
+        book("2").save(defaults.copy(layout = defaults.layout.copy(boldEnhancement = 18)))
+        assertEquals(6, book("1").get(false).layout.boldEnhancement)
+        assertEquals(18, book("2").get(false).layout.boldEnhancement)
+    }
+
+    @Test
+    fun relayedMissingSyncedFontSurvivesFallbackAndReconcilesWhenInstalled() {
+        ReaderTypefaces.init(context)
+        val prevChosen = ReaderTypefaces.chosen(ReaderFontSlot.Serif, BookLanguage.Simplified)
+        val prevRelay = ReaderTypefaces.relayed(ReaderFontSlot.Serif, BookLanguage.Simplified)
+        try {
+            val fontB = ChosenFont("Font B", emptyList())
+            ReaderTypefaces.choose(context, ReaderFontSlot.Serif, BookLanguage.Simplified, fontB, fromSync = true)
+            ReaderTypefaces.setRelayed(context, "serif", "Font A")
+
+            // Local fallback stays Font B, while relayed synced choice stays Font A.
+            assertEquals("Font B", ReaderTypefaces.chosen(ReaderFontSlot.Serif, BookLanguage.Simplified)?.family)
+            assertEquals("Font A", ReaderTypefaces.relayed(ReaderFontSlot.Serif, BookLanguage.Simplified))
+
+            // Preset capture preserves synced choice Font A instead of leaking local fallback Font B.
+            val captured = captureScriptFontsFromAndroid(context, BookLanguage.Simplified)
+            assertEquals("Font A", captured?.serif)
+
+            // When Font A is later installed, reconcileRelayed promotes it and clears relay.
+            val installedA = InstalledFont(
+                info = FontFamilyInfo(
+                    name = "Font A",
+                    local = null,
+                    chinese = true,
+                    hangul = false,
+                    japanese = false,
+                    latin = false,
+                    faces = emptyList(),
+                ),
+                source = FontSource.Own,
+            )
+            assertEquals(true, ReaderTypefaces.reconcileRelayed(context, listOf(installedA)))
+            assertEquals("Font A", ReaderTypefaces.chosen(ReaderFontSlot.Serif, BookLanguage.Simplified)?.family)
+            assertNull(ReaderTypefaces.relayed(ReaderFontSlot.Serif, BookLanguage.Simplified))
+
+            // A deliberate local pick clears any pending relay entry.
+            ReaderTypefaces.setRelayed(context, "serif", "Font C")
+            ReaderTypefaces.choose(context, ReaderFontSlot.Serif, BookLanguage.Simplified, fontB, fromSync = false)
+            assertEquals("Font B", ReaderTypefaces.chosen(ReaderFontSlot.Serif, BookLanguage.Simplified)?.family)
+            assertNull(ReaderTypefaces.relayed(ReaderFontSlot.Serif, BookLanguage.Simplified))
+        } finally {
+            ReaderTypefaces.choose(context, ReaderFontSlot.Serif, BookLanguage.Simplified, prevChosen, fromSync = true)
+            ReaderTypefaces.setRelayed(context, "serif", prevRelay)
+        }
     }
 }

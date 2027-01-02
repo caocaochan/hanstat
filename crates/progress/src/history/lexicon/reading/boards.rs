@@ -506,28 +506,26 @@ pub(super) fn session(x: &Ctx, d: &Data, s: &Session, title: &str, longest: Opti
             .collect(),
         4,
     );
-    b.links(
-        "More",
-        vec![
-            tool(
-                "list",
-                "All sessions",
-                button("All sessions", json!({"open":"","page":0}), false),
-            ),
-            tool(
-                "book",
-                "Read this passage",
-                s.looks
-                    .iter()
-                    .rev()
-                    .find_map(|i| d.looks[*i].place)
-                    .map_or(json!({"label":"Read","action":"book","book":s.book}), |p| {
-                        passage(&s.book, p)
-                    }),
-            ),
-            tool("trash", "Remove session…", remove_session_button(s)),
-        ],
-    );
+    let mut more_tools = vec![tool(
+        "list",
+        "All sessions",
+        button("All sessions", json!({"open":"","page":0}), false),
+    )];
+    if s.in_library {
+        more_tools.push(tool(
+            "book",
+            "Read this passage",
+            s.looks
+                .iter()
+                .rev()
+                .find_map(|i| d.looks[*i].place)
+                .map_or(json!({"label":"Read","action":"book","book":s.book}), |p| {
+                    passage(&s.book, p)
+                }),
+        ));
+    }
+    more_tools.push(tool("trash", "Remove session…", remove_session_button(s)));
+    b.links("More", more_tools);
     let words = s
         .looks
         .iter()
@@ -535,13 +533,22 @@ pub(super) fn session(x: &Ctx, d: &Data, s: &Session, title: &str, longest: Opti
         .map(|l| &l.key)
         .collect::<Set<_>>()
         .len();
+    let day_btn = button("View whole day", json!({"day":s.day}), false);
+    let (primary, secondary) = if s.in_library {
+        (
+            json!({"label":"Continue reading","action":"book","book":s.book}),
+            day_btn,
+        )
+    } else {
+        (day_btn, Value::Null)
+    };
     b.side(
         ("search", "Dictionary"),
         plural(s.looks.len(), "lookup"),
         plural(words, "different word"),
         vec![],
-        json!({"label":"Continue reading","action":"book","book":s.book}),
-        button("View whole day", json!({"day":s.day}), false),
+        primary,
+        secondary,
     );
     b.0
 }
@@ -624,9 +631,10 @@ pub(super) fn difficult(
     books.sort_by_key(|b| std::cmp::Reverse((b.1.len(), b.1[b.1.len() - 1].at)));
     b.shelf("Where you met it", button("See all", json!({"open":h.key,"page":0}), false), books.iter().take(LONG).map(|(id, v)| {
         let l = v[v.len() - 1];
-        json!({"cover":id,"title":s.find(id).map_or("Removed book",|i| s.books[i].info.title.as_str()),"plain":true,
+        let in_lib = s.live(id).is_some();
+        json!({"cover":id,"title":x.book_name(Some(s), id, "Removed book"),"plain":true,
             "sub":l.place.map_or(dm(l.day),|p| format!("Chapter {} · {}",p.0+1,dm(l.day))),"value":plural(v.len(),"lookup"),"tone":"lavender",
-            "button":l.place.map_or_else(|| button("See all",json!({"open":h.key,"page":0}),false),|p| passage(id,p))})
+            "button":if in_lib { l.place.map_or_else(|| button("See all",json!({"open":h.key,"page":0}),false),|p| passage(id,p)) } else { Value::Null }})
     }).collect(), 3);
     let mut tools = vec![
         tool(
@@ -909,7 +917,7 @@ pub(super) fn comfort(x: &Ctx, d: &Data, first: i32, bands: &[Band], low: Option
         books.sort_by_key(|b| std::cmp::Reverse((b.1.iter().map(|s| s.end).max(), b.0.ms)));
         b.shelf("Books in this range", below("See all", json!({})), books.iter().take(LONG).map(|(s, v)| json!({"cover":v[0].book,"title":v[0].title,"plain":true,
             "sub":format!("{}{}",plural(s.n,"session"),s.median().map_or(String::new(),|n| format!(" · {} {speed}",whole(n)))),
-            "value":s.coverage().map_or("–".into(),|c| format!("{c:.1}%")),"tone":"lavender","button":open(&v[0].book)})).collect(), 3);
+            "value":s.coverage().map_or("–".into(),|c| format!("{c:.1}%")),"tone":"lavender","button":v[0].in_library.then(|| open(&v[0].book))})).collect(), 3);
     }
     b.links(
         "Compare",

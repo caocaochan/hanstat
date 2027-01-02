@@ -2156,6 +2156,7 @@ fn reader_presets_sync_lww_tombstones_per_book_and_ereader_roundtrip() {
         Some("preset-novel")
     );
     ereader.presets[0].typography.font_size = 24;
+    ereader.presets[0].typography.bold_enhancement = 14;
     ereader.presets[0].updated_at = 2000;
     // E-Reader keeps `theme` untouched on update:
     assert_eq!(
@@ -2163,9 +2164,10 @@ fn reader_presets_sync_lww_tombstones_per_book_and_ereader_roundtrip() {
         Some("catppuccin-mocha")
     );
 
-    // Syncing back updates Desktop's font size and retains the colour theme.
+    // Syncing back updates Desktop's font size, carries bold_enhancement, and retains the colour theme.
     assert!(desktop.merge(&ereader));
     assert_eq!(desktop.presets[0].typography.font_size, 24);
+    assert_eq!(desktop.presets[0].typography.bold_enhancement, 14);
     assert_eq!(
         desktop.presets[0].theme.as_ref().map(|t| t.id.as_str()),
         Some("catppuccin-mocha")

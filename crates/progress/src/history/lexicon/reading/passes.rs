@@ -514,10 +514,7 @@ pub(super) fn show(x: &Ctx, s: &Shelf, rows: &mut Vec<Value>) -> Result<Value> {
             .map(|s| s.0)
             .collect::<Vec<_>>()
     };
-    let title = |id: &str| {
-        s.find(id)
-            .map_or_else(|| "Removed book".into(), |i| s.books[i].info.title.clone())
-    };
+    let title = |id: &str| x.book_name(Some(s), id, "Removed book");
     if id.is_empty() {
         let before = rows.len();
         rows.push(head("Books you read more than once"));

@@ -795,7 +795,8 @@ pub(super) fn overview(x: &Ctx) -> Result<Value> {
     };
     b.shelf(&title, to("All activity", "Activity"), books.iter().take(LONG).map(|(ms,id)| {
         let comic = x.comic(id);
-        json!({"cover":id,"title":comic,"sub":comic.as_ref().map(|_| "Comic"),"value":hm(*ms),"bar":*ms as f64/all as f64,"tone":"blue",
+        let saved = comic.is_none().then(|| x.saved_title(id)).flatten();
+        json!({"cover":id,"title":comic,"saved_title":saved,"sub":comic.as_ref().map(|_| "Comic"),"value":hm(*ms),"bar":*ms as f64/all as f64,"tone":"blue",
             "button":comic.is_none().then(|| json!({"label":"Open book","action":"open","book":id}))})
     }).collect(), 4);
     b.links(
@@ -1039,7 +1040,8 @@ pub(super) fn activity(x: &Ctx) -> Result<Value> {
     };
     b.shelf(&title, json!({"label":"See all","action":"stats"}), books.iter().take(LONG).enumerate().map(|(i, (id, r))| {
         let comic = x.comic(id);
-        json!({"cover":id,"title":comic,"plain":true,"tone":if i==0 {"blue"} else {"accent"},"value":hm(r.ms),"bar":r.ms as f64/all as f64,
+        let saved = comic.is_none().then(|| x.saved_title(id)).flatten();
+        json!({"cover":id,"title":comic,"saved_title":saved,"plain":true,"tone":if i==0 {"blue"} else {"accent"},"value":hm(r.ms),"bar":r.ms as f64/all as f64,
             "sub":format!("{} · {} {}",plural(r.sessions as usize,"session"),count(r.units as u64),unit.plural()),
             "button":comic.is_none().then(|| json!({"label":"Open book","action":"open","book":id}))})
     }).collect(), 3);

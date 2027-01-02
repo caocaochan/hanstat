@@ -790,23 +790,14 @@ fn timeline(
                 _ => "Met",
             };
             let mut text = format!("{} · {what}", date(f.day));
-            if !book.is_empty() {
-                text += match shelf.map(|s| s.find(&book).map(|i| s.books[i].info.title.as_str())) {
-                    Some(Some(title)) => format!(" · {title}"),
-                    Some(None) => " · Removed book".into(),
-                    None => String::new(),
-                }
-                .as_str()
+            if !book.is_empty() && shelf.is_some() {
+                text += &format!(" · {}", x.book_name(shelf, &book, "Removed book"));
             }
-            let title = shelf
-                .and_then(|s| s.find(&book).map(|i| s.books[i].info.title.clone()))
-                .unwrap_or_else(|| {
-                    if book.is_empty() {
-                        String::new()
-                    } else {
-                        "Removed book".into()
-                    }
-                });
+            let title = if book.is_empty() {
+                String::new()
+            } else {
+                x.book_name(shelf, &book, "Removed book")
+            };
             let mut place = (f.extra.chapter, f.extra.paragraph, f.extra.start);
             let placed = offsets.is_some() || place != (0, 0, 0);
             let mut row = line(text);

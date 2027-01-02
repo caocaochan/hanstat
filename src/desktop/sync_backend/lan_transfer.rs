@@ -37,6 +37,7 @@ pub(super) fn keep_partial(
         hanstat::dict::sync_files::note_received(marks, assets);
     });
     out.need_dict_reload |= assets.iter().any(|a| a.kind == "dict_bundle");
+    out.need_fonts_reload |= assets.iter().any(|a| a.kind == "font");
     out.import_paths.extend(
         books
             .into_iter()
@@ -1011,6 +1012,7 @@ pub(super) fn apply_lan_transfer(
         }
     }
     out.need_dict_reload |= assets_stored.iter().any(|a| a.kind == "dict_bundle");
+    out.need_fonts_reload |= assets_stored.iter().any(|a| a.kind == "font");
     out.need_review_reload |= review_items > 0 || review_media > 0 || plan.review != 0;
 
     let mut tombstones = LocalSyncTombstones::load();

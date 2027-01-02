@@ -164,15 +164,33 @@ internal enum class ReaderFontSlot(val key: String, val title: String) {
 
 internal object ReaderTypefaces {
     private const val PREFS = "reader_fonts"
+    private const val RELAY_PREFS = "reader_font_relay"
     private const val WEIGHT_PREFIX = "weight_"
     private const val NAMED_PREFIX = "named_"
     private const val CHINESE_UI_KEY = "zh_ui"
     private val choices = ConcurrentHashMap<String, ChosenFont>()
+    private val relayedFonts = ConcurrentHashMap<String, String>()
     private val namedFonts = ConcurrentHashMap<String, ChosenFont>()
     private val bodyWeights = ConcurrentHashMap<String, Int>()
     private val cache = ConcurrentHashMap<String, Typeface>()
     private val uiFamilyCache = ConcurrentHashMap<String, FontFamily>()
     @Volatile private var loaded = false
+
+    internal val SYNC_FONT_SLOTS: List<Triple<String, ReaderFontSlot, BookLanguage>> = listOf(
+        Triple("serif", ReaderFontSlot.Serif, BookLanguage.Simplified),
+        Triple("sans", ReaderFontSlot.Sans, BookLanguage.Simplified),
+        Triple("kai", ReaderFontSlot.Kai, BookLanguage.Simplified),
+        Triple("zh_hant_serif", ReaderFontSlot.Serif, BookLanguage.Traditional),
+        Triple("zh_hant_sans", ReaderFontSlot.Sans, BookLanguage.Traditional),
+        Triple("zh_hant_kai", ReaderFontSlot.Kai, BookLanguage.Traditional),
+        Triple("ko_serif", ReaderFontSlot.Serif, BookLanguage.Korean),
+        Triple("ko_sans", ReaderFontSlot.Sans, BookLanguage.Korean),
+        Triple("ja_serif", ReaderFontSlot.Serif, BookLanguage.Japanese),
+        Triple("ja_sans", ReaderFontSlot.Sans, BookLanguage.Japanese),
+        Triple("ja_kai", ReaderFontSlot.Kai, BookLanguage.Japanese),
+        Triple("latin_serif", ReaderFontSlot.Serif, BookLanguage.English),
+        Triple("latin_sans", ReaderFontSlot.Sans, BookLanguage.English),
+    )
 
     /** Bumped on every change, so composables that read it lay pages out again. */
     var version by mutableIntStateOf(0)
@@ -220,6 +238,11 @@ internal object ReaderTypefaces {
                     }
                 }
             }
+            val relay = context.applicationContext.getSharedPreferences(RELAY_PREFS, Context.MODE_PRIVATE)
+            for ((k, v) in relay.all) {
+                val fam = (v as? String)?.trim().orEmpty()
+                if (fam.isNotEmpty()) relayedFonts[k] = fam
+            }
             loaded = true
         }
     }
@@ -247,6 +270,60 @@ internal object ReaderTypefaces {
 
     fun chosen(slot: ReaderFontSlot, language: BookLanguage): ChosenFont? =
         choices[slotKey(slot, language)] ?: legacySlotKey(slot, language)?.let { choices[it] }
+
+    /** Synced font family name for this slot when it isn't installed on this device yet. */
+    fun relayed(slot: ReaderFontSlot, language: BookLanguage): String? =
+        syncFontWireKey(slot, language)?.let { relayedFonts[it] }
+
+    fun hasRelayed(context: Context): Boolean {
+        init(context)
+        return relayedFonts.isNotEmpty()
+    }
+
+    fun setRelayed(context: Context, wireKey: String, family: String?) {
+        init(context)
+        val clean = family?.trim()?.takeIf { it.isNotEmpty() }
+        val prev = relayedFonts[wireKey]
+        if (prev == clean) return
+        if (clean == null) relayedFonts.remove(wireKey) else relayedFonts[wireKey] = clean
+        context.applicationContext.getSharedPreferences(RELAY_PREFS, Context.MODE_PRIVATE).edit {
+            if (clean == null) remove(wireKey) else putString(wireKey, clean)
+        }
+        version++
+    }
+
+    /**
+     * Promote any relayed synced font that is now installed on this device into [choices]
+     * without bumping the local `reader_prefs` sync timestamp.
+     */
+    fun reconcileRelayed(context: Context, installed: List<InstalledFont>): Boolean {
+        init(context)
+        if (relayedFonts.isEmpty() || installed.isEmpty()) return false
+        var promoted = false
+        for ((wireKey, slot, lang) in SYNC_FONT_SLOTS) {
+            val wanted = relayedFonts[wireKey] ?: continue
+            val matched = installed.firstOrNull { it.name.equals(wanted, ignoreCase = true) } ?: continue
+            if (chosen(slot, lang)?.family != matched.info.name) {
+                choose(context, slot, lang, ChosenFont(matched.info.name, matched.info.faces), fromSync = true)
+            }
+            setRelayed(context, wireKey, null)
+            promoted = true
+        }
+        return promoted
+    }
+
+    /** Test helper: reset in-memory caches between isolated unit tests. */
+    internal fun resetForTest() {
+        synchronized(this) {
+            choices.clear()
+            relayedFonts.clear()
+            namedFonts.clear()
+            bodyWeights.clear()
+            cache.clear()
+            uiFamilyCache.clear()
+            loaded = false
+        }
+    }
 
     fun chosenChineseUi(): ChosenFont? {
         version
@@ -337,7 +414,8 @@ internal object ReaderTypefaces {
         if (!fromSync) {
             val wireKey = syncFontWireKey(slot, language)
             if (wireKey != null) {
-                context.applicationContext.getSharedPreferences("reader_font_relay", Context.MODE_PRIVATE)
+                relayedFonts.remove(wireKey)
+                context.applicationContext.getSharedPreferences(RELAY_PREFS, Context.MODE_PRIVATE)
                     .edit { remove(wireKey) }
             }
         }
@@ -623,7 +701,11 @@ internal class ReaderFontStore(context: Context) {
             throw IOException("Could not save the font.")
         }
         SyncFiles(app).noteAdded("font", target.name)
-        return scanFontFiles(listOf(target.path))
+        val imported = scanFontFiles(listOf(target.path))
+        if (imported.isNotEmpty() && ReaderTypefaces.hasRelayed(app)) {
+            ReaderTypefaces.reconcileRelayed(app, imported.map { InstalledFont(it, FontSource.Own) })
+        }
+        return imported
     }
 
     /** Delete a downloaded or own family's files. [everywhere]: own ones on all synced devices too. */
@@ -674,6 +756,11 @@ internal object FontDownloads {
                 store.download(font) { f -> scope.launch(Dispatchers.Main) { if (font.id in progress) progress[font.id] = f } }
                 scanFontFiles(File(store.downloads, font.id).listFiles().orEmpty().map { it.path })
                     .firstOrNull { it.name.equals(font.family, ignoreCase = true) }
+            }
+            result.getOrNull()?.let { downloaded ->
+                if (ReaderTypefaces.hasRelayed(context)) {
+                    ReaderTypefaces.reconcileRelayed(context, listOf(InstalledFont(downloaded, FontSource.Downloaded)))
+                }
             }
             withContext(Dispatchers.Main) {
                 progress.remove(font.id)
@@ -766,9 +853,14 @@ internal fun ReaderFontPanel(
     var message by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     ReaderTypefaces.version
     LaunchedEffect(rescan, FontDownloads.finished) {
-        families = withContext(Dispatchers.IO) { store.scan() }
+        val scanned = withContext(Dispatchers.IO) { store.scan() }
+        if (ReaderTypefaces.hasRelayed(context)) {
+            ReaderTypefaces.reconcileRelayed(context, scanned)
+        }
+        families = scanned
     }
     val chosen = ReaderTypefaces.chosen(selectedSlot, effectiveSelectedLang)
+    val relayed = ReaderTypefaces.relayed(selectedSlot, effectiveSelectedLang)
     fun choose(info: FontFamilyInfo?) {
         ReaderTypefaces.choose(context, selectedSlot, effectiveSelectedLang, info?.let { ChosenFont(it.name, it.faces) })
         SyncHooks.touchSettingTs(context, "reader_prefs")
@@ -824,6 +916,13 @@ internal fun ReaderFontPanel(
         )
     }
     Text("Font slot", style = MaterialTheme.typography.labelLarge)
+    if (relayed != null) {
+        Text(
+            "Synced choice: $relayed (not installed here — showing ${chosen?.family ?: "System default"}). Choosing another font here replaces the synced choice.",
+            color = p.muted,
+            style = MaterialTheme.typography.bodySmall,
+        )
+    }
     val slots = if (korean || latin) listOf(ReaderFontSlot.Serif, ReaderFontSlot.Sans) else ReaderFontSlot.entries
     YeduSegmentedControl(
         options = slots,
@@ -1079,5 +1178,10 @@ internal fun readerFontLabel(font: ReaderFont, language: BookLanguage?): String 
     val lang = language ?: BookLanguage.Simplified
     val slot = if (font == ReaderFont.Serif) ReaderFontSlot.Serif else ReaderFontSlot.Sans
     val chosen = ReaderTypefaces.chosen(slot, lang)
-    return "${font.title} · ${chosen?.family ?: "System default"}"
+    val relayed = ReaderTypefaces.relayed(slot, lang)
+    return if (relayed != null) {
+        "${font.title} · $relayed (not installed · using ${chosen?.family ?: "System default"})"
+    } else {
+        "${font.title} · ${chosen?.family ?: "System default"}"
+    }
 }

@@ -544,17 +544,27 @@ fn native(c: &Connection, v: &Value) -> Result<()> {
     let book = required(v, "book")?;
     let lang = required(v, "lang")?;
     let key = format!("native:{book}");
+    let title_key = format!("title:{book}");
+    let rows = v["rows"].as_array().ok_or("Missing rows")?;
+    if rows.is_empty() {
+        c.execute("DELETE FROM native WHERE book=?", [book])?;
+        c.execute("DELETE FROM meta WHERE key IN (?,?)", [&key, &title_key])?;
+        return Ok(());
+    }
     let rev = digest(serde_json::to_vec(v)?);
     if meta(c, &key)? == rev {
         return Ok(());
     }
     c.execute("DELETE FROM native WHERE book=?", [book])?;
-    // Comics are not in the Library, which knows the books' titles.
-    if let Some(title) = v["title"].as_str() {
-        set(c, &format!("title:{book}"), title)?;
+    if let Some(title) = v["title"].as_str().map(str::trim) {
+        if title.is_empty() {
+            c.execute("DELETE FROM meta WHERE key=?", [&title_key])?;
+        } else {
+            set(c, &title_key, title)?;
+        }
     }
     let mut insert = c.prepare("INSERT INTO native VALUES(?,?,?,?,?,?,?,?,?,?)")?;
-    for row in v["rows"].as_array().ok_or("Missing rows")? {
+    for row in rows {
         let r: Native = serde_json::from_value(row.clone())?;
         insert.execute(params![
             book,
@@ -614,6 +624,17 @@ fn run(c: &Connection, v: Value, shelf: Option<&shelf::Shelf>) -> Result<Value> 
                         "DELETE FROM meta WHERE key IN (?,?)",
                         [format!("native:{b}"), format!("title:{b}")],
                     )?;
+                }
+            }
+            let mut tstmt = c.prepare("SELECT key FROM meta WHERE key GLOB 'title:*'")?;
+            let titles = tstmt
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for tk in titles {
+                if let Some(b) = tk.strip_prefix("title:")
+                    && !keep.contains(b)
+                {
+                    c.execute("DELETE FROM meta WHERE key=?", [&tk])?;
                 }
             }
         }

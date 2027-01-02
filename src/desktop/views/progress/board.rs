@@ -885,7 +885,8 @@ impl<'a> Page<'a> {
     /// A list item: a cover, a badge or a tile, two lines, a value and its bar.
     fn item(&self, r: &Value, last: bool, wide: bool, cx: &mut Context<YeduApp>) -> AnyElement {
         let th = self.th;
-        let b = if acts(r) { r } else { &r["button"] };
+        let raw_b = if acts(r) { r } else { &r["button"] };
+        let mut b = raw_b;
         let mut title = text(r, "title").to_owned();
         let mut sub = text(r, "sub").to_owned();
         let mut literary = r["hanzi"] == true;
@@ -893,8 +894,17 @@ impl<'a> Page<'a> {
         let plain = r["plain"] == true;
         let lead: Option<Div> = if let Some(id) = r["cover"].as_str() {
             let row = self.title_of(id);
+            let removed = row.is_none() && !hanstat_stats::stats::is_comic(id);
+            if removed && matches!(text(b, "action"), "open" | "book") {
+                b = &Value::Null;
+            }
             if title.is_empty() {
-                title = row.map_or("Removed book", |b| &b.title).to_owned();
+                let saved = text(r, "saved_title");
+                title = match row {
+                    Some(b) => b.title.clone(),
+                    None if !saved.is_empty() => format!("{saved} (not in Library)"),
+                    None => "Removed book".to_owned(),
+                };
             }
             if sub.is_empty()
                 && let Some(b) = row

@@ -161,6 +161,7 @@ internal data class PresetTypography(
     val koIndent: KoreanParagraphIndent = KoreanParagraphIndent.None,
     val latinHyphenation: LatinHyphenationMode = LatinHyphenationMode.Auto,
     val latinOpticalMargins: Boolean = true,
+    val boldEnhancement: Int = 0,
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         if (sansDefault) put("sans_default", true)
@@ -179,6 +180,8 @@ internal data class PresetTypography(
         put("ko_indent", koIndent.toWire())
         put("latin_hyphenation", latinHyphenation.toWire())
         put("latin_optical_margins", latinOpticalMargins)
+        val clampedBold = boldEnhancement.coerceIn(0, EINK_BOLD_ENHANCEMENT_MAX)
+        if (clampedBold > 0) put("bold_enhancement", clampedBold)
     }
 
     companion object {
@@ -205,6 +208,7 @@ internal data class PresetTypography(
                 koIndent = koIndentFromWire(o.optString("ko_indent", "none")),
                 latinHyphenation = latinHyphenationFromWire(o.optString("latin_hyphenation", "auto")),
                 latinOpticalMargins = o.optBoolean("latin_optical_margins", true),
+                boldEnhancement = o.optInt("bold_enhancement", 0).coerceIn(0, EINK_BOLD_ENHANCEMENT_MAX),
             )
         }
     }
@@ -565,10 +569,13 @@ internal class ReaderPresetStore(context: Context) {
 internal fun captureScriptFontsFromAndroid(context: Context, language: BookLanguage): PresetScriptFonts? {
     val key = scriptKeyFor(language) ?: return null
     ReaderTypefaces.init(context)
-    val serif = ReaderTypefaces.chosen(ReaderFontSlot.Serif, language)?.family?.takeIf { it.isNotBlank() }
-    val sans = ReaderTypefaces.chosen(ReaderFontSlot.Sans, language)?.family?.takeIf { it.isNotBlank() }
+    val serif = ReaderTypefaces.relayed(ReaderFontSlot.Serif, language)?.takeIf { it.isNotBlank() }
+        ?: ReaderTypefaces.chosen(ReaderFontSlot.Serif, language)?.family?.takeIf { it.isNotBlank() }
+    val sans = ReaderTypefaces.relayed(ReaderFontSlot.Sans, language)?.takeIf { it.isNotBlank() }
+        ?: ReaderTypefaces.chosen(ReaderFontSlot.Sans, language)?.family?.takeIf { it.isNotBlank() }
     val kai = if (language == BookLanguage.Simplified || language == BookLanguage.Traditional || language == BookLanguage.Japanese) {
-        ReaderTypefaces.chosen(ReaderFontSlot.Kai, language)?.family?.takeIf { it.isNotBlank() }
+        ReaderTypefaces.relayed(ReaderFontSlot.Kai, language)?.takeIf { it.isNotBlank() }
+            ?: ReaderTypefaces.chosen(ReaderFontSlot.Kai, language)?.family?.takeIf { it.isNotBlank() }
     } else null
     val activeFam = serif ?: sans
     val weight = activeFam?.let { ReaderTypefaces.bodyWeight(it).takeIf { w -> w in 100..900 } }
@@ -608,6 +615,7 @@ internal fun captureTypographyFromAndroid(layout: ReaderLayout): PresetTypograph
     koIndent = layout.koIndent,
     latinHyphenation = layout.latinHyphenation,
     latinOpticalMargins = layout.latinOpticalMargins,
+    boldEnhancement = if (BuildConfig.EREADER_BUILD) layout.effectiveBoldEnhancement else 0,
 )
 
 internal fun captureLayoutFromAndroid(layout: ReaderLayout): PresetLayout {
@@ -651,13 +659,17 @@ internal fun capturePresetFromAndroid(
         includeTheme -> captureThemeFromAndroid(context, display)
         else -> null
     }
+    // On Standard Android, preserve existing preset's e-reader bold enhancement untouched on update!
+    val typography = captureTypographyFromAndroid(display.layout).let { t ->
+        if (BuildConfig.EREADER_BUILD) t else t.copy(boldEnhancement = existing?.typography?.boldEnhancement ?: 0)
+    }
 
     return ReaderPreset(
         id = existing?.id ?: ReaderPresetStore(context).makeId(name),
         name = name.trim(),
         device = device,
         fonts = fonts,
-        typography = captureTypographyFromAndroid(display.layout),
+        typography = typography,
         layout = captureLayoutFromAndroid(display.layout),
         theme = theme,
         order = order,
@@ -715,6 +727,7 @@ internal fun applyPresetToAndroidDisplay(
         latinHyphenation = t.latinHyphenation,
         latinOpticalMargins = t.latinOpticalMargins,
         noParagraphIndent = t.noParagraphIndent,
+        boldEnhancement = if (BuildConfig.EREADER_BUILD) t.boldEnhancement.coerceIn(0, EINK_BOLD_ENHANCEMENT_MAX) else base.layout.boldEnhancement,
     )
 
     val missingFonts = mutableListOf<String>()
@@ -732,15 +745,21 @@ internal fun applyPresetToAndroidDisplay(
             for ((slot, fam) in slots) {
                 if (slot == ReaderFontSlot.Kai && lang != BookLanguage.Simplified && lang != BookLanguage.Traditional && lang != BookLanguage.Japanese) continue
                 if (fam.isNullOrBlank()) {
-                    if (ReaderTypefaces.chosen(slot, lang) != null) fontsChanged = true
+                    if (ReaderTypefaces.chosen(slot, lang) != null || ReaderTypefaces.relayed(slot, lang) != null) fontsChanged = true
                     ReaderTypefaces.choose(context, slot, lang, null)
                 } else {
                     val matched = avail.firstOrNull { it.name.equals(fam, ignoreCase = true) }
                     if (matched != null) {
-                        if (ReaderTypefaces.chosen(slot, lang)?.family != matched.info.name) fontsChanged = true
+                        if (ReaderTypefaces.chosen(slot, lang)?.family != matched.info.name || ReaderTypefaces.relayed(slot, lang) != null) fontsChanged = true
                         ReaderTypefaces.choose(context, slot, lang, ChosenFont(matched.info.name, matched.info.faces))
-                    } else if (avail.isNotEmpty() && fam !in missingFonts) {
-                        missingFonts.add(fam)
+                    } else {
+                        ReaderTypefaces.syncFontWireKey(slot, lang)?.let { wk ->
+                            if (ReaderTypefaces.relayed(slot, lang) != fam) fontsChanged = true
+                            ReaderTypefaces.setRelayed(context, wk, fam)
+                        }
+                        if (avail.isNotEmpty() && fam !in missingFonts) {
+                            missingFonts.add(fam)
+                        }
                     }
                 }
             }

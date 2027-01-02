@@ -20,11 +20,34 @@ impl Ctx<'_> {
     pub fn text<'b>(&'b self, key: &str, default: &'b str) -> &'b str {
         field(self.v, key, default)
     }
+    /// A saved title from reading history (`meta("title:{id}")`), for comics and deleted books.
+    pub fn saved_title(&self, id: &str) -> Option<String> {
+        super::meta(self.c, &format!("title:{id}"))
+            .ok()
+            .map(|t| t.trim().to_owned())
+            .filter(|t| !t.is_empty())
+    }
     /// A comic's title, which the Library does not have.
     pub fn comic(&self, id: &str) -> Option<String> {
         hanstat_stats::stats::is_comic(id)
-            .then(|| super::meta(self.c, &format!("title:{id}")).ok())?
-            .filter(|t| !t.is_empty())
+            .then(|| self.saved_title(id))
+            .flatten()
+    }
+    /// Display name for a book or comic: live Library title if present, saved title for a
+    /// comic, `"{title} (not in Library)"` for a deleted book with a saved name, or `fallback`.
+    pub fn book_name(&self, s: Option<&shelf::Shelf>, id: &str, fallback: &str) -> String {
+        self.known_book_name(s, id)
+            .unwrap_or_else(|| fallback.to_owned())
+    }
+    /// Same as [`Self::book_name`], returning `None` when no name is known at all.
+    pub fn known_book_name(&self, s: Option<&shelf::Shelf>, id: &str) -> Option<String> {
+        if let Some(live) = s.and_then(|s| s.live_title(id)) {
+            return Some(live.to_owned());
+        }
+        if hanstat_stats::stats::is_comic(id) {
+            return self.saved_title(id);
+        }
+        self.saved_title(id).map(|t| format!("{t} (not in Library)"))
     }
     /// How many days a report shows until another period is chosen.
     pub fn days(&self) -> i32 {

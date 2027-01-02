@@ -99,6 +99,7 @@ pub struct LanPollOutcome {
     pub changed: bool,
     pub need_recompute: bool,
     pub need_dict_reload: bool,
+    pub need_fonts_reload: bool,
     pub need_lt_reload: bool,
     pub need_bookmarks_reload: bool,
     pub need_saved_words_reload: bool,

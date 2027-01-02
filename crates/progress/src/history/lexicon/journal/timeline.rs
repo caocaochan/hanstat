@@ -29,7 +29,7 @@ fn books_on(f: &Facts, s: &Shelf, from: i32, to: i32) -> Vec<(String, i64)> {
     let mut v = f
         .books
         .iter()
-        .filter(|(id, _)| s.find(id).is_some())
+        .filter(|(id, _)| s.live(id).is_some())
         .filter_map(|(id, days)| {
             let n = days
                 .range(from..=to)
@@ -40,6 +40,22 @@ fn books_on(f: &Facts, s: &Shelf, from: i32, to: i32) -> Vec<(String, i64)> {
         .collect::<Vec<_>>();
     v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     v
+}
+fn named_books_on(x: &Ctx, f: &Facts, s: &Shelf, from: i32, to: i32) -> Vec<(String, String)> {
+    let mut v = f
+        .books
+        .iter()
+        .filter_map(|(id, days)| {
+            let n = days
+                .range(from..=to)
+                .map(|d| d.1.ms + d.1.heard_ms)
+                .sum::<i64>();
+            let name = (n > 0).then(|| title(x, s, id)).flatten()?;
+            Some((n, id.clone(), name))
+        })
+        .collect::<Vec<_>>();
+    v.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    v.into_iter().map(|(_, id, name)| (id, name)).collect()
 }
 pub(super) fn covers(
     f: &Facts,
@@ -119,7 +135,9 @@ fn ordinary(x: &Ctx, f: &Facts, s: &Shelf, day: i32) -> Vec<Entry> {
     let mut out = vec![];
     let r = f.read(day);
     if r.any() {
-        let (ids, n) = covers(f, s, day, day, 6);
+        let (ids, _) = covers(f, s, day, day, 6);
+        let named = named_books_on(x, f, s, day, day);
+        let n = named.len();
         let mut t = duration(r.ms + r.heard_ms);
         if r.units + r.heard > 0 {
             t += &format!(
@@ -134,16 +152,17 @@ fn ordinary(x: &Ctx, f: &Facts, s: &Shelf, day: i32) -> Vec<Entry> {
         if f.goal_met(day) {
             t += " · daily goal met"
         }
-        let names = ids
+        let shown = named.iter().take(6).collect::<Vec<_>>();
+        let names = shown
             .iter()
-            .filter_map(|id| title(x, s, id))
+            .map(|(_, name)| name.as_str())
             .collect::<Vec<_>>()
             .join("\n");
         if !names.is_empty() {
             t += &format!("\n{names}")
         }
-        if n > ids.len() {
-            t += &format!("\nand {} more", n - ids.len())
+        if n > shown.len() {
+            t += &format!("\nand {} more", n - shown.len())
         }
         let mut row = json!({"label":t,"patch":open_day(day)});
         if let [one] = ids.as_slice() {
