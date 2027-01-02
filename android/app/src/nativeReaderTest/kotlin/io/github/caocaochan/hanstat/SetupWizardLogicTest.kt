@@ -43,8 +43,64 @@ class SetupWizardLogicTest {
         val ereaderJa = SetupWizardLogic.stepsFor(
             SetupWizardMode.AddLanguages(listOf(BookLanguage.Japanese)),
             isEreader = true,
+            kiwiSupported = false,
         )
-        assertFalse(SetupWizardStep.Models in ereaderJa)
+        assertTrue(SetupWizardStep.Models in ereaderJa)
+
+        val ereaderZh = SetupWizardLogic.stepsFor(
+            SetupWizardMode.AddLanguages(listOf(BookLanguage.Simplified)),
+            isEreader = true,
+            kiwiSupported = true,
+        )
+        assertFalse(SetupWizardStep.Models in ereaderZh)
+
+        val ereaderKoLowRam = SetupWizardLogic.stepsFor(
+            SetupWizardMode.AddLanguages(listOf(BookLanguage.Korean)),
+            isEreader = true,
+            kiwiSupported = false,
+        )
+        assertFalse(SetupWizardStep.Models in ereaderKoLowRam)
+
+        val ereaderKo4Gb = SetupWizardLogic.stepsFor(
+            SetupWizardMode.AddLanguages(listOf(BookLanguage.Korean)),
+            isEreader = true,
+            kiwiSupported = true,
+        )
+        assertTrue(SetupWizardStep.Models in ereaderKo4Gb)
+    }
+
+    @Test
+    fun ereaderRamGateAndAvailableModelsMatchHardwareLimits() {
+        val mib = 1024L * 1024L
+        // 2 GB and 3 GB e-readers must stay below the gate; 4 GB+ devices (reporting ~3.5-3.8 GiB) pass.
+        assertFalse(ereaderAllowsKiwi(0L))
+        assertFalse(ereaderAllowsKiwi(1_900L * mib))
+        assertFalse(ereaderAllowsKiwi(2_900L * mib))
+        assertFalse(ereaderAllowsKiwi(3_072L * mib))
+        assertTrue(ereaderAllowsKiwi(3_500L * mib))
+        assertTrue(ereaderAllowsKiwi(4_096L * mib))
+        assertTrue(ereaderAllowsKiwi(6_144L * mib))
+
+        assertEquals(
+            listOf(AnalysisModelId.Ltp, AnalysisModelId.Kiwi, AnalysisModelId.Sudachi),
+            SetupWizardLogic.availableModels(isEreader = false, kiwiSupported = true),
+        )
+        assertEquals(
+            listOf(AnalysisModelId.Kiwi, AnalysisModelId.Sudachi),
+            SetupWizardLogic.availableModels(isEreader = true, kiwiSupported = true),
+        )
+        assertEquals(
+            listOf(AnalysisModelId.Sudachi),
+            SetupWizardLogic.availableModels(isEreader = true, kiwiSupported = false),
+        )
+        assertEquals(
+            setOf(AnalysisModelId.Sudachi),
+            SetupWizardLogic.recommendedModelIds(
+                setOf("zh", "ko", "ja"),
+                installedModels = emptySet(),
+                availableModels = SetupWizardLogic.availableModels(isEreader = true, kiwiSupported = false),
+            ),
+        )
     }
 
     @Test

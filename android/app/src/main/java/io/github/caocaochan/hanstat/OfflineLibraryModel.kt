@@ -764,9 +764,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
      * hydrating LTP + Kiwi + Sudachi (~700+ MB native heap) at cold start before any book opens.
      */
     internal suspend fun ensureModelLoadedFor(language: BookLanguage) {
-        if (BuildConfig.EREADER_BUILD) return
         when {
-            language.isChinese && !preferJieba && ltpState == LtpModelState.Ready && !ltpStore.isLoaded() -> {
+            language.isChinese && !BuildConfig.EREADER_BUILD && !preferJieba && ltpState == LtpModelState.Ready && !ltpStore.isLoaded() -> {
                 ltpLoadMutex.withLock {
                     if (!ltpStore.isLoaded() && ltpStore.isDownloaded()) {
                         withContext(Dispatchers.Default) { runCatching { ltpStore.load() } }
@@ -776,7 +775,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             language == BookLanguage.Korean && kiwiState == LtpModelState.Ready && !kiwiStore.isLoaded() -> {
                 kiwiLoadMutex.withLock {
                     if (!kiwiStore.isLoaded() && kiwiStore.isDownloaded() && kiwiStore.isSupported()) {
-                        withContext(Dispatchers.Default) { runCatching { kiwiStore.load() } }
+                        withContext(Dispatchers.Default) { runCatching { kiwiStore.load(verify = false) } }
                     }
                 }
             }
@@ -864,11 +863,13 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     val jiebaPref = preferJieba
                     val todayEpoch = localReadingDayEpoch(trackerSettings.dayStartHour)
                     val modelPresenceDeferred = async {
-                        if (BuildConfig.EREADER_BUILD) Triple(false, false, false)
-                        else {
-                            kiwiOutdated = kiwiStore.isOutdated()
-                            Triple(ltpStore.isDownloaded(), kiwiStore.isDownloaded(), sudachiStore.isDownloaded())
-                        }
+                        val kiwiAllowed = kiwiStore.isSupported()
+                        kiwiOutdated = kiwiAllowed && kiwiStore.isOutdated()
+                        Triple(
+                            !BuildConfig.EREADER_BUILD && ltpStore.isDownloaded(),
+                            kiwiAllowed && kiwiStore.isDownloaded(),
+                            sudachiStore.isDownloaded(),
+                        )
                     }
                     val dictsDeferred = async {
                         setPreferJieba(jiebaPref)
@@ -939,11 +940,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     )
                 }
             }
-            if (!BuildConfig.EREADER_BUILD) {
-                if (loaded.hasLtp && ltpState == LtpModelState.Missing) ltpState = LtpModelState.Ready
-                if (loaded.hasKiwi && kiwiState == LtpModelState.Missing) kiwiState = LtpModelState.Ready
-                if (loaded.hasSudachi && sudachiState == LtpModelState.Missing) sudachiState = LtpModelState.Ready
-            }
+            if (loaded.hasLtp && ltpState == LtpModelState.Missing) ltpState = LtpModelState.Ready
+            if (loaded.hasKiwi && kiwiState == LtpModelState.Missing) kiwiState = LtpModelState.Ready
+            if (loaded.hasSudachi && sudachiState == LtpModelState.Missing) sudachiState = LtpModelState.Ready
             StartSteps.mark("background")
             this.dictionaries = loaded.dicts
             popupSettings.freqSortDictId?.let { id ->
@@ -2938,8 +2937,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     private suspend fun loadKiwiModel() {
         val result = withContext(Dispatchers.Default) {
             runCatching {
-                if (!kiwiStore.isSupported()) error("Kiwi is not available for this device's processor.")
-                kiwiStore.load()
+                kiwiStore.unsupportedReason()?.let { error(it) }
+                kiwiStore.load(verify = true)
             }
         }
         kiwiState = result.fold(
@@ -2996,8 +2995,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     /** Download the Kiwi model (98 MB, checksum-verified), unpack and load it. */
     fun downloadKiwiModel() {
         if (kiwiState is LtpModelState.Downloading || kiwiState is LtpModelState.Loading) return
-        if (!kiwiStore.isSupported()) {
-            kiwiState = LtpModelState.Failed("Kiwi is not available for this device's processor.")
+        kiwiStore.unsupportedReason()?.let { reason ->
+            kiwiState = LtpModelState.Failed(reason)
             return
         }
         viewModelScope.launch {
@@ -5390,6 +5389,15 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         wordStatusCache.evictAll()
         knownWordsSearchCache.evictAll()
         viewModelScope.launch(Dispatchers.IO) {
+            quietly { kiwiStore.unload() }
+            quietly { comicOcrStore.unload() }
+        }
+    }
+
+    /** Release resident native heaps (Kiwi CoNg, Comic OCR) when backgrounding or under moderate pressure. */
+    internal fun unloadHeavyModels() {
+        viewModelScope.launch(Dispatchers.IO) {
+            quietly { kiwiStore.unload() }
             quietly { comicOcrStore.unload() }
         }
     }

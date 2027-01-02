@@ -518,27 +518,29 @@ private fun RealBookAnalysisScreen(
                         LtpModelPanel(ltpState, offlineLibrary.ltpStore.sizeBytes, offlineLibrary::downloadLtpModel)
                     }
                 }
-                if (!BuildConfig.EREADER_BUILD && isKorean && !kiwiReady && current.isFallback) {
-                    item {
-                        KiwiModelPanel(kiwiState, offlineLibrary.kiwiStore.sizeBytes, offlineLibrary.kiwiStore.unpackedBytes, offlineLibrary::downloadKiwiModel)
-                    }
-                }
-                if (!BuildConfig.EREADER_BUILD && isJapanese && !sudachiReady && current.isFallback) {
-                    item {
-                        SudachiModelPanel(sudachiState, offlineLibrary.sudachiStore.zipSizeBytes, offlineLibrary.sudachiStore.unpackedSizeBytes, offlineLibrary::downloadSudachiModel)
-                    }
-                }
-                if (BuildConfig.EREADER_BUILD && current.isFallback && (isChinese || isKorean || isJapanese)) {
+                if (BuildConfig.EREADER_BUILD && isChinese && current.isFallback) {
                     item {
                         Text(
-                            "Using approximate fallback word matching (${current.analyzerLabel}). Sync this book from desktop 夜读 over LAN or Dropbox for full ${when {
-                                isKorean -> "Kiwi"
-                                isJapanese -> "Sudachi"
-                                else -> "LTP"
-                            }} analysis.",
+                            "Using fast built-in Chinese matching (${current.analyzerLabel}). Sync this book from desktop 夜读 over LAN or Dropbox for full LTP analysis.",
                             color = p.muted,
                             style = MaterialTheme.typography.bodySmall,
                         )
+                    }
+                }
+                if (isKorean && !kiwiReady && current.isFallback) {
+                    item {
+                        KiwiModelPanel(
+                            state = kiwiState,
+                            sizeBytes = offlineLibrary.kiwiStore.sizeBytes,
+                            unpackedBytes = offlineLibrary.kiwiStore.unpackedBytes,
+                            onDownload = offlineLibrary::downloadKiwiModel,
+                            unsupportedReason = offlineLibrary.kiwiStore.unsupportedReason(),
+                        )
+                    }
+                }
+                if (isJapanese && !sudachiReady && current.isFallback) {
+                    item {
+                        SudachiModelPanel(sudachiState, offlineLibrary.sudachiStore.zipSizeBytes, offlineLibrary.sudachiStore.unpackedSizeBytes, offlineLibrary::downloadSudachiModel)
                     }
                 }
                 val bestGuessRows = suggestions.orEmpty().filter { it.recommended && it.word !in activeNames }

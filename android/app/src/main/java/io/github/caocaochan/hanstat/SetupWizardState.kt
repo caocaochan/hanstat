@@ -77,7 +77,20 @@ internal data class WizardDownloadItem(
 
 /** Pure, JVM-testable selection & step-routing helpers for the Android Setup Wizard. */
 internal object SetupWizardLogic {
-    fun stepsFor(mode: SetupWizardMode, isEreader: Boolean): List<SetupWizardStep> = when (mode) {
+    fun availableModels(isEreader: Boolean, kiwiSupported: Boolean = true): List<AnalysisModelId> =
+        AnalysisModelId.entries.filter { model ->
+            when (model) {
+                AnalysisModelId.Ltp -> !isEreader
+                AnalysisModelId.Kiwi -> kiwiSupported
+                AnalysisModelId.Sudachi -> true
+            }
+        }
+
+    fun stepsFor(
+        mode: SetupWizardMode,
+        isEreader: Boolean,
+        kiwiSupported: Boolean = true,
+    ): List<SetupWizardStep> = when (mode) {
         SetupWizardMode.FirstRun, SetupWizardMode.Rerun -> listOf(
             SetupWizardStep.Welcome,
             SetupWizardStep.Languages,
@@ -92,7 +105,7 @@ internal object SetupWizardLogic {
         )
         is SetupWizardMode.AddLanguages -> buildList {
             val codes = mode.languages.map { it.dictCode }.toSet()
-            val hasModel = !isEreader && AnalysisModelId.entries.any { it.langCode in codes }
+            val hasModel = availableModels(isEreader, kiwiSupported).any { it.langCode in codes }
             if (hasModel) add(SetupWizardStep.Models)
             add(SetupWizardStep.Dictionaries)
             add(SetupWizardStep.Fonts)
@@ -149,8 +162,12 @@ internal object SetupWizardLogic {
         else -> "Latin (EN / DE / FR / ES / ID)"
     }
 
-    fun recommendedModelIds(selectedLangCodes: Set<String>, installedModels: Set<AnalysisModelId>): Set<AnalysisModelId> =
-        AnalysisModelId.entries
+    fun recommendedModelIds(
+        selectedLangCodes: Set<String>,
+        installedModels: Set<AnalysisModelId>,
+        availableModels: List<AnalysisModelId> = AnalysisModelId.entries,
+    ): Set<AnalysisModelId> =
+        availableModels
             .filter { it.langCode in selectedLangCodes && it !in installedModels }
             .toSet()
 

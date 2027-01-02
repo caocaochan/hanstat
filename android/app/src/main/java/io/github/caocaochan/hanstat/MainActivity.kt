@@ -140,6 +140,7 @@ internal class MainActivity : ComponentActivity() {
         offlineLibrary.dropbox.onAppBackground()
         if (!isChangingConfigurations) {
             offlineLibrary.trimProgressMemory(releaseShelf = true)
+            if (BuildConfig.EREADER_BUILD) offlineLibrary.unloadHeavyModels()
             AppIcon.applyPending(this)
         }
         super.onStop()
@@ -150,6 +151,8 @@ internal class MainActivity : ComponentActivity() {
         super.onTrimMemory(level)
         if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
             offlineLibrary.trimAllMemory(releaseShelf = true)
+        } else if (BuildConfig.EREADER_BUILD && level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE) {
+            offlineLibrary.unloadHeavyModels()
         }
     }
 

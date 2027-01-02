@@ -425,8 +425,9 @@ dependencies {
     // "Read on the web": page messages, the script at the start of a page, a profile of its own.
     implementation("androidx.webkit:webkit:1.18.0")
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
-    // CameraX, ZXing QR scanning, and Kiwi native morphology ship only in the standard flavor;
-    // the ereader flavor strips them for smaller APKs and lower RAM on E-Ink hardware.
+    // CameraX and ZXing QR scanning ship only in the standard flavor; the ereader flavor
+    // strips them for smaller APKs on E-Ink hardware. Kiwi ships in both flavors and is
+    // opt-in at runtime (gated to >= 4 GB RAM devices on ereader).
     "standardImplementation"("androidx.camera:camera-camera2:1.7.0")
     "standardImplementation"("androidx.camera:camera-lifecycle:1.7.0")
     "standardImplementation"("androidx.camera:camera-view:1.7.0")
@@ -436,7 +437,7 @@ dependencies {
     "standardImplementation"("com.google.zxing:core:3.6.0")
     debugImplementation("androidx.compose.ui:ui-tooling")
     implementation("net.java.dev.jna:jna:5.19.1@aar")
-    "standardImplementation"(files(fetchKiwi.flatMap { it.output }).builtBy(fetchKiwi))
+    implementation(files(fetchKiwi.flatMap { it.output }).builtBy(fetchKiwi))
     // Onyx/Boox official EPD, frontlight, and contrast SDK — shipped only in the ereader flavor.
     // HiddenApiBypass lets onyxsdk-device resolve Boox's View/ViewUpdateHelper hooks on Android 11+ (targetSdk 36).
     "ereaderImplementation"(files(fetchOnyxSdk.flatMap { it.output }).builtBy(fetchOnyxSdk))

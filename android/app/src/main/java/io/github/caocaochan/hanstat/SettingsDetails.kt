@@ -261,6 +261,7 @@ internal fun SettingsDetail(
                 kiwiState = kiwiState,
                 kiwiSizeBytes = kiwiSizeBytes,
                 kiwiUnpackedBytes = kiwiUnpackedBytes,
+                kiwiUnsupportedReason = offlineLibrary.kiwiStore.unsupportedReason(),
                 onDownloadKiwi = onDownloadKiwi,
                 sudachiState = sudachiState,
                 sudachiSizeBytes = sudachiSizeBytes,
@@ -308,7 +309,13 @@ internal fun SettingsDetail(
             )
             SettingsGroup.Shortcuts -> ReaderShortcutSettings(shortcuts, onShortcuts)
             SettingsGroup.HowAnalysisWorks -> HowAnalysisWorksScreen()
-            SettingsGroup.SystemInfo -> SystemInfoScreen(ltpState = ltpState, kiwiState = kiwiState, sudachiState = sudachiState)
+            SettingsGroup.SystemInfo -> SystemInfoScreen(
+                ltpState = ltpState,
+                kiwiState = kiwiState,
+                kiwiUnsupportedReason = offlineLibrary.kiwiStore.unsupportedReason(),
+                totalRamBytes = offlineLibrary.kiwiStore.totalRamBytes,
+                sudachiState = sudachiState,
+            )
         }
     }
     EInkFullRefreshOverlay(testRefresh.flashNonce)
@@ -1445,6 +1452,7 @@ private fun AnalysisSettings(
     kiwiState: LtpModelState,
     kiwiSizeBytes: Long,
     kiwiUnpackedBytes: Long,
+    kiwiUnsupportedReason: String? = null,
     onDownloadKiwi: () -> Unit,
     sudachiState: LtpModelState = LtpModelState.Missing,
     sudachiSizeBytes: Long = 0L,
@@ -1489,27 +1497,25 @@ private fun AnalysisSettings(
     ) { enabled ->
         onSetMatchingRules(matchScriptVariants, enabled)
     }
-    if (!BuildConfig.EREADER_BUILD) {
-        if (showZhAnalysis) {
-            HorizontalDivider(color = LocalYedu.current.border.soft(0.6f))
-            SectionHeading("Chinese segmenter")
-            AnalysisChoices(
-                "Default Chinese segmenter",
-                listOf("Auto (LTP)", "Jieba"),
-                if (preferJieba) "Jieba" else "Auto (LTP)",
-            ) { chosen -> onPreferJieba(chosen == "Jieba") }
-            LtpModelPanel(state, sizeBytes, onDownload)
-        }
-        if (showKoAnalysis) {
-            HorizontalDivider(color = LocalYedu.current.border.soft(0.6f))
-            SectionHeading("Korean morphology")
-            KiwiModelPanel(kiwiState, kiwiSizeBytes, kiwiUnpackedBytes, onDownloadKiwi)
-        }
-        if (showJaAnalysis) {
-            HorizontalDivider(color = LocalYedu.current.border.soft(0.6f))
-            SectionHeading("Japanese morphology")
-            SudachiModelPanel(sudachiState, sudachiSizeBytes, sudachiUnpackedBytes, onDownloadSudachi)
-        }
+    if (!BuildConfig.EREADER_BUILD && showZhAnalysis) {
+        HorizontalDivider(color = LocalYedu.current.border.soft(0.6f))
+        SectionHeading("Chinese segmenter")
+        AnalysisChoices(
+            "Default Chinese segmenter",
+            listOf("Auto (LTP)", "Jieba"),
+            if (preferJieba) "Jieba" else "Auto (LTP)",
+        ) { chosen -> onPreferJieba(chosen == "Jieba") }
+        LtpModelPanel(state, sizeBytes, onDownload)
+    }
+    if (showKoAnalysis) {
+        HorizontalDivider(color = LocalYedu.current.border.soft(0.6f))
+        SectionHeading("Korean morphology")
+        KiwiModelPanel(kiwiState, kiwiSizeBytes, kiwiUnpackedBytes, onDownloadKiwi, kiwiUnsupportedReason)
+    }
+    if (showJaAnalysis) {
+        HorizontalDivider(color = LocalYedu.current.border.soft(0.6f))
+        SectionHeading("Japanese morphology")
+        SudachiModelPanel(sudachiState, sudachiSizeBytes, sudachiUnpackedBytes, onDownloadSudachi)
     }
 }
 
@@ -1546,11 +1552,21 @@ internal fun SudachiModelPanel(state: LtpModelState, sizeBytes: Long, unpackedBy
 
 /** The Kiwi model's state and its download action (Settings and Book analysis). */
 @Composable
-internal fun KiwiModelPanel(state: LtpModelState, sizeBytes: Long, unpackedBytes: Long, onDownload: () -> Unit) {
+internal fun KiwiModelPanel(
+    state: LtpModelState,
+    sizeBytes: Long,
+    unpackedBytes: Long,
+    onDownload: () -> Unit,
+    unsupportedReason: String? = null,
+) {
     val p = LocalYedu.current
     val mb = (sizeBytes + 524_288) / 1_048_576
     val unpackedMb = (unpackedBytes + 524_288) / 1_048_576
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (unsupportedReason != null && state != LtpModelState.Ready) {
+            Text(unsupportedReason, color = p.muted, style = MaterialTheme.typography.bodySmall)
+            return
+        }
         when (state) {
             LtpModelState.Ready -> Text(
                 "Kiwi CoNg, as on the desktop: Korean books get the same word, grammar and sentence counts on both.",
@@ -2172,17 +2188,12 @@ private fun StorageAndModelsSettings(
 
     BackupSettings(offlineLibrary)
     val visStorageFlags = visibleLanguageFlags(LocalVisibleLangCodes.current)
-    val showLtpCard = visStorageFlags.hasZh || ltpState != LtpModelState.Missing || (usage?.ltpBytes ?: 0L) > 0L
+    val kiwiUnsupportedReason = offlineLibrary.kiwiStore.unsupportedReason()
+    val showLtpCard = !BuildConfig.EREADER_BUILD && (visStorageFlags.hasZh || ltpState != LtpModelState.Missing || (usage?.ltpBytes ?: 0L) > 0L)
     val showKiwiCard = visStorageFlags.hasKo || kiwiState != LtpModelState.Missing || (usage?.kiwiBytes ?: 0L) > 0L
     val showSudachiCard = visStorageFlags.hasJa || sudachiState != LtpModelState.Missing || (usage?.sudachiBytes ?: 0L) > 0L
-    if (BuildConfig.EREADER_BUILD) {
-        SectionHeading("Models (E-Ink build)")
-        Text(
-            "Local neural models are excluded from the E-Ink build to keep APK size, RAM usage, and battery draw low. Sync books and vocabulary from desktop 夜读 over LAN or Dropbox.",
-            color = p.muted,
-            style = MaterialTheme.typography.bodySmall,
-        )
-    } else if (showLtpCard || showKiwiCard || showSudachiCard) {
+    val showEinkLtpNote = BuildConfig.EREADER_BUILD && visStorageFlags.hasZh
+    if (showLtpCard || showKiwiCard || showSudachiCard || showEinkLtpNote) {
         SectionHeading("Analysis models")
         Text(
             "Download only the language models you read. Models stay on this device and are verified by SHA-256.",
@@ -2200,6 +2211,12 @@ private fun StorageAndModelsSettings(
                 onDownload = onDownloadLtp,
                 onRemove = { confirmAction = "remove_ltp" },
             )
+        } else if (showEinkLtpNote) {
+            Text(
+                "Chinese books use fast built-in Jieba on E-Ink builds. Sync from desktop 夜读 over LAN or Dropbox for LTP analysis.",
+                color = p.muted,
+                style = MaterialTheme.typography.bodySmall,
+            )
         }
 
         if (showKiwiCard) {
@@ -2211,6 +2228,7 @@ private fun StorageAndModelsSettings(
                 downloadLabel = "Download (${formatStorageBytes(kiwiSizeBytes)} → ${formatStorageBytes(kiwiUnpackedBytes)})",
                 onDownload = onDownloadKiwi,
                 onRemove = { confirmAction = "remove_kiwi" },
+                unsupportedReason = kiwiUnsupportedReason,
             )
         }
 
@@ -2529,7 +2547,7 @@ private fun StorageAndModelsSettings(
         "remove_kiwi" -> AlertDialog(
             onDismissRequest = { confirmAction = null },
             title = { Text("Remove Kiwi model?") },
-            text = { Text("Frees ${formatStorageBytes(usage?.kiwiBytes ?: kiwiUnpackedBytes)}. Korean analysis will fall back to word-unit counts after restarting the app until you download it again.") },
+            text = { Text("Frees ${formatStorageBytes(usage?.kiwiBytes ?: kiwiUnpackedBytes)}. Korean analysis will fall back to built-in matching until you download it again.") },
             confirmButton = {
                 Button(onClick = {
                     confirmAction = null
@@ -2676,6 +2694,7 @@ private fun StorageModelCard(
     downloadLabel: String,
     onDownload: () -> Unit,
     onRemove: () -> Unit,
+    unsupportedReason: String? = null,
 ) {
     val p = LocalYedu.current
     Column(
@@ -2695,6 +2714,13 @@ private fun StorageModelCard(
             }
         }
         Text(description, color = p.muted, style = MaterialTheme.typography.bodySmall)
+        if (unsupportedReason != null && state != LtpModelState.Ready) {
+            Text(unsupportedReason, color = p.muted, style = MaterialTheme.typography.bodySmall)
+            if (diskBytes > 0L) {
+                TextButton(onClick = onRemove) { Text("Remove", color = p.red) }
+            }
+            return
+        }
         when (state) {
             LtpModelState.Missing -> {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -3131,6 +3157,8 @@ private fun HowAnalysisWorksScreen() {
 private fun SystemInfoScreen(
     ltpState: LtpModelState,
     kiwiState: LtpModelState,
+    kiwiUnsupportedReason: String? = null,
+    totalRamBytes: Long = 0L,
     sudachiState: LtpModelState = LtpModelState.Missing,
 ) {
     val p = LocalYedu.current
@@ -3145,7 +3173,11 @@ private fun SystemInfoScreen(
         is LtpModelState.Downloading -> "Kiwi (downloading)"
         LtpModelState.Loading -> "Kiwi (loading)"
         is LtpModelState.Failed -> "Kiwi (failed)"
-        LtpModelState.Missing -> "Eojeol fallback (Kiwi not downloaded)"
+        LtpModelState.Missing -> if (kiwiUnsupportedReason != null) {
+            "Fallback (Kiwi unavailable on this device)"
+        } else {
+            "Eojeol fallback (Kiwi not downloaded)"
+        }
     }
     val jaSeg = when (sudachiState) {
         LtpModelState.Ready -> "Sudachi (loaded)"
@@ -3173,6 +3205,7 @@ private fun SystemInfoScreen(
             add("Package" to BuildConfig.APPLICATION_ID)
             add("Android" to "${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT})")
             add("Device" to "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
+            if (totalRamBytes > 0L) add("RAM" to formatRamGb(totalRamBytes))
             add("ABIs" to android.os.Build.SUPPORTED_ABIS.joinToString(", "))
             if (visSysFlags.hasZh || ltpState != LtpModelState.Missing) add("Chinese segmenter" to zhSeg)
             if (visSysFlags.hasKo || kiwiState != LtpModelState.Missing) add("Korean analyser" to koSeg)

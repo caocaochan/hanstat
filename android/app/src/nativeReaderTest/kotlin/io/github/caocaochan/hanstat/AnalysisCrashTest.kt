@@ -82,12 +82,36 @@ class AnalysisCrashTest {
         assertNull(nativeCrashTrace("not a record".encodeToByteArray()))
     }
 
+    /** Lazy load defers native build, unload frees the single native instance, and the next call rebuilds cleanly. */
+    @Test
+    fun kiwiUnloadsNativeInstanceAndRebuildsOnNextUse() {
+        val store = KiwiModelStore(context)
+        assumeTrue("needs the Kiwi model", store.isDownloaded() && store.isSupported())
+        store.unload()
+        store.load(verify = false)
+        assertTrue(store.isLoaded())
+        assertFalse("Lazy load must not eagerly allocate a native Kiwi instance", store.hasActiveNativeInstance())
+
+        val matcher = VocabMatcher(VocabularyState().toSnapshotInput(AnkiCardSnapshot()))
+        val line = "밤이 깊었지만 한 페이지만 더 읽고 싶었다."
+        assertTrue(matcher.highlightChapter(line, "ko", 1u).isNotEmpty())
+        assertTrue("First Korean call should allocate a single active Kiwi instance", store.hasActiveNativeInstance())
+
+        store.unload()
+        assertFalse("unload() must release the resident native Kiwi instance", store.hasActiveNativeInstance())
+        assertTrue("Bridge remains registered for transparent rebuild", store.isLoaded())
+
+        assertTrue(matcher.highlightChapter(line, "ko", 1u).isNotEmpty())
+        assertTrue("Subsequent Korean call should transparently rebuild Kiwi", store.hasActiveNativeInstance())
+        store.unload()
+    }
+
     /** Each change of names builds another Kiwi. Closing the one another thread was using crashed the app. */
     @Test
     fun koreanAnalysisSurvivesOtherNamesAtTheSameTime() {
         val store = KiwiModelStore(context)
-        assumeTrue("needs the Kiwi model", store.isDownloaded())
-        store.load()
+        assumeTrue("needs the Kiwi model", store.isDownloaded() && store.isSupported())
+        store.load(verify = true)
         val line = "진혼기의 연하남은 어두운 방에서 책을 읽었다. 같이 가고 싶어요."
         fun matcher(name: String) =
             VocabMatcher(VocabularyState(namesByLang = mapOf("ko" to listOf(name))).toSnapshotInput(AnkiCardSnapshot()))

@@ -4960,9 +4960,14 @@ class ReaderNativeTest {
             assertTrue(refresh.recordTurn(refreshCfg, chapterChanged = false, leftIllustration = true, view = null))
             assertEquals(3, refresh.flashNonce)
 
-            // 6. Flavor-specific dependency stripping, color lockout; an empty dictionary store opens
+            // 6. Flavor-specific RAM gating, color lockout; an empty dictionary store opens
             if (BuildConfig.EREADER_BUILD) {
-                assertFalse("E-Reader flavor must strip Kiwi native library", KiwiModelStore(isolated).isSupported())
+                val kiwiStore = KiwiModelStore(isolated)
+                assertEquals(
+                    "E-Reader Kiwi support must match ABI and >= 4 GB RAM gate",
+                    kiwiStore.isAbiSupported() && ereaderAllowsKiwi(deviceTotalRamBytes(isolated)),
+                    kiwiStore.isSupported(),
+                )
                 assertFalse("E-Reader flavor must disable animated mascot", mascotEnabled(isolated))
                 assertEquals(EInkLight, PopupSettings(popupThemeId = "nord").resolvePalette(EInkLight, EInkLight))
                 assertEquals(EInkLight, resolveQuotePalette("tokyo-night", EInkLight, EInkLight, emptyList()))

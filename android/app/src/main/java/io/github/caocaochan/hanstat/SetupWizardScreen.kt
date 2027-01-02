@@ -95,7 +95,15 @@ internal fun SetupWizardScreen(
     val context = LocalContext.current
     val readerPrefs = remember(context) { context.getSharedPreferences("reader", Context.MODE_PRIVATE) }
 
-    val steps = remember(mode) { SetupWizardLogic.stepsFor(mode, BuildConfig.EREADER_BUILD) }
+    val kiwiSupported = remember { offlineLibrary.kiwiStore.isSupported() }
+    val kiwiUnsupportedReason = remember { offlineLibrary.kiwiStore.unsupportedReason() }
+    val availableModels = remember(kiwiSupported) {
+        SetupWizardLogic.availableModels(BuildConfig.EREADER_BUILD, kiwiSupported)
+    }
+
+    val steps = remember(mode, kiwiSupported) {
+        SetupWizardLogic.stepsFor(mode, BuildConfig.EREADER_BUILD, kiwiSupported)
+    }
     var stepIndex by remember(mode) { mutableIntStateOf(0) }
     val currentStep = steps[stepIndex.coerceIn(0, steps.lastIndex)]
 
@@ -134,7 +142,7 @@ internal fun SetupWizardScreen(
 
     var modelsConsent by remember(mode) { mutableStateOf(DownloadConsent.Undecided) }
     var selectedModels by remember(mode) {
-        mutableStateOf(SetupWizardLogic.recommendedModelIds(initialSelectedCodes.toSet(), installedModels))
+        mutableStateOf(SetupWizardLogic.recommendedModelIds(initialSelectedCodes.toSet(), installedModels, availableModels))
     }
     var dictsConsent by remember(mode) { mutableStateOf(DownloadConsent.Undecided) }
     var selectedDictIds by remember(mode) {
@@ -160,7 +168,7 @@ internal fun SetupWizardScreen(
 
     fun reseedRecommendations(codes: List<String>) {
         val set = codes.toSet()
-        selectedModels = SetupWizardLogic.recommendedModelIds(set, installedModels)
+        selectedModels = SetupWizardLogic.recommendedModelIds(set, installedModels, availableModels)
         selectedDictIds = SetupWizardLogic.recommendedDictIds(set, installedDictIds)
         selectedFontIds = SetupWizardLogic.recommendedFontIds(set, installedFontIds)
         if (vocabLangCode !in set && codes.isNotEmpty()) vocabLangCode = codes.first()
@@ -168,8 +176,8 @@ internal fun SetupWizardScreen(
     }
 
     fun buildQueue(): List<WizardDownloadItem> = buildList {
-        if (!BuildConfig.EREADER_BUILD && modelsConsent == DownloadConsent.Yes) {
-            AnalysisModelId.entries.forEach { m ->
+        if (modelsConsent == DownloadConsent.Yes) {
+            availableModels.forEach { m ->
                 if (m in selectedModels && m !in installedModels) {
                     val bytes = when (m) {
                         AnalysisModelId.Ltp -> offlineLibrary.ltpStore.sizeBytes
@@ -488,6 +496,8 @@ internal fun SetupWizardScreen(
                     )
                     SetupWizardStep.Models -> WizardModelsBody(
                         selectedCodes = selectedCodeSet,
+                        availableModels = availableModels,
+                        kiwiUnsupportedReason = kiwiUnsupportedReason,
                         consent = modelsConsent,
                         onConsent = { modelsConsent = it },
                         selectedModels = selectedModels,
@@ -503,7 +513,7 @@ internal fun SetupWizardScreen(
                             selectedModels = if (m in selectedModels) selectedModels - m else selectedModels + m
                         },
                         onSelectAll = {
-                            selectedModels = AnalysisModelId.entries
+                            selectedModels = availableModels
                                 .filter { it.langCode in selectedCodeSet && it !in installedModels }
                                 .toSet()
                         },
@@ -1038,6 +1048,8 @@ private fun WizardLanguagesBody(
 @Composable
 private fun WizardModelsBody(
     selectedCodes: Set<String>,
+    availableModels: List<AnalysisModelId>,
+    kiwiUnsupportedReason: String?,
     consent: DownloadConsent,
     onConsent: (DownloadConsent) -> Unit,
     selectedModels: Set<AnalysisModelId>,
@@ -1048,7 +1060,7 @@ private fun WizardModelsBody(
     onClearAll: () -> Unit,
 ) {
     val p = LocalYedu.current
-    val relevant = AnalysisModelId.entries.filter { it.langCode in selectedCodes }
+    val relevant = availableModels.filter { it.langCode in selectedCodes }
     val euNames = BookLanguage.languageGroups
         .filter { it.isLatin && it.dictCode in selectedCodes }
         .map { it.groupLabel }
@@ -1072,15 +1084,24 @@ private fun WizardModelsBody(
         }
     }
 
-    if (BuildConfig.EREADER_BUILD) {
+    if (BuildConfig.EREADER_BUILD && "zh" in selectedCodes) {
         YeduCard(Modifier.fillMaxWidth()) {
             Text(
-                "E-Ink builds use fast built-in analysis to keep storage and battery light. Full neural/morphological models are available on the standard build.",
+                "Chinese books use fast built-in Jieba on E-Ink builds. Sync from desktop 夜读 over LAN or Dropbox for LTP analysis.",
                 style = MaterialTheme.typography.bodySmall,
                 color = p.muted,
             )
         }
-        return
+    }
+
+    if ("ko" in selectedCodes && kiwiUnsupportedReason != null) {
+        YeduCard(Modifier.fillMaxWidth()) {
+            Text(
+                kiwiUnsupportedReason,
+                style = MaterialTheme.typography.bodySmall,
+                color = p.muted,
+            )
+        }
     }
 
     if (relevant.isEmpty()) return
