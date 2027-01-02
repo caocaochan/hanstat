@@ -4,10 +4,14 @@ import android.content.ActivityNotFoundException
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
+import android.text.Layout
+import android.text.StaticLayout
 import android.text.TextPaint
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -647,4 +651,96 @@ internal fun renderBookOverviewImage(
     paint.typeface = Typeface.SANS_SERIF
     drawImageLabel(canvas, "夜读 · ${if (personal) "Book overview" else "General book report"}", paint, margin, y + 8, bodyWidth)
     return bitmap
+}
+
+/**
+ * Renders the Android Title Card cover (`800×1200`, 2:3) as JPEG bytes so an
+ * exported EPUB whose chosen cover is "Title card" embeds the drawn cover.
+ */
+internal fun renderTitleCardJpeg(
+    title: String,
+    language: BookLanguage,
+    palette: YeduPalette,
+): ByteArray {
+    val width = 800
+    val height = 1200
+    val bitmap = createBitmap(width, height)
+    try {
+        val canvas = Canvas(bitmap)
+        val ereader = BuildConfig.EREADER_BUILD
+        canvas.drawColor(if (ereader) palette.base.toArgb() else CoverTint.toArgb())
+
+        if (!ereader) {
+            val veil = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(
+                    0f, 0f, 0f, height.toFloat(),
+                    intArrayOf(0x9E11111B.toInt(), 0x0011111B, 0x4411111B),
+                    floatArrayOf(0f, 0.5f, 1f),
+                    Shader.TileMode.CLAMP,
+                )
+            }
+            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), veil)
+        }
+
+        // Subtle left bound-book spine crease.
+        val creaseW = 32f
+        val crease = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f, 0f, creaseW, 0f,
+                intArrayOf(0x38FFFFFF, 0x0DFFFFFF, 0x42000000, 0x14FFFFFF, 0x00000000),
+                floatArrayOf(0f, 0.25f, 0.48f, 0.72f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+        }
+        canvas.drawRect(0f, 0f, creaseW, height.toFloat(), crease)
+
+        val typeface = if (language.isChinese) {
+            ReaderTypefaces.chosen(ReaderFontSlot.Kai, language)?.let {
+                ReaderTypefaces.typefaceForSlot(ReaderFontSlot.Kai, bold = false, language)
+            } ?: Typeface.SERIF
+        } else {
+            Typeface.SERIF
+        }
+
+        val padX = 72
+        val padTop = 104f
+        val maxW = width - padX * 2
+        val cleanTitle = title.trim()
+        val isCjk = cleanTitle.any { it.code >= 0x2E80 }
+        val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (ereader) palette.text.toArgb() else 0xFFF9E2AF.toInt()
+            this.typeface = typeface
+            textLocale = Locale.forLanguageTag(language.tag)
+        }
+
+        var fontSize = 96f
+        if (!isCjk && cleanTitle.isNotEmpty()) {
+            textPaint.textSize = 100f
+            val longest = cleanTitle.split(' ', '-', '_').filter { it.isNotEmpty() }
+                .maxOfOrNull { textPaint.measureText(it) } ?: 1f
+            fontSize = minOf(fontSize, (maxW / (longest / 100f)).coerceAtLeast(36f))
+        }
+        val maxLines = if (isCjk) 4 else 5
+        lateinit var layout: StaticLayout
+        while (true) {
+            textPaint.textSize = fontSize
+            layout = StaticLayout.Builder.obtain(cleanTitle, 0, cleanTitle.length, textPaint, maxW)
+                .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                .setLineSpacing(0f, 1.15f)
+                .setIncludePad(false)
+                .build()
+            if (layout.lineCount <= maxLines || fontSize <= 40f) break
+            fontSize -= 4f
+        }
+        canvas.save()
+        canvas.translate(padX.toFloat(), padTop)
+        layout.draw(canvas)
+        canvas.restore()
+
+        val out = java.io.ByteArrayOutputStream()
+        bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
+        return out.toByteArray()
+    } finally {
+        bitmap.recycle()
+    }
 }

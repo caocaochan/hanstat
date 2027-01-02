@@ -5,12 +5,17 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import androidx.test.platform.app.InstrumentationRegistry
+import io.github.caocaochan.hanstat.readerbridge.BookCovers
 import io.github.caocaochan.hanstat.readerbridge.CoverPicture
+import io.github.caocaochan.hanstat.readerbridge.ReaderBook
+import io.github.caocaochan.hanstat.readerbridge.TextEncoding
+import io.github.caocaochan.hanstat.readerbridge.TextLanguage
 import io.github.caocaochan.hanstat.readerbridge.coverPlain
 import io.github.caocaochan.hanstat.readerbridge.coverSame
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -128,5 +133,93 @@ class EditBookTest {
             PrivateLibrary(target).delete(last)
         }
         assertFalse(last.directory.exists())
+    }
+
+    /** Isolated in cacheDir (never touches the user's Library), so safe on preview too. */
+    @Test
+    fun exportEpubEmbedsChosenCoverTitleCardAndMetadata() {
+        val sandbox = File(target.cacheDir, "epub-export-test").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        try {
+            val src = epub("export-src.epub", 2)
+            val srcBytesBefore = src.readBytes()
+            val covers = BookCovers(sandbox.path)
+            val id = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+            // 1. Custom picture cover + edited title, author, series & volume.
+            val green = CoverPicture.read(picture(Color.GREEN, 900, 600)).use {
+                it.choice(sandbox.path, null, it.start(false), false)
+            }
+            covers.choose(id, green, 100uL)
+            assertEquals("picture", covers.exportCoverKind(id))
+            val outPic = File(sandbox, "exported-pic.epub")
+            covers.exportEpub(
+                id = id,
+                src = src.path,
+                dest = outPic.path,
+                cardJpeg = null,
+                title = "新标题",
+                author = "新作者",
+                seriesSet = true,
+                seriesName = "夜航",
+                seriesIndexTenths = 25u,
+            )
+            ReaderBook.open(outPic.path, TextEncoding.AUTO, TextLanguage.AUTO).use { rb ->
+                assertEquals("新标题", rb.info().title)
+                assertEquals("新作者", rb.info().author)
+                val covBytes = requireNotNull(rb.cover())
+                val bmp = BitmapFactory.decodeByteArray(covBytes, 0, covBytes.size)
+                assertTrue(Color.green(bmp.getPixel(bmp.width / 2, bmp.height / 2)) > 200)
+                bmp.recycle()
+            }
+            ZipFile(outPic).use { zf ->
+                val opf = zf.getInputStream(zf.getEntry("a.opf")).bufferedReader().readText()
+                assertTrue(opf.contains("belongs-to-collection"))
+                assertTrue(opf.contains("夜航"))
+                assertTrue(opf.contains("2.5"))
+                assertTrue(opf.contains("calibre:series"))
+            }
+
+            // 2. Title card cover rendered on Android + cleared author & series.
+            covers.choose(id, coverPlain(true), 200uL)
+            assertEquals("card", covers.exportCoverKind(id))
+            val cardJpeg = renderTitleCardJpeg("三体 · 地球往事", BookLanguage.Simplified, HarvestMoon)
+            val cardBmp = BitmapFactory.decodeByteArray(cardJpeg, 0, cardJpeg.size)
+            assertEquals(800, cardBmp.width)
+            assertEquals(1200, cardBmp.height)
+            cardBmp.recycle()
+            if (InstrumentationRegistry.getArguments().getString("dumpCard") == "1") {
+                File(target.cacheDir, "android-card-zh.jpg").writeBytes(cardJpeg)
+                File(target.cacheDir, "android-card-en.jpg").writeBytes(
+                    renderTitleCardJpeg("A Very Long English Novel Title", BookLanguage.English, Latte),
+                )
+            }
+
+            val outCard = File(sandbox, "exported-card.epub")
+            covers.exportEpub(
+                id = id,
+                src = src.path,
+                dest = outCard.path,
+                cardJpeg = cardJpeg,
+                title = "三体 · 地球往事",
+                author = "",
+                seriesSet = true,
+                seriesName = null,
+                seriesIndexTenths = null,
+            )
+            ReaderBook.open(outCard.path, TextEncoding.AUTO, TextLanguage.AUTO).use { rb ->
+                assertEquals("三体 · 地球往事", rb.info().title)
+                assertEquals("", rb.info().author)
+                val covBytes = requireNotNull(rb.cover())
+                assertTrue(covBytes.contentEquals(cardJpeg))
+            }
+
+            // Source EPUB file was never touched.
+            assertTrue(src.readBytes().contentEquals(srcBytesBefore))
+        } finally {
+            sandbox.deleteRecursively()
+        }
     }
 }

@@ -1836,6 +1836,143 @@ pub fn save_collection_png(
         .map_err(|e| format!("Failed to save collection PNG: {e}"))
 }
 
+fn hsla_to_rgba(c: gpui::Hsla, alpha_scale: f32) -> Rgba<u8> {
+    let r: gpui::Rgba = c.into();
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Rgba([byte(r.r), byte(r.g), byte(r.b), byte(r.a * alpha_scale)])
+}
+
+/// Render the desktop Title Card cover (`800×1200`, 2:3) as JPEG bytes so an
+/// exported EPUB whose chosen cover is "Title card" embeds the drawn cover.
+pub fn render_title_card_jpeg(
+    id: &str,
+    title: &str,
+    th: &crate::theme::YeduTheme,
+) -> Result<Vec<u8>, String> {
+    const W: u32 = 800;
+    const H: u32 = 1200;
+    let accent = crate::store::book_fallback_accent(id, th);
+    let top_c: gpui::Rgba =
+        crate::theme::mix(accent, th.crust, if th.dark { 0.36 } else { 0.24 }).into();
+    let bot_c: gpui::Rgba =
+        crate::theme::mix(accent, th.mantle, if th.dark { 0.14 } else { 0.10 }).into();
+
+    // 155° CSS linear gradient matching `components::book_cover`.
+    let rad = 155.0_f32.to_radians();
+    let (dx, dy) = (rad.sin(), -rad.cos());
+    let corners = [(0.0_f32, 0.0_f32), (W as f32, 0.0), (0.0, H as f32), (W as f32, H as f32)];
+    let mut min_p = f32::INFINITY;
+    let mut max_p = f32::NEG_INFINITY;
+    for (cx, cy) in corners {
+        let p = cx * dx + cy * dy;
+        min_p = min_p.min(p);
+        max_p = max_p.max(p);
+    }
+    let span = (max_p - min_p).max(1.0);
+
+    let mut img = RgbaImage::new(W, H);
+    for y in 0..H {
+        let fy = y as f32;
+        for x in 0..W {
+            let t = (((x as f32) * dx + fy * dy) - min_p) / span;
+            let t = t.clamp(0.0, 1.0);
+            let ch = |a: f32, b: f32| ((a + (b - a) * t).clamp(0.0, 1.0) * 255.0).round() as u8;
+            img.put_pixel(
+                x,
+                y,
+                Rgba([ch(top_c.r, bot_c.r), ch(top_c.g, bot_c.g), ch(top_c.b, bot_c.b), 255]),
+            );
+        }
+    }
+
+    // Subtle bound-book left spine crease.
+    let crease_w = 28u32;
+    for x in 0..crease_w {
+        let frac = x as f32 / crease_w as f32;
+        let col = if frac < 0.45 {
+            Rgba([0, 0, 0, ((1.0 - frac / 0.45) * 0.24 * 255.0).round() as u8])
+        } else {
+            let f = 1.0 - (frac - 0.45) / 0.55;
+            Rgba([255, 255, 255, (f * 0.10 * 255.0).round() as u8])
+        };
+        for y in 0..H {
+            blend_px(img.get_pixel_mut(x, y), col, 1.0);
+        }
+    }
+
+    let pad = 88.0_f32;
+    let max_w = W as f32 - pad * 2.0;
+
+    // Top accent rule.
+    fill_rounded_rect_aa(
+        &mut img,
+        pad,
+        pad,
+        W as f32 * 0.24,
+        12.0,
+        6.0,
+        hsla_to_rgba(accent, 0.85),
+    );
+
+    // Book title: match `components::book_cover` (WenKai for CJK, Inter for Latin).
+    let clean_title = title.trim();
+    let has_cjk = clean_title.chars().any(|c| (c as u32) >= 0x2E80);
+    let title_role = if has_cjk {
+        FontRole::Literary
+    } else {
+        FontRole::UiSemiBold
+    };
+    let mut title_size = 104.0_f32;
+    if !has_cjk && !clean_title.is_empty() {
+        let longest_w = clean_title
+            .split([' ', '-'])
+            .filter(|w| !w.is_empty())
+            .map(|w| measure_text_mixed(title_role, 1.0, 0.0, w))
+            .fold(1.0_f32, f32::max);
+        title_size = title_size.min(max_w / longest_w);
+    }
+    title_size = title_size.clamp(40.0, 104.0);
+    let mut lines = wrap_text_mixed(title_role, title_size, clean_title, max_w, 6);
+    while lines.len() > 4 && title_size > 48.0 {
+        title_size -= 6.0;
+        lines = wrap_text_mixed(title_role, title_size, clean_title, max_w, 6);
+    }
+
+    let line_h = title_size * 1.32;
+    let block_h = lines.len() as f32 * line_h;
+    let top_bound = pad + 72.0;
+    let bottom_bound = H as f32 - pad - 100.0;
+    let start_y = top_bound + ((bottom_bound - top_bound) - block_h).max(0.0) * 0.5 + title_size * 0.82;
+    let text_col = hsla_to_rgba(th.text, 1.0);
+    for (i, line) in lines.iter().enumerate() {
+        draw_text_mixed(
+            &mut img,
+            title_role,
+            title_size,
+            pad,
+            start_y + i as f32 * line_h,
+            0.0,
+            line,
+            text_col,
+        );
+    }
+
+    // Bottom 夜读 mark.
+    let mark_size = (title_size * 0.56).clamp(38.0, 56.0);
+    draw_text_mixed(
+        &mut img,
+        FontRole::Literary,
+        mark_size,
+        pad,
+        H as f32 - pad,
+        0.0,
+        "夜读",
+        hsla_to_rgba(th.subtext1, 0.72),
+    );
+
+    hanstat::covers::jpeg(&img)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2137,6 +2274,26 @@ mod tests {
             assert!(!summary.contains("Han characters"));
             let img = render(&d, THEMES[0], 1);
             assert_eq!(img.width(), WIDTH);
+        }
+    }
+
+    #[test]
+    fn title_card_jpeg_renders_dark_and_light() {
+        let dump_dir = std::env::var_os("YEDU_DUMP_TITLE_CARDS").map(std::path::PathBuf::from);
+        if let Some(dir) = &dump_dir {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        for (tag, id, title, th) in [
+            ("zh-mocha", "0123456789abcdef", "三体 · 地球往事", crate::theme::YeduTheme::mocha()),
+            ("en-latte", "fedcba9876543210", "A Very Long English Novel Title", crate::theme::YeduTheme::latte()),
+            ("ko-mocha", "1122334455667788", "여름날의 터널", crate::theme::YeduTheme::mocha()),
+        ] {
+            let bytes = render_title_card_jpeg(id, title, &th).unwrap();
+            let decoded = image::load_from_memory(&bytes).unwrap();
+            assert_eq!((decoded.width(), decoded.height()), (800, 1200));
+            if let Some(dir) = &dump_dir {
+                std::fs::write(dir.join(format!("desktop-card-{tag}.jpg")), &bytes).unwrap();
+            }
         }
     }
 }

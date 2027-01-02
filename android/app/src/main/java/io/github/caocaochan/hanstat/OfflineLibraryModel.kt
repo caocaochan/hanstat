@@ -547,6 +547,30 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
 
     internal fun coverMark(bookId: String): String? = covers.mark(bookId)
 
+    /**
+     * Exports an EPUB copy of [book] to [dest], embedding the user's chosen cover
+     * (including a rendered title card via [renderCardJpeg]) and any edited title,
+     * author, or series metadata without modifying the stored Library file.
+     */
+    internal fun exportBookEpub(book: ImportedBook, dest: File, renderCardJpeg: () -> ByteArray) {
+        val kind = covers.exportCoverKind(book.id)
+        val cardJpeg = if (kind == "card") renderCardJpeg() else null
+        val titleEdit = book.title.takeIf { getBookMetaTs("title", book.id) > 0L && book.fileTitle != it }
+        val authorEdit = book.author.takeIf { getBookMetaTs("author", book.id) > 0L && book.fileAuthor != it }
+        val seriesSet = getBookMetaTs("series", book.id) > 0L
+        covers.exportEpub(
+            id = book.id,
+            src = book.document.path,
+            dest = dest.path,
+            cardJpeg = cardJpeg,
+            title = titleEdit,
+            author = authorEdit,
+            seriesSet = seriesSet,
+            seriesName = book.series.takeIf { it.isNotBlank() },
+            seriesIndexTenths = book.seriesIndexTenths?.takeIf { it > 0 }?.toUInt(),
+        )
+    }
+
     /** Lets every screen show the chosen covers. One whose picture is not here yet waits for the next time. */
     internal fun makeCovers(clean: Boolean = false) {
         viewModelScope.launch(Dispatchers.IO) {

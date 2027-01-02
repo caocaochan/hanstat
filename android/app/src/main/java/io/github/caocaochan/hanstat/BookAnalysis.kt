@@ -342,10 +342,18 @@ private fun RealBookAnalysisScreen(
                         }
                         "Exported Book overview PNG."
                     } else if (kind == AnalysisExportKind.EpubCopy) {
-                        imported.document.inputStream().use { input ->
-                            context.contentResolver.openOutputStream(uri)?.use { out ->
-                                input.copyTo(out)
-                            } ?: throw IOException("Could not write to the selected file.")
+                        val tmp = java.io.File.createTempFile("yedu-export-", ".epub", context.cacheDir)
+                        try {
+                            offlineLibrary.exportBookEpub(imported, tmp) {
+                                renderTitleCardJpeg(imported.title, imported.language, p)
+                            }
+                            tmp.inputStream().use { input ->
+                                context.contentResolver.openOutputStream(uri)?.use { out ->
+                                    input.copyTo(out)
+                                } ?: throw IOException("Could not write to the selected file.")
+                            }
+                        } finally {
+                            tmp.delete()
                         }
                         "Exported EPUB copy."
                     } else if (kind == AnalysisExportKind.SavedWordsCsv) {
@@ -1363,7 +1371,7 @@ private fun RealBookAnalysisScreen(
                     launchExport(AnalysisExportKind.ReportJson)
                 }
                 if (imported.format == ImportFormat.EPUB) {
-                    ActionRow("EPUB file (.epub)", "Save a clean copy of the book's EPUB", Glyph.SaveFile) {
+                    ActionRow("EPUB file (.epub)", "Save a copy with your chosen cover and book details", Glyph.SaveFile) {
                         launchExport(AnalysisExportKind.EpubCopy)
                     }
                 }

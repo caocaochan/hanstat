@@ -22,6 +22,7 @@ pub mod cards;
 pub mod covers;
 pub mod drawn;
 mod epub;
+pub mod epub_export;
 pub mod home;
 pub mod info;
 pub mod library;

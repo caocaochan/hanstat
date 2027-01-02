@@ -4,7 +4,8 @@
 use crate::comic_files::ComicShelf;
 use crate::{ReaderBook, ReaderError};
 use hanstat_comics::covers::{
-    self, BookPicture, CoverMark, Covers, Frame, RgbaImage, SMALL, View, Wanted,
+    self, BookPicture, CoverMark, Covers, EpubExportEdits, ExportCover, Frame, RgbaImage, SMALL,
+    View, Wanted,
 };
 use hanstat_reading_core::lang::Lang;
 use hanstat_sync::lan;
@@ -261,6 +262,52 @@ impl BookCovers {
         if let Ok(used) = used(&self.files) {
             self.covers.pictures().clean(&used);
         }
+    }
+
+    /// What cover an exported EPUB should get: `"own"`, `"card"`, or `"picture"`.
+    pub fn export_cover_kind(&self, id: String) -> String {
+        match self.covers.wanted(&id) {
+            Wanted::Own => "own".to_owned(),
+            Wanted::Card => "card".to_owned(),
+            Wanted::Picture(_) => "picture".to_owned(),
+        }
+    }
+
+    /// Export an EPUB copy from `src` to `dest`, embedding the user's chosen cover
+    /// (using `card_jpeg` when the book's cover is the Title Card) and any edited
+    /// title, author, or series metadata.
+    #[allow(clippy::too_many_arguments)]
+    pub fn export_epub(
+        &self,
+        id: String,
+        src: String,
+        dest: String,
+        card_jpeg: Option<Vec<u8>>,
+        title: Option<String>,
+        author: Option<String>,
+        series_set: bool,
+        series_name: Option<String>,
+        series_index_tenths: Option<u32>,
+    ) -> Result<(), ReaderError> {
+        let cover_jpeg = match self.covers.export_cover(&id) {
+            ExportCover::Own => None,
+            ExportCover::Picture(bytes) => Some(bytes),
+            ExportCover::Card => card_jpeg,
+        };
+        let series = series_set.then(|| {
+            series_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|name| (name.to_owned(), series_index_tenths.filter(|&v| v > 0)))
+        });
+        let edits = EpubExportEdits {
+            cover_jpeg,
+            title,
+            author,
+            series,
+        };
+        covers::export_epub(Path::new(&src), Path::new(&dest), &edits).map_err(failed)
     }
 }
 

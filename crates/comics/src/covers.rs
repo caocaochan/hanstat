@@ -25,6 +25,8 @@ use std::time::Duration;
 
 /// A made cover, two wide and three high.
 pub const MADE: (u32, u32) = (480, 720);
+/// Maximum size of a cover rendered for EPUB export (2:3, matching `KEPT_SIDE`).
+pub const EXPORT_COVER_MAX: (u32, u32) = (1066, 1600);
 /// The longer side of a kept picture.
 const KEPT_SIDE: u32 = 1600;
 /// Below this height a cover looks blurry on Home.
@@ -143,6 +145,17 @@ pub fn edge(image: &RgbaImage) -> [u8; 3] {
 /// The cover a mark describes, at most [`MADE`] large and never enlarged. Not
 /// `sharp` is quicker, for a cover that is being moved.
 pub fn render(image: &RgbaImage, frame: Frame, whole: bool, sharp: bool) -> RgbaImage {
+    render_sized(image, frame, whole, MADE, sharp)
+}
+
+/// The cover a mark describes, at most `max` large and never enlarged.
+pub fn render_sized(
+    image: &RgbaImage,
+    frame: Frame,
+    whole: bool,
+    max: (u32, u32),
+    sharp: bool,
+) -> RgbaImage {
     let filter = if sharp {
         FilterType::Lanczos3
     } else {
@@ -157,7 +170,7 @@ pub fn render(image: &RgbaImage, frame: Frame, whole: bool, sharp: bool) -> Rgba
         } else {
             (h as f32 * SHAPE, h as f32)
         };
-        let scale = (MADE.0 as f32 / cw).min(1.0);
+        let scale = (max.0 as f32 / cw).min(1.0);
         let side = |n: f32| ((n * scale).round() as u32).max(1);
         let small = scaled(image, side(w as f32), side(h as f32));
         let [r, g, b] = edge(image);
@@ -175,8 +188,8 @@ pub fn render(image: &RgbaImage, frame: Frame, whole: bool, sharp: bool) -> Rgba
     let cw = part(frame.w, w).clamp(1, w - x);
     let ch = part(frame.h, h).clamp(1, h - y);
     let cut = imageops::crop_imm(image, x, y, cw, ch).to_image();
-    let width = cw.min(MADE.0);
-    let height = ((width as f32 * ch as f32 / cw as f32).round() as u32).clamp(1, MADE.1);
+    let width = cw.min(max.0);
+    let height = ((width as f32 * ch as f32 / cw as f32).round() as u32).clamp(1, max.1);
     scaled(&cut, width, height)
 }
 
@@ -277,6 +290,20 @@ impl Pictures {
         Some(render(&image, mark.frame, mark.whole, true))
     }
 
+    /// The cover `mark` describes at full kept resolution (up to [`EXPORT_COVER_MAX`]),
+    /// for embedding in an exported EPUB.
+    pub fn render_export(&self, mark: &CoverMark) -> Option<RgbaImage> {
+        let name = mark.picture.as_deref().filter(|n| self.has(n))?;
+        let image = self.read(name).ok()?;
+        Some(render_sized(
+            &image,
+            mark.frame,
+            mark.whole,
+            EXPORT_COVER_MAX,
+            true,
+        ))
+    }
+
     /// Deletes pictures nothing uses. New ones stay for a day: their mark may
     /// still be on its way, and a change can be undone.
     pub fn clean(&self, used: &HashSet<String>) {
@@ -344,6 +371,19 @@ pub enum Wanted {
     Card,
     Picture(CoverMark),
 }
+
+/// Cover to embed when exporting an EPUB copy.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExportCover {
+    /// Keep the EPUB's own cover untouched.
+    Own,
+    /// Embed the app's rendered Title Card as the EPUB cover.
+    Card,
+    /// Embed this high-resolution JPEG of the user's chosen cover picture.
+    Picture(Vec<u8>),
+}
+
+pub use crate::epub_export::{EpubExportEdits, export_epub, export_epub_to_writer};
 
 /// Reading, changing and writing the marks is one step.
 fn lock() -> MutexGuard<'static, ()> {
@@ -518,6 +558,19 @@ impl Covers {
                 let image = self.pictures().render(&mark)?;
                 Some(jpeg(&image).ok())
             }
+        }
+    }
+
+    /// What cover an exported EPUB should embed.
+    pub fn export_cover(&self, id: &str) -> ExportCover {
+        match self.wanted(id) {
+            Wanted::Own => ExportCover::Own,
+            Wanted::Card => ExportCover::Card,
+            Wanted::Picture(mark) => self
+                .pictures()
+                .render_export(&mark)
+                .and_then(|img| jpeg(&img).ok())
+                .map_or(ExportCover::Own, ExportCover::Picture),
         }
     }
 }

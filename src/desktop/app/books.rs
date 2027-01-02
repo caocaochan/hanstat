@@ -930,6 +930,7 @@ impl YeduApp {
         let Some(a) = &self.full_analysis else {
             return;
         };
+        let id = a.id.clone();
         let src = a.path.clone();
         if !src.is_file() {
             self.push_toast("Source book file not found on disk", cx);
@@ -940,11 +941,16 @@ impl YeduApp {
             .and_then(|e| e.to_str())
             .unwrap_or("epub")
             .to_owned();
-        let title = a
-            .report
-            .title
-            .as_deref()
-            .unwrap_or("book")
+        let is_epub = ext.eq_ignore_ascii_case("epub");
+        let effective_title = self
+            .store
+            .books
+            .iter()
+            .find(|b| b.id == id)
+            .map(|b| b.title.clone())
+            .or_else(|| a.report.title.clone())
+            .unwrap_or_else(|| "book".to_owned());
+        let title_stem = effective_title
             .chars()
             .map(|c| {
                 if c.is_alphanumeric() || c == '-' || c == '_' || c == ' ' {
@@ -954,7 +960,49 @@ impl YeduApp {
                 }
             })
             .collect::<String>();
-        let default_name = format!("{title}.{ext}");
+        let default_name = format!("{title_stem}.{ext}");
+
+        let title_edit = (is_epub
+            && self.store.is_renamed(&id)
+            && self.store.file_title(&id) != Some(effective_title.as_str()))
+        .then(|| effective_title.clone());
+        let author_edit = is_epub
+            .then(|| {
+                self.store
+                    .settings
+                    .book_authors
+                    .get(&id)
+                    .filter(|a| a.updated_at > 0)
+                    .and_then(|a| {
+                        let same_as_file = self
+                            .store
+                            .file_authors
+                            .get(&id)
+                            .is_some_and(|f| f == &a.author);
+                        (!same_as_file).then(|| a.author.clone())
+                    })
+            })
+            .flatten();
+        let series_edit = is_epub
+            .then(|| {
+                self.store
+                    .settings
+                    .book_series
+                    .get(&id)
+                    .filter(|s| s.updated_at > 0)
+                    .map(|s| {
+                        s.series
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|n| !n.is_empty())
+                            .map(|name| {
+                                (name.to_owned(), s.series_index_tenths.filter(|&v| v > 0))
+                            })
+                    })
+            })
+            .flatten();
+        let th = self.theme();
+
         let rx = cx.prompt_for_new_path(
             src.parent().unwrap_or_else(|| std::path::Path::new(".")),
             Some(&default_name),
@@ -963,10 +1011,38 @@ impl YeduApp {
             let Ok(Ok(Some(dest))) = rx.await else {
                 return;
             };
-            let res = std::fs::copy(&src, &dest);
+            let dest_out = dest.clone();
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    if !is_epub {
+                        return std::fs::copy(&src, &dest_out)
+                            .map(|_| ())
+                            .map_err(|e| e.to_string());
+                    }
+                    let cover_jpeg = match hanstat::covers::store().export_cover(&id) {
+                        hanstat::covers::ExportCover::Own => None,
+                        hanstat::covers::ExportCover::Picture(bytes) => Some(bytes),
+                        hanstat::covers::ExportCover::Card => {
+                            Some(crate::book_report_export::render_title_card_jpeg(
+                                &id,
+                                &effective_title,
+                                &th,
+                            )?)
+                        }
+                    };
+                    let edits = hanstat::covers::EpubExportEdits {
+                        cover_jpeg,
+                        title: title_edit,
+                        author: author_edit,
+                        series: series_edit,
+                    };
+                    hanstat::covers::export_epub(&src, &dest_out, &edits)
+                })
+                .await;
             let _ = this.update(cx, |app, cx| match res {
-                Ok(_) => app.push_toast(format!("Saved copy to {}", dest.display()), cx),
-                Err(e) => app.push_toast(format!("Copy failed: {e}"), cx),
+                Ok(()) => app.push_toast(format!("Saved copy to {}", dest.display()), cx),
+                Err(e) => app.push_toast(format!("Export failed: {e}"), cx),
             });
         })
         .detach();
