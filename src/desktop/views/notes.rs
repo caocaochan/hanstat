@@ -697,6 +697,7 @@ fn row(
             d.child(text_input(&app.notes.note, th, window, cx)).child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap(px(8.0))

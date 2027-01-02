@@ -765,6 +765,7 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
                 .flex()
                 .justify_center()
                 .px(px(20.0))
+                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
@@ -776,9 +777,9 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
                 )
                 .child(
                     div()
-                        .w(px(NOTE_CARD_W))
+                        .w(app_th.sz(NOTE_CARD_W))
                         .max_w_full()
-                        .max_h(px(320.0))
+                        .max_h(app_th.sz(320.0))
                         .p(px(16.0))
                         .rounded(px(14.0))
                         .bg(rth.page())
@@ -796,7 +797,7 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
                                 .gap(px(8.0))
                                 .child(
                                     div()
-                                        .text_size(px(12.5))
+                                        .text_size(gpui::rems(12.5 / 16.0))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rth.muted())
                                         .child("Note"),
@@ -815,7 +816,7 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
                                                     .py(px(4.0))
                                                     .rounded(px(6.0))
                                                     .bg(with_alpha(rth.accent(), 0.14))
-                                                    .text_size(px(12.0))
+                                                    .text_size(gpui::rems(12.0 / 16.0))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(rth.accent())
                                                     .cursor(CursorStyle::PointingHand)
@@ -892,7 +893,7 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
 
     if app.reader_stats_open {
         root = root.child(render_stats_popover(
-            app, &open, linux_csd, rth, &app_th, reduce, cx,
+            app, &open, window, linux_csd, rth, &app_th, reduce, cx,
         ));
     }
 
@@ -941,7 +942,7 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
 
     if app.reader_layout == ReaderLayoutMode::VisualNovel && app.vn_backlog_open {
         root = root.child(render_vn_backlog_drawer(
-            app, page_idx, rth, &app_th, reduce, cx,
+            app, page_idx, window, rth, &app_th, reduce, cx,
         ));
     }
 
@@ -975,7 +976,9 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
     }
 
     if let Some(del) = app.reader_delete_confirm.clone() {
-        root = root.child(render_delete_confirm_modal(&del, rth, &app_th, cx));
+        root = root.child(render_delete_confirm_modal(
+            app, &del, rth, &app_th, window, cx,
+        ));
     }
 
     root
@@ -1009,7 +1012,7 @@ fn render_review_return_bar(
         .px(px(20.0))
         .child(
             div()
-                .w(px(540.0))
+                .w(app_th.sz(540.0))
                 .max_w_full()
                 .px(px(18.0))
                 .py(px(12.0))

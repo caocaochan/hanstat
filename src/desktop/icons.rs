@@ -1,6 +1,6 @@
 //! Bundled typography and the shared Reed icon set.
 
-use gpui::{App, Div, Hsla, ObjectFit, RenderImage, Rgba, SharedString, div, img, prelude::*, px};
+use gpui::{App, Div, Hsla, ObjectFit, RenderImage, Rgba, SharedString, div, img, prelude::*};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -358,19 +358,14 @@ pub fn icon(which: Icon, size_px: f32, active: bool, color: Hsla) -> Div {
 /// Render the monochrome Anki two-star icon (Simple Icons, CC0) tinted to `tint`.
 pub fn anki_icon(size_px: f32, tint: Hsla) -> Div {
     let render_img = tinted_anki_icon(tint);
+    let side = gpui::rems(size_px / 16.0);
     div()
         .flex_none()
-        .w(px(size_px))
-        .h(px(size_px))
+        .size(side)
         .flex()
         .items_center()
         .justify_center()
-        .child(
-            img(render_img)
-                .w(px(size_px))
-                .h(px(size_px))
-                .object_fit(ObjectFit::Contain),
-        )
+        .child(img(render_img).size_full().object_fit(ObjectFit::Contain))
 }
 
 fn tinted_anki_icon(tint: Hsla) -> Arc<RenderImage> {

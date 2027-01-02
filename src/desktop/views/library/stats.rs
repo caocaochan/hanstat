@@ -61,8 +61,10 @@ pub(super) fn render_stats_tab(
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
+                .gap(px(10.0))
                 .child(sub_pills)
                 .child(
                     div()
@@ -1024,37 +1026,50 @@ pub(super) fn render_vocabulary_stats(
             )
             .child(
                 div()
+                    .id("widespread-unknown-xscroll")
                     .w_full()
-                    .flex()
-                    .items_center()
-                    .px(th.sz(16.0))
-                    .py(th.sz(7.0))
-                    .bg(with_alpha(th.mantle, 0.72))
-                    .border_b_1()
-                    .border_color(th.hairline)
-                    .text_size(gpui::rems(11.0 / 16.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(th.muted)
-                    .child(div().w(th.sz(40.0)).flex_shrink_0().child("#"))
-                    .child(div().flex_1().min_w_0().child("WORD"))
-                    .child(div().w(th.sz(150.0)).flex_shrink_0().child("LEVEL"))
+                    .overflow_x_scroll()
                     .child(
                         div()
-                            .w(th.sz(110.0))
-                            .flex_shrink_0()
-                            .text_right()
-                            .child("BOOKS"),
-                    )
-                    .child(
-                        div()
-                            .w(th.sz(110.0))
-                            .flex_shrink_0()
-                            .text_right()
-                            .child("COUNT"),
-                    )
-                    .child(div().w(th.sz(96.0)).flex_shrink_0()),
-            )
-            .child(list_el);
+                            .min_w(th.sz(620.0))
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .px(th.sz(16.0))
+                                    .py(th.sz(7.0))
+                                    .bg(with_alpha(th.mantle, 0.72))
+                                    .border_b_1()
+                                    .border_color(th.hairline)
+                                    .text_size(gpui::rems(11.0 / 16.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(th.muted)
+                                    .child(div().w(th.sz(40.0)).flex_shrink_0().child("#"))
+                                    .child(div().flex_1().min_w_0().child("WORD"))
+                                    .child(div().w(th.sz(150.0)).flex_shrink_0().child("LEVEL"))
+                                    .child(
+                                        div()
+                                            .w(th.sz(110.0))
+                                            .flex_shrink_0()
+                                            .text_right()
+                                            .child("BOOKS"),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(th.sz(110.0))
+                                            .flex_shrink_0()
+                                            .text_right()
+                                            .child("COUNT"),
+                                    )
+                                    .child(div().w(th.sz(96.0)).flex_shrink_0()),
+                            )
+                            .child(list_el),
+                    ),
+            );
         out = out.child(tbl);
     }
 

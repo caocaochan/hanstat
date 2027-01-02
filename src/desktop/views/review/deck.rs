@@ -2,8 +2,8 @@
 
 use super::edit::app_theme;
 use super::parts::{
-    behind, body, dialog, foot, head, info, kicker, list, named, option, row, rows, slider, small,
-    switch, tick, wrong,
+    behind_modal, body, dialog, foot, head, info, kicker, list, named, option, row, rows, slider,
+    small, switch, tick, wrong,
 };
 use crate::components::{
     ButtonVariant, button, segmented_item, segmented_track, two_step_danger_button,
@@ -53,7 +53,15 @@ impl Render for DeckWindow {
             .id("card-deck")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key));
-        behind(root, shown, &th)
+        behind_modal(
+            root,
+            shown,
+            crate::app::ResizableModal::Active(crate::app::ActiveModal::CardDeck),
+            &th,
+            window,
+            cx,
+            |_, cx| cx.emit(DeckEvent::Close),
+        )
     }
 }
 

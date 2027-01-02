@@ -110,18 +110,20 @@ pub fn panel(app: &YeduApp, window: &Window, cx: &mut Context<YeduApp>) -> Optio
             .flex_none()
             .on_click(cx.listener(|app, _, _, cx| app.answer_goes(cx))),
         );
-    let (w, h) = (f32::from(th.sz(WIDE)), f32::from(th.sz(HIGH)));
     let whole = window.viewport_size();
     let (vw, vh) = (f32::from(whole.width), f32::from(whole.height));
+    let w = f32::from(th.sz(WIDE)).min((vw - 20.0).max(240.0));
+    let max_h = (vh - 20.0).max(180.0);
+    let h = f32::from(th.sz(HIGH)).min(max_h);
     // Beside the popup: its + is at the right edge.
     let (x, y) = match ask.at {
         Some(at) => {
             let (x, y) = (f32::from(at.x), f32::from(at.y));
-            let beside = x + 46.0;
+            let beside = x + 46.0 * th.ui_scale;
             if beside + w + 10.0 <= vw {
-                (beside, y - 40.0)
+                (beside, y - 40.0 * th.ui_scale)
             } else {
-                (vw - w - 10.0, y + 26.0)
+                (vw - w - 10.0, y + 26.0 * th.ui_scale)
             }
         }
         None => ((vw - w) / 2.0, (vh - h) * 0.4),
@@ -130,9 +132,11 @@ pub fn panel(app: &YeduApp, window: &Window, cx: &mut Context<YeduApp>) -> Optio
         .id("goes-panel")
         .occlude()
         .absolute()
-        .left(px(x.max(10.0)))
-        .top(px(y.min(vh - h - 10.0).max(10.0)))
+        .left(px(x.clamp(10.0, (vw - w - 10.0).max(10.0))))
+        .top(px(y.clamp(10.0, (vh - h - 10.0).max(10.0))))
         .w(px(w))
+        .max_h(px(max_h))
+        .overflow_y_scroll()
         .p(th.sz(15.0))
         .rounded(px(12.0))
         .bg(th.popover_bg)

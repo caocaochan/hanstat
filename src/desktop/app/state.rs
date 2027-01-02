@@ -248,7 +248,7 @@ impl Drop for ReportDialog {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ActiveModal {
     Settings,
     Vocabulary,
@@ -294,10 +294,20 @@ pub enum ActiveModal {
     LastingTales,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ResizableModal {
-    Settings,
-    CardTypography,
+    Active(ActiveModal),
+    ControlGuide,
+    ReviewControls,
+    ReviewLeech,
+    ReaderNoteEditor,
+    ReaderDeleteConfirm,
+    ReaderVnBacklog,
+}
+
+impl ResizableModal {
+    pub const SETTINGS: Self = Self::Active(ActiveModal::Settings);
+    pub const CARD_TYPOGRAPHY: Self = Self::Active(ActiveModal::CardTypography);
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -326,9 +336,13 @@ impl ModalResizeEdges {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct ModalPlacement {
-    pub size: [f32; 2],
+    /// User-resized logical width (before `ui_scale`), or `None` for modal default width.
+    pub width: Option<f32>,
+    /// User-resized logical height (before `ui_scale`), or `None` for modal default/auto height.
+    pub height: Option<f32>,
+    /// Logical `[left, top]` (before `ui_scale`), or `None` for centered.
     pub pos: Option<[f32; 2]>,
 }
 

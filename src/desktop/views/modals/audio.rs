@@ -123,7 +123,7 @@ pub(super) fn render_settings_audio(
         .flex()
         .flex_wrap()
         .gap(px(6.0))
-        .max_h(px(220.0))
+        .max_h(th.sz(220.0))
         .overflow_y_scroll();
     if !app.azure_live_voices.is_empty() {
         for (i, (vid, vlabel)) in app.azure_live_voices.iter().enumerate() {
@@ -1060,7 +1060,7 @@ pub(super) fn render_settings_audio(
                 .flex()
                 .flex_wrap()
                 .gap(px(6.0))
-                .max_h(px(220.0))
+                .max_h(th.sz(220.0))
                 .overflow_y_scroll();
             vrow = vrow.child(
                 button(
@@ -1213,6 +1213,8 @@ pub(super) fn render_book_audio_dashboard_modal(
                         .gap(px(10.0))
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .flex()
                                 .flex_col()
                                 .gap(px(2.0))
@@ -1255,17 +1257,20 @@ pub(super) fn render_book_audio_dashboard_modal(
             }
         }
         div()
+            .p(px(20.0))
             .flex()
             .flex_col()
             .gap(px(14.0))
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap(px(10.0))
                     .child(
                         card(th)
                             .flex_1()
+                            .min_w(th.sz(140.0))
                             .p(px(12.0))
                             .child(kicker("CACHED CLIPS", th.muted))
                             .child(
@@ -1279,6 +1284,7 @@ pub(super) fn render_book_audio_dashboard_modal(
                     .child(
                         card(th)
                             .flex_1()
+                            .min_w(th.sz(120.0))
                             .p(px(12.0))
                             .child(kicker("SENTENCES", th.muted))
                             .child(
@@ -1292,6 +1298,7 @@ pub(super) fn render_book_audio_dashboard_modal(
                     .child(
                         card(th)
                             .flex_1()
+                            .min_w(th.sz(120.0))
                             .p(px(12.0))
                             .child(kicker("ON DISK", th.muted))
                             .child(
@@ -1308,13 +1315,17 @@ pub(super) fn render_book_audio_dashboard_modal(
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
-                    .pt(px(6.0))
+                    .gap(px(10.0))
+                    .pt(px(10.0))
                     .border_t_1()
                     .border_color(th.hairline)
                     .child(
                         div()
+                            .flex_1()
+                            .min_w(th.sz(180.0))
                             .flex()
                             .items_center()
                             .gap(px(8.0))
@@ -1328,6 +1339,8 @@ pub(super) fn render_book_audio_dashboard_modal(
                             )
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
                                     .text_size(th.sz(12.0))
                                     .text_color(th.text)
                                     .child("Include book file in .hbook export"),
@@ -1335,8 +1348,11 @@ pub(super) fn render_book_audio_dashboard_modal(
                     )
                     .child(
                         div()
+                            .ml_auto()
                             .flex()
+                            .flex_wrap()
                             .items_center()
+                            .justify_end()
                             .gap(px(8.0))
                             .child(
                                 button(
@@ -1396,35 +1412,9 @@ pub(super) fn render_book_audio_dashboard_modal(
         .map(|d| format!("Book Audio — {}", d.book_title))
         .unwrap_or_else(|| "Book Audio Dashboard".to_owned());
 
-    div()
-        .w(th.sz(640.0))
-        .max_w_full()
-        .rounded(px(14.0))
-        .bg(th.base)
-        .border_1()
-        .border_color(th.hairline)
-        .shadow(th.popover_shadow())
-        .flex()
-        .flex_col()
-        .gap(px(14.0))
-        .p(px(20.0))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_size(th.sz(16.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(th.text)
-                        .child(title),
-                )
-                .child(
-                    icon_button("audio-dash-close", Icon::Close, false, None, th).on_click(
-                        cx.listener(|this, _, w, cx| this.close_active_modal(Some(w), cx)),
-                    ),
-                ),
-        )
-        .child(body)
+    let close_btn = icon_button("audio-dash-close", Icon::Close, false, None, th)
+        .on_click(cx.listener(|this, _, w, cx| this.close_active_modal(Some(w), cx)))
+        .into_any_element();
+
+    modal_frame(640.0, None, title, None, close_btn, body, None, th)
 }

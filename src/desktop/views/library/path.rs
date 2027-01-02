@@ -204,7 +204,7 @@ pub(super) fn render_path_tab(
 
     if app.plan_options_open {
         let targets = [90.0_f64, 92.0, 95.0, 98.0, 99.0];
-        let mut target_row = div().flex().items_center().gap(px(6.0));
+        let mut target_row = div().flex().flex_wrap().items_center().gap(px(6.0));
         for t in targets {
             let active = !app.plan_settings.fixed && (app.plan_settings.target - t).abs() < 0.2;
             target_row = target_row.child(
@@ -390,6 +390,7 @@ pub(super) fn render_path_tab(
                             row.child(
                                 div()
                                     .flex()
+                                    .flex_wrap()
                                     .items_center()
                                     .gap(px(6.0))
                                     .child(
@@ -715,7 +716,7 @@ pub(super) fn render_path_tab(
                                     i == 0,
                                     th,
                                 )
-                                    .h(th.sz(18.0))
+                                    .h(th.sz(22.0))
                                     .px(th.sz(5.0))
                                     .text_size(gpui::rems(9.5 / 16.0))
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -745,7 +746,7 @@ pub(super) fn render_path_tab(
                                     i + 1 >= total_steps,
                                     th,
                                 )
-                                .h(th.sz(18.0))
+                                .h(th.sz(22.0))
                                 .px(th.sz(5.0))
                                 .text_size(gpui::rems(9.5 / 16.0))
                                 .on_click(cx.listener(

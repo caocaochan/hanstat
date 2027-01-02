@@ -680,6 +680,7 @@ pub(super) fn render_book_analysis_options_modal(
 
     let footer = div()
         .flex()
+        .flex_wrap()
         .items_center()
         .justify_end()
         .gap(px(8.0))

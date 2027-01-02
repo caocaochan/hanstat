@@ -1551,8 +1551,8 @@ pub(super) fn render_lookup_popup(
                             slot.child(
                                 div()
                                     .id("lookup-pop-help")
-                                    .w(px(22.0))
-                                    .h(px(20.0))
+                                    .w(app_th.sz(22.0))
+                                    .h(app_th.sz(20.0))
                                     .rounded(px(5.0))
                                     .flex()
                                     .items_center()
@@ -1573,8 +1573,8 @@ pub(super) fn render_lookup_popup(
                             d.child(
                                 div()
                                     .id("lookup-pop-settings")
-                                    .w(px(22.0))
-                                    .h(px(20.0))
+                                    .w(app_th.sz(22.0))
+                                    .h(app_th.sz(20.0))
                                     .rounded(px(5.0))
                                     .flex()
                                     .items_center()
@@ -1598,8 +1598,8 @@ pub(super) fn render_lookup_popup(
                             slot.child(
                                 div()
                                     .id(("lookup-pop-close", level))
-                                    .w(px(22.0))
-                                    .h(px(20.0))
+                                    .w(app_th.sz(22.0))
+                                    .h(app_th.sz(20.0))
                                     .rounded(px(5.0))
                                     .flex()
                                     .items_center()

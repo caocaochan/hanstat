@@ -367,8 +367,8 @@ impl<'a> Page<'a> {
         let mut list = popover_surface(th)
             .id(SharedString::from(format!("pb-list-{key}")))
             .absolute()
-            .min_w(px(190.))
-            .max_h(px(360.))
+            .min_w(th.sz(190.))
+            .max_h(th.sz(340.))
             .overflow_y_scroll()
             .occlude()
             .on_mouse_down_out(cx.listener(|a, _, _, cx| {
@@ -2069,7 +2069,7 @@ impl<'a> Page<'a> {
                 .id(self.id("award"))
                 .flex_1()
                 .min_w_0()
-                .max_w(px(190.))
+                .max_w(th.sz(190.))
                 .py(px(7.))
                 .rounded(px(9.))
                 .flex()
@@ -2121,7 +2121,7 @@ impl<'a> Page<'a> {
                     .child(l.as_str().unwrap_or_default().to_owned()),
             )
         }
-        let mut d = div().flex().gap(px(36.)).my(px(6.));
+        let mut d = div().flex().flex_wrap().gap(px(28.)).my(px(6.));
         if !ids.is_empty() {
             d = d.child(
                 self.press(
@@ -2196,7 +2196,9 @@ impl<'a> Page<'a> {
         let th = self.th;
         let mut d = div()
             .flex()
-            .gap(px(12.))
+            .flex_wrap()
+            .gap_x(px(14.))
+            .gap_y(px(8.))
             .text_size(th.sz(14.))
             .text_color(th.muted);
         for i in v {
@@ -2208,6 +2210,7 @@ impl<'a> Page<'a> {
             let el = div()
                 .id(self.id("legend"))
                 .flex_1()
+                .min_w(th.sz(96.))
                 .flex()
                 .items_center()
                 .gap(px(9.))
@@ -2274,7 +2277,7 @@ impl<'a> Page<'a> {
                 .id(self.id("cover"))
                 .flex_1()
                 .min_w_0()
-                .max_w(px(170.))
+                .max_w(th.sz(170.))
                 .py(px(8.))
                 .rounded(px(9.))
                 .flex()
@@ -3231,7 +3234,7 @@ impl<'a> Page<'a> {
             }
             plot = plot.child(self.press(el, s, cx))
         }
-        let mut below = div().relative().h(px(20.)).flex_1();
+        let mut below = div().relative().h(th.sz(22.)).flex_1();
         let xs = items(v, "xs");
         for (i, t) in xs.iter().enumerate() {
             let at = t["at"].as_f64().unwrap_or(0.) as f32;
@@ -3276,7 +3279,11 @@ impl<'a> Page<'a> {
                         div()
                             .flex()
                             .gap(px(11.))
-                            .child(div().w(px((wide_ticks * 7.6).max(26.))).flex_none())
+                            .child(
+                                div()
+                                    .w(px((wide_ticks * 7.6 * th.ui_scale).max(26. * th.ui_scale)))
+                                    .flex_none(),
+                            )
                             .child(below),
                     ),
             )
@@ -3284,7 +3291,9 @@ impl<'a> Page<'a> {
     fn segments(&self, c: &[Value], cx: &mut Context<YeduApp>) -> Div {
         let th = self.th;
         let mut d = div()
+            .max_w_full()
             .flex()
+            .flex_wrap()
             .p(px(3.))
             .rounded(px(8.))
             .border_1()

@@ -14,6 +14,20 @@ pub(super) fn reader_popover_right(linux_csd: bool, app_th: &YeduTheme, extra_px
     px(base + (extra_px + 34.0) * app_th.ui_scale)
 }
 
+/// Clamp `reader_popover_right` against the viewport width so popovers never
+/// extend past the left edge of compact windows or at 150% interface scale.
+pub(super) fn reader_popover_right_clamped(
+    linux_csd: bool,
+    app_th: &YeduTheme,
+    extra_px: f32,
+    popover_w: f32,
+    viewport_w: f32,
+) -> Pixels {
+    let desired = f32::from(reader_popover_right(linux_csd, app_th, extra_px));
+    let max_right = (viewport_w - popover_w - 14.0).max(14.0);
+    px(desired.min(max_right))
+}
+
 /// A button in a reader's bar.
 pub fn bar_button(
     id: &'static str,
@@ -965,7 +979,7 @@ pub(super) fn render_reader_footer(
                         .min_w_0()
                         .flex()
                         .justify_end()
-                        .child(div().truncate().child(right_text)),
+                        .child(div().min_w_0().max_w_full().truncate().child(right_text)),
                 ),
         );
     }

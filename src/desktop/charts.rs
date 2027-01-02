@@ -153,6 +153,8 @@ pub fn activity_heatmap_interactive(
         .unwrap_or(0);
     let total_slots = lead + days.len();
     let weeks = total_slots.div_ceil(7).max(1);
+    let cell_px = (cell_px * th.ui_scale).round();
+    let gap_px = (gap_px * th.ui_scale).round().max(2.0);
     let stride = cell_px + gap_px;
 
     // Month labels above the first week column containing the 1st of each month (or first day).
@@ -232,7 +234,7 @@ pub fn activity_heatmap_interactive(
                     title.push_str(" · Today");
                 }
                 if day.goal_met {
-                    title.push_str(" · ✓ Goal met");
+                    title.push_str(" · Goal met");
                 }
                 let mut lines = Vec::new();
                 if day.secs >= 1.0 || day.chars > 0 {

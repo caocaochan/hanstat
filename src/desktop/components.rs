@@ -100,6 +100,7 @@ pub fn button(
     let mut el = div()
         .id(id)
         .relative()
+        .flex_none()
         .overflow_hidden()
         .flex()
         .items_center()
@@ -181,13 +182,17 @@ pub fn compact_button(
     };
     let hover_fg = if active { th.mauve_ink } else { th.text };
 
+    let label = label.into();
+    let icon_only = label.is_empty() && trailing.is_none();
     let mut el = div()
         .id(id)
+        .flex_none()
         .flex()
         .items_center()
+        .justify_center()
         .gap(th.sz(6.0))
         .h(th.sz(28.0))
-        .px(th.sz(10.0))
+        .px(th.sz(if icon_only { 7.5 } else { 10.0 }))
         .rounded(px(7.0))
         .border_1()
         .border_color(border)
@@ -212,7 +217,9 @@ pub fn compact_button(
     if let Some(ic) = leading {
         el = el.child(icon(ic, 14.5, fill_icon, fg));
     }
-    el = el.child(label.into());
+    if !label.is_empty() {
+        el = el.child(label);
+    }
     if let Some(ic) = trailing {
         el = el.child(icon(ic, 11.0, false, with_alpha(fg, 0.78)));
     }
@@ -239,6 +246,7 @@ pub fn icon_button(
     let mut el = div()
         .id(id)
         .relative()
+        .flex_none()
         .flex()
         .items_center()
         .justify_center()
@@ -366,7 +374,9 @@ pub fn sub_tab(
 /// Recessed segmented control track (`Chinese | Korean`, `Year | Month | Week | Day`, etc.).
 pub fn segmented_track(th: &YeduTheme) -> Div {
     div()
+        .max_w_full()
         .flex()
+        .flex_wrap()
         .items_center()
         .gap(px(2.0))
         .p(px(3.0))
@@ -1003,22 +1013,42 @@ pub fn modal_frame(
         )
         .child(close_btn);
 
-    shell = shell.child(header).child(body);
+    let body_el = if height_px.is_some() {
+        body
+    } else {
+        div()
+            .id("modal-frame-body")
+            .w_full()
+            .flex_auto()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(body)
+            .into_any_element()
+    };
+
+    shell = shell.child(header).child(body_el);
     if let Some(ft) = footer {
         shell = shell.child(
             div()
                 .flex_none()
+                .w_full()
                 .px(th.sz(18.0))
                 .py(th.sz(12.0))
                 .border_t_1()
                 .border_color(th.hairline)
                 .rounded_b(px(CARD_INNER_RADIUS))
                 .bg(th.mantle)
-                .flex()
-                .items_center()
-                .justify_end()
-                .gap(th.sz(10.0))
-                .child(ft),
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_end()
+                        .gap(th.sz(10.0))
+                        .child(ft),
+                ),
         );
     }
     shell

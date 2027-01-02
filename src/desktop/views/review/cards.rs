@@ -176,7 +176,7 @@ fn top_bar(
             })),
         )
         .when(filter_open, |d| {
-            d.child(deferred(filter_popover(app, compact, th, cx)).with_priority(2))
+            d.child(deferred(filter_popover(app, compact, th, window, cx)).with_priority(2))
         });
 
     let sort = f.sort;
@@ -372,17 +372,20 @@ fn filter_popover(
     app: &YeduApp,
     include_deck_state: bool,
     th: &YeduTheme,
+    window: &Window,
     cx: &mut Context<YeduApp>,
 ) -> Stateful<Div> {
     let o = &app.review.browse.offered;
     let f = &app.review.browse.filter;
+    let pop_max_h = (460.0 * th.ui_scale)
+        .min((f32::from(window.viewport_size().height) - 160.0 * th.ui_scale).max(180.0));
     let mut box_ = popover_surface(th)
         .id("cards-filter-popover")
         .absolute()
         .top(th.sz(42.0))
         .right(px(0.0))
         .w(th.sz(300.0))
-        .max_h(th.sz(460.0))
+        .max_h(px(pop_max_h))
         .overflow_y_scroll()
         .p(px(10.0))
         .flex()
@@ -908,6 +911,7 @@ fn card_row(
                 .w(th.sz(word_w))
                 .flex_none()
                 .min_w_0()
+                .overflow_hidden()
                 .flex()
                 .items_baseline()
                 .gap(px(6.0))
@@ -953,6 +957,8 @@ fn card_row(
             div()
                 .w(th.sz(78.0))
                 .flex_none()
+                .overflow_hidden()
+                .truncate()
                 .text_right()
                 .text_size(rems(12.5 / 16.0))
                 .text_color(th.muted)

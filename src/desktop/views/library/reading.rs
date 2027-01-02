@@ -1460,8 +1460,10 @@ pub(super) fn render_reading_activity_stats(
         let mut day_card = card(th).p(px(20.0)).flex().flex_col().gap(px(10.0)).child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
+                .gap(px(8.0))
                 .child(kicker(
                     format!("BOOKS READ ON {}", rs::long_date(anchor).to_uppercase()),
                     th.mauve_ink,

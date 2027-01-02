@@ -122,6 +122,7 @@ pub(super) fn render_goal_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<
 
     let footer = div()
         .flex()
+        .flex_wrap()
         .justify_end()
         .gap(px(8.0))
         .child(

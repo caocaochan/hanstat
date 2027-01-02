@@ -953,6 +953,7 @@ pub(super) fn render_search_drawer(
         let idle_border = with_alpha(border_col, 0.55);
         let match_hl_bg = with_alpha(hex(rth.orange), if rth.dark { 0.36 } else { 0.34 });
         let font_opt = cjk_ui_font.clone();
+        let hit_row_h = (82.0 * app_th.ui_scale).round();
 
         gpui::uniform_list(
             "reader-search-results",
@@ -985,78 +986,83 @@ pub(super) fn render_search_drawer(
                         };
 
                     rows.push(
-                        div().w_full().h(px(76.0)).px(px(10.0)).py(px(3.0)).child(
-                            div()
-                                .id(("srch-hit", i))
-                                .size_full()
-                                .px(px(10.0))
-                                .py(px(8.0))
-                                .rounded(px(8.0))
-                                .overflow_hidden()
-                                .bg(if is_active { active_bg } else { idle_bg })
-                                .border_1()
-                                .border_color(if is_active {
-                                    active_border
-                                } else {
-                                    idle_border
-                                })
-                                .cursor(CursorStyle::PointingHand)
-                                .hover(move |s| s.bg(hover_bg))
-                                .on_click(move |_, _, cx| {
-                                    ent_click.update(cx, |this, cx| {
-                                        this.jump_to_search_hit(i, cx);
-                                    });
-                                })
-                                .flex()
-                                .flex_col()
-                                .gap(px(4.0))
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap(px(8.0))
-                                        .child(
-                                            div()
-                                                .when_some(font_row.clone(), |d, f| {
-                                                    d.font_family(f)
-                                                })
-                                                .flex_1()
-                                                .min_w_0()
-                                                .text_size(gpui::rems(11.0 / 16.0))
-                                                .line_height(gpui::rems(14.0 / 16.0))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(accent)
-                                                .truncate()
-                                                .child(hit.chapter_label.clone()),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .text_size(gpui::rems(10.5 / 16.0))
-                                                .line_height(gpui::rems(14.0 / 16.0))
-                                                .text_color(if is_active {
-                                                    accent
-                                                } else {
-                                                    muted_col
-                                                })
-                                                .child(format!("#{}", fmt_int((i + 1) as u64))),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .when_some(font_row, |d, f| d.font_family(f))
-                                        .w_full()
-                                        .flex_1()
-                                        .min_h_0()
-                                        .overflow_hidden()
-                                        .text_size(gpui::rems(12.5 / 16.0))
-                                        .line_height(gpui::rems(18.0 / 16.0))
-                                        .text_color(text_col)
-                                        .child(snippet_text),
-                                ),
-                        ),
+                        div()
+                            .w_full()
+                            .h(px(hit_row_h))
+                            .px(px(10.0))
+                            .py(px(3.0))
+                            .child(
+                                div()
+                                    .id(("srch-hit", i))
+                                    .size_full()
+                                    .px(px(10.0))
+                                    .py(px(8.0))
+                                    .rounded(px(8.0))
+                                    .overflow_hidden()
+                                    .bg(if is_active { active_bg } else { idle_bg })
+                                    .border_1()
+                                    .border_color(if is_active {
+                                        active_border
+                                    } else {
+                                        idle_border
+                                    })
+                                    .cursor(CursorStyle::PointingHand)
+                                    .hover(move |s| s.bg(hover_bg))
+                                    .on_click(move |_, _, cx| {
+                                        ent_click.update(cx, |this, cx| {
+                                            this.jump_to_search_hit(i, cx);
+                                        });
+                                    })
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(4.0))
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(px(8.0))
+                                            .child(
+                                                div()
+                                                    .when_some(font_row.clone(), |d, f| {
+                                                        d.font_family(f)
+                                                    })
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .text_size(gpui::rems(11.0 / 16.0))
+                                                    .line_height(gpui::rems(14.0 / 16.0))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(accent)
+                                                    .truncate()
+                                                    .child(hit.chapter_label.clone()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .text_size(gpui::rems(10.5 / 16.0))
+                                                    .line_height(gpui::rems(14.0 / 16.0))
+                                                    .text_color(if is_active {
+                                                        accent
+                                                    } else {
+                                                        muted_col
+                                                    })
+                                                    .child(format!("#{}", fmt_int((i + 1) as u64))),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .when_some(font_row, |d, f| d.font_family(f))
+                                            .w_full()
+                                            .flex_1()
+                                            .min_h_0()
+                                            .overflow_hidden()
+                                            .text_size(gpui::rems(12.5 / 16.0))
+                                            .line_height(gpui::rems(18.0 / 16.0))
+                                            .text_color(text_col)
+                                            .child(snippet_text),
+                                    ),
+                            ),
                     );
                 }
                 rows
@@ -1237,6 +1243,7 @@ pub(super) fn render_search_drawer(
 pub(super) fn render_vn_backlog_drawer(
     app: &YeduApp,
     cur_slide: usize,
+    window: &Window,
     rth: &ReaderTheme,
     app_th: &YeduTheme,
     reduce: bool,
@@ -1380,95 +1387,122 @@ pub(super) fn render_vn_backlog_drawer(
     .w_full()
     .py(px(10.0));
 
-    div()
-        .id("vn-backlog-scrim")
-        .occlude()
-        .absolute()
-        .inset_0()
-        .bg(app_th.scrim)
+    let raw_panel = div()
+        .w(app_th.sz(640.0))
+        .max_w_full()
+        .h(app_th.sz(560.0))
+        .max_h_full()
+        .rounded(px(14.0))
+        .bg(rth.bar())
+        .border_1()
+        .border_color(rth.border())
+        .shadow(app_th.popover_shadow())
+        .overflow_hidden()
         .flex()
-        .items_center()
-        .justify_center()
-        .p(px(28.0))
-        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .flex_col()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.vn_backlog_open = false;
-            cx.notify();
-        }))
         .child(
             div()
-                .id("vn-backlog-panel")
-                .w(px(640.0))
-                .max_w_full()
-                .h(px(560.0))
-                .max_h_full()
-                .rounded(px(14.0))
-                .bg(rth.bar())
-                .border_1()
+                .flex_none()
+                .px(px(18.0))
+                .py(px(12.0))
+                .border_b_1()
                 .border_color(rth.border())
-                .shadow(app_th.popover_shadow())
-                .overflow_hidden()
                 .flex()
-                .flex_col()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .items_center()
+                .justify_between()
                 .child(
                     div()
-                        .px(px(18.0))
-                        .py(px(12.0))
-                        .border_b_1()
-                        .border_color(rth.border())
+                        .flex_1()
+                        .min_w_0()
                         .flex()
-                        .items_center()
-                        .justify_between()
+                        .items_baseline()
+                        .gap(px(8.0))
                         .child(
                             div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .items_baseline()
-                                .gap(px(8.0))
-                                .child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .text_size(gpui::rems(14.5 / 16.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rth.text())
-                                        .child("Backlog"),
-                                )
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_size(gpui::rems(11.5 / 16.0))
-                                        .text_color(rth.muted())
-                                        .child(format!(
-                                            "{total_shown} {} · click any line to jump",
-                                            if total_shown == 1 { "line" } else { "lines" }
-                                        )),
-                                ),
+                                .flex_shrink_0()
+                                .text_size(gpui::rems(14.5 / 16.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rth.text())
+                                .child("Backlog"),
                         )
                         .child(
                             div()
-                                .id("vn-bl-close")
-                                .flex_shrink_0()
-                                .w(app_th.sz(26.0))
-                                .h(app_th.sz(26.0))
-                                .rounded(px(6.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor(CursorStyle::PointingHand)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.vn_backlog_open = false;
-                                    cx.notify();
-                                }))
-                                .child(icon(Icon::Close, 15.0, false, rth.subtle())),
+                                .min_w_0()
+                                .truncate()
+                                .text_size(gpui::rems(11.5 / 16.0))
+                                .text_color(rth.muted())
+                                .child(format!(
+                                    "{total_shown} {} · click any line to jump",
+                                    if total_shown == 1 { "line" } else { "lines" }
+                                )),
                         ),
                 )
-                .child(rows)
-                .with_animation("vn-backlog-enter", motion::snappy(reduce), |el, t| {
-                    el.opacity(t)
-                }),
+                .child(
+                    div()
+                        .id("vn-bl-close")
+                        .flex_shrink_0()
+                        .w(app_th.sz(26.0))
+                        .h(app_th.sz(26.0))
+                        .rounded(px(6.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor(CursorStyle::PointingHand)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.vn_backlog_open = false;
+                            this.reset_modal_pos(crate::app::ResizableModal::ReaderVnBacklog);
+                            cx.notify();
+                        }))
+                        .child(icon(Icon::Close, 15.0, false, rth.subtle())),
+                ),
         )
+        .child(rows);
+
+    let (panel, anchored_pos) = crate::views::modals::apply_modal_resize(
+        raw_panel,
+        crate::app::ResizableModal::ReaderVnBacklog,
+        app,
+        window,
+        app_th,
+        cx,
+    );
+
+    crate::views::modals::bind_modal_resize_scrim(
+        div()
+            .id("vn-backlog-scrim")
+            .occlude()
+            .absolute()
+            .inset_0()
+            .bg(app_th.scrim)
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(px(28.0)),
+        app,
+        cx,
+    )
+    .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+    .on_mouse_down(
+        MouseButton::Left,
+        cx.listener(|this, _, _, _| {
+            this.modal_scrim_down = this.modal_resize_drag.is_none();
+        }),
+    )
+    .on_click(cx.listener(|this, _, _, cx| {
+        if std::mem::take(&mut this.modal_scrim_down) {
+            this.vn_backlog_open = false;
+            this.reset_modal_pos(crate::app::ResizableModal::ReaderVnBacklog);
+            cx.notify();
+        }
+    }))
+    .child(
+        panel
+            .when_some(anchored_pos, |d, [x, y]| {
+                d.absolute().left(app_th.sz(x)).top(app_th.sz(y))
+            })
+            .with_animation("vn-backlog-enter", motion::snappy(reduce), |el, t| {
+                el.opacity(t)
+            }),
+    )
 }

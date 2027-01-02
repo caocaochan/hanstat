@@ -126,6 +126,7 @@ pub(super) fn render(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -
     .on_click(cx.listener(|app, _, window, cx| app.close_active_modal(Some(window), cx)));
     let footer = div()
         .flex()
+        .flex_wrap()
         .justify_end()
         .gap(px(8.0))
         .child(cancel)

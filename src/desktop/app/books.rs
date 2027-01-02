@@ -1025,7 +1025,7 @@ impl YeduApp {
         self.book_opts_lang = cur.language;
         self.book_opts_enc = cur.encoding;
         self.book_opts_seg = self.store.settings.book_segmenter_override(&id);
-        self.active_modal = Some(ActiveModal::BookAnalysisOptions);
+        self.push_modal(ActiveModal::BookAnalysisOptions);
         cx.notify();
     }
 

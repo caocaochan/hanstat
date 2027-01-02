@@ -45,10 +45,74 @@ impl YeduApp {
         }
     }
 
-    pub fn modal_min_size(modal: ResizableModal) -> [f32; 2] {
+    pub fn modal_default_size(modal: ResizableModal) -> [f32; 2] {
+        use ActiveModal::*;
         match modal {
-            ResizableModal::Settings => [660.0, 460.0],
-            ResizableModal::CardTypography => [720.0, 520.0],
+            ResizableModal::Active(Settings) => [940.0, 680.0],
+            ResizableModal::Active(CardTypography) => [1040.0, 820.0],
+            ResizableModal::Active(Vocabulary) => [940.0, 660.0],
+            ResizableModal::Active(SetupWizard) => [920.0, 650.0],
+            ResizableModal::Active(BookReport) => [934.0, 746.0],
+            ResizableModal::Active(QuoteCard) => [880.0, 580.0],
+            ResizableModal::Active(CustomThemeEditor) => [880.0, 640.0],
+            ResizableModal::Active(Catalogues) => [820.0, 600.0],
+            ResizableModal::Active(Sync) => [760.0, 600.0],
+            ResizableModal::Active(WhatsNew) => [740.0, 620.0],
+            #[cfg(feature = "lastingtales")]
+            ResizableModal::Active(LastingTales) => [700.0, 640.0],
+            ResizableModal::Active(AudiobookExport) => [620.0, 600.0],
+            ResizableModal::ControlGuide => [850.0, 742.0],
+            ResizableModal::ReaderVnBacklog => [640.0, 560.0],
+            ResizableModal::Active(CardEditor) => [860.0, 580.0],
+            ResizableModal::Active(CardImport) => [760.0, 600.0],
+            ResizableModal::Active(CardDeck) => [640.0, 560.0],
+            ResizableModal::Active(EditBook | ComicDetails) => [720.0, 540.0],
+            ResizableModal::Active(VoiceDesigner) => [700.0, 520.0],
+            ResizableModal::ReviewControls => [760.0, 520.0],
+            ResizableModal::Active(ReviewPrepare) => [660.0, 540.0],
+            ResizableModal::Active(BookAudioDashboard) => [640.0, 480.0],
+            ResizableModal::Active(AnkiCardPreview) => [600.0, 540.0],
+            ResizableModal::Active(BookAnalysisOptions | SessionSummary) => [560.0, 480.0],
+            ResizableModal::Active(ReviewChoose) => [520.0, 460.0],
+            ResizableModal::Active(ReplaceFile) => [500.0, 380.0],
+            ResizableModal::Active(ReviewCatchUp) => [480.0, 420.0],
+            _ => [460.0, 340.0],
+        }
+    }
+
+    pub fn modal_min_size(modal: ResizableModal) -> [f32; 2] {
+        use ActiveModal::*;
+        match modal {
+            ResizableModal::Active(Settings) => [660.0, 460.0],
+            ResizableModal::Active(CardTypography) => [720.0, 520.0],
+            ResizableModal::Active(Vocabulary | SetupWizard) => [620.0, 420.0],
+            ResizableModal::Active(BookReport | QuoteCard | CustomThemeEditor | CardEditor) => {
+                [560.0, 400.0]
+            }
+            ResizableModal::Active(
+                Catalogues | Sync | WhatsNew | EditBook | ComicDetails | VoiceDesigner
+                | AudiobookExport | BookAudioDashboard | ReviewPrepare | CardImport | CardDeck,
+            )
+            | ResizableModal::ControlGuide
+            | ResizableModal::ReviewControls
+            | ResizableModal::ReaderVnBacklog => [440.0, 320.0],
+            #[cfg(feature = "lastingtales")]
+            ResizableModal::Active(LastingTales) => [440.0, 320.0],
+            _ => [340.0, 220.0],
+        }
+    }
+
+    /// `(left, right)` logical header drag-strip insets so the move strip avoids
+    /// left rails, search inputs, and header action buttons.
+    pub fn modal_drag_insets(modal: ResizableModal) -> (f32, f32) {
+        use ActiveModal::*;
+        match modal {
+            ResizableModal::Active(Settings | Vocabulary | SetupWizard) => (220.0, 56.0),
+            ResizableModal::ControlGuide => (14.0, 340.0),
+            #[cfg(feature = "lastingtales")]
+            ResizableModal::Active(LastingTales) => (14.0, 180.0),
+            ResizableModal::Active(CardEditor | CardImport | CardDeck) => (14.0, 96.0),
+            _ => (14.0, 56.0),
         }
     }
 
@@ -59,16 +123,24 @@ impl YeduApp {
         let vp = window.viewport_size();
         let vp_w = f32::from(vp.width) / scale;
         let vp_h = f32::from(vp.height) / scale;
-        let margin = 24.0 / scale;
-        let avail_w = (vp_w - 2.0 * margin).max(360.0);
-        let avail_h = (vp_h - 2.0 * margin).max(320.0);
+        let margin = (24.0 / scale).min(vp_w * 0.08).min(vp_h * 0.08);
+        let avail_w = (vp_w - 2.0 * margin).max(200.0).min(vp_w);
+        let avail_h = (vp_h - 2.0 * margin).max(160.0).min(vp_h);
+        let [def_w, def_h] = Self::modal_default_size(modal);
         let [min_w, min_h] = Self::modal_min_size(modal);
-        let place = match modal {
-            ResizableModal::Settings => self.settings_modal,
-            ResizableModal::CardTypography => self.typo_modal,
-        };
-        let w = place.size[0].clamp(min_w.min(avail_w), avail_w);
-        let h = place.size[1].clamp(min_h.min(avail_h), avail_h);
+        let place = self
+            .modal_placements
+            .get(&modal)
+            .copied()
+            .unwrap_or_default();
+        let w = place
+            .width
+            .unwrap_or(def_w)
+            .clamp(min_w.min(avail_w), avail_w);
+        let h = place
+            .height
+            .unwrap_or(def_h)
+            .clamp(min_h.min(avail_h), avail_h);
         let max_x = (vp_w - margin - w).max(margin);
         let max_y = (vp_h - margin - h).max(margin);
         let [x, y] = match place.pos {
@@ -81,14 +153,78 @@ impl YeduApp {
         [x, y, w, h]
     }
 
+    /// Live logical rect for starting a drag/resize: uses the actual painted bounds
+    /// of the modal (so auto-height modals never jump on drag start), falling back
+    /// to [`Self::modal_rect`].
+    pub fn modal_live_rect(
+        &self,
+        modal: ResizableModal,
+        window: &Window,
+        ui_scale: f32,
+    ) -> [f32; 4] {
+        let scale = ui_scale.max(0.5);
+        if let Some((painted_modal, b)) = self.modal_painted_bounds.get()
+            && painted_modal == modal
+            && f32::from(b.size.width) > 40.0
+            && f32::from(b.size.height) > 40.0
+        {
+            return [
+                f32::from(b.origin.x) / scale,
+                f32::from(b.origin.y) / scale,
+                f32::from(b.size.width) / scale,
+                f32::from(b.size.height) / scale,
+            ];
+        }
+        self.modal_rect(modal, window, ui_scale)
+    }
+
+    /// Optional explicit `(width, height, pos)` to apply to a modal shell.
+    /// `width`/`height` are `None` until the user resizes that axis so auto-sized
+    /// modals keep their natural dimensions until dragged.
+    pub fn modal_applied_placement(
+        &self,
+        modal: ResizableModal,
+        window: &Window,
+        ui_scale: f32,
+    ) -> (Option<f32>, Option<f32>, Option<[f32; 2]>) {
+        let Some(place) = self.modal_placements.get(&modal).copied() else {
+            return (None, None, None);
+        };
+        let scale = ui_scale.max(0.5);
+        let vp = window.viewport_size();
+        let vp_w = f32::from(vp.width) / scale;
+        let vp_h = f32::from(vp.height) / scale;
+        let margin = (24.0 / scale).min(vp_w * 0.08).min(vp_h * 0.08);
+        let avail_w = (vp_w - 2.0 * margin).max(200.0).min(vp_w);
+        let avail_h = (vp_h - 2.0 * margin).max(160.0).min(vp_h);
+        let [min_w, min_h] = Self::modal_min_size(modal);
+        let w_opt = place.width.map(|w| w.clamp(min_w.min(avail_w), avail_w));
+        let h_opt = place.height.map(|h| h.clamp(min_h.min(avail_h), avail_h));
+        let pos_opt = place.pos.map(|[px_x, px_y]| {
+            let [_, _, live_w, live_h] = self.modal_live_rect(modal, window, ui_scale);
+            let eff_w = w_opt.unwrap_or(live_w).min(avail_w);
+            let eff_h = h_opt.unwrap_or(live_h).min(avail_h);
+            let max_x = (vp_w - margin - eff_w).max(margin);
+            let max_y = (vp_h - margin - eff_h).max(margin);
+            [px_x.clamp(margin, max_x), px_y.clamp(margin, max_y)]
+        });
+        (w_opt, h_opt, pos_opt)
+    }
+
     pub fn modal_size(&self, modal: ResizableModal, window: &Window, ui_scale: f32) -> [f32; 2] {
         let [_, _, w, h] = self.modal_rect(modal, window, ui_scale);
         [w, h]
     }
 
+    pub fn reset_modal_pos(&mut self, modal: ResizableModal) {
+        if let Some(p) = self.modal_placements.get_mut(&modal) {
+            p.pos = None;
+        }
+    }
+
     pub fn begin_modal_resize(&mut self, drag: ModalResizeDrag, cx: &mut Context<Self>) {
         self.modal_resize_drag = Some(drag);
-        self.modal_resize_just_finished = false;
+        self.modal_scrim_down = false;
         cx.notify();
     }
 
@@ -105,19 +241,19 @@ impl YeduApp {
         let Some(mut drag) = self.modal_resize_drag else {
             return;
         };
-        let scale = self.store.settings.text_scale().max(0.5);
+        let scale = self.theme().ui_scale.max(0.5);
         let vp = window.viewport_size();
         let vp_w = f32::from(vp.width) / scale;
         let vp_h = f32::from(vp.height) / scale;
-        let margin = 24.0 / scale;
+        let margin = (24.0 / scale).min(vp_w * 0.08).min(vp_h * 0.08);
         let dx = (f32::from(ev.position.x) - f32::from(drag.start_mouse.x)) / scale;
         let dy = (f32::from(ev.position.y) - f32::from(drag.start_mouse.y)) / scale;
 
         let [l0, t0, w0, h0] = drag.start_rect;
         let r0 = l0 + w0;
         let b0 = t0 + h0;
-        let avail_w = (vp_w - 2.0 * margin).max(360.0);
-        let avail_h = (vp_h - 2.0 * margin).max(320.0);
+        let avail_w = (vp_w - 2.0 * margin).max(200.0).min(vp_w);
+        let avail_h = (vp_h - 2.0 * margin).max(160.0).min(vp_h);
         let min_w = drag.min_size[0].min(avail_w);
         let min_h = drag.min_size[1].min(avail_h);
 
@@ -157,27 +293,53 @@ impl YeduApp {
         };
 
         let next_pos = [next_l.round(), next_t.round()];
-        let next_size = [next_w.round(), next_h.round()];
-
-        let slot = match drag.modal {
-            ResizableModal::Settings => &mut self.settings_modal,
-            ResizableModal::CardTypography => &mut self.typo_modal,
+        let slot = self.modal_placements.entry(drag.modal).or_default();
+        let next_w_opt = if drag.edges.left || drag.edges.right {
+            Some(next_w.round())
+        } else {
+            slot.width
         };
-        if slot.size != next_size || slot.pos != Some(next_pos) {
-            slot.size = next_size;
+        let next_h_opt = if drag.edges.top || drag.edges.bottom {
+            Some(next_h.round())
+        } else {
+            slot.height
+        };
+        if slot.width != next_w_opt || slot.height != next_h_opt || slot.pos != Some(next_pos) {
+            slot.width = next_w_opt;
+            slot.height = next_h_opt;
             slot.pos = Some(next_pos);
             drag.moved = true;
             self.modal_resize_drag = Some(drag);
+            self.notify_modal_subview(drag.modal, cx);
             cx.notify();
         }
     }
 
     pub fn finish_modal_resize(&mut self, cx: &mut Context<Self>) {
         if let Some(drag) = self.modal_resize_drag.take() {
-            if drag.moved {
-                self.modal_resize_just_finished = true;
-            }
+            self.notify_modal_subview(drag.modal, cx);
             cx.notify();
+        }
+    }
+
+    fn notify_modal_subview(&self, modal: ResizableModal, cx: &mut Context<Self>) {
+        match modal {
+            ResizableModal::Active(ActiveModal::CardEditor) => {
+                if let Some(view) = &self.review.editor {
+                    view.update(cx, |_, cx| cx.notify());
+                }
+            }
+            ResizableModal::Active(ActiveModal::CardImport) => {
+                if let Some(view) = &self.review.import {
+                    view.update(cx, |_, cx| cx.notify());
+                }
+            }
+            ResizableModal::Active(ActiveModal::CardDeck) => {
+                if let Some(view) = &self.review.deck {
+                    view.update(cx, |_, cx| cx.notify());
+                }
+            }
+            _ => {}
         }
     }
 
@@ -256,12 +418,16 @@ impl YeduApp {
         let comics = self.store.settings.comics;
         let review = self.store.settings.review;
         let more = if comics { 90.0 } else { 0.0 } + if review { 120.0 } else { 0.0 };
-        let short_nav = window.viewport_size().width < th.sz(970.0 + more);
-        let short_actions = window.viewport_size().width < th.sz(1120.0 + more);
+        let vp_w_px = f32::from(window.viewport_size().width);
+        let short_nav = vp_w_px < (970.0 + more) * th.ui_scale;
+        let short_actions = vp_w_px < (1120.0 + more) * th.ui_scale;
+        let tight_bar = short_nav && vp_w_px < (640.0 + more * 0.5) * th.ui_scale;
         let left = div()
+            .min_w_0()
+            .overflow_hidden()
             .flex()
             .items_center()
-            .gap(px(4.0))
+            .gap(px(if tight_bar { 2.0 } else { 4.0 }))
             .child(
                 compact_button(
                     "nav-home",
@@ -381,7 +547,7 @@ impl YeduApp {
                     "menu-add-books",
                     if short_actions { "" } else { "Add books" },
                     Some(Icon::AddBooks),
-                    Some(Icon::Expand),
+                    if tight_bar { None } else { Some(Icon::Expand) },
                     self.open_menu == Some(OpenMenu::AddBooks),
                     false,
                     &th,
@@ -429,7 +595,7 @@ impl YeduApp {
                     "menu-help",
                     if short_actions { "" } else { "Help" },
                     Some(Icon::Help),
-                    Some(Icon::Expand),
+                    if tight_bar { None } else { Some(Icon::Expand) },
                     self.open_menu == Some(OpenMenu::Help),
                     false,
                     &th,
@@ -574,12 +740,17 @@ impl YeduApp {
             // Use GPUI's native `WindowControlArea` without `.on_click` interception so
             // `HTMINBUTTON` / `HTMAXBUTTON` / `HTCLOSE` handle minimize, maximize/restore
             // toggle (plus Windows 11 Snap Layouts), and `WM_CLOSE` (`on_window_should_close`).
+            // Keep caption buttons capped near Windows' standard 46px width so they don't
+            // crowd out the toolbar at 150% interface scale.
+            let win_btn_w = th.sz(44.0).min(px(46.0));
+            let win_close_w = th.sz(46.0).min(px(48.0));
             right = right
+                .flex_none()
                 .child(divider_v(18.0, &th))
                 .child(
                     div()
                         .id("win-min")
-                        .w(th.sz(44.0))
+                        .w(win_btn_w)
                         .h(th.sz(44.0))
                         .flex()
                         .items_center()
@@ -592,7 +763,7 @@ impl YeduApp {
                 .child(
                     div()
                         .id("win-max")
-                        .w(th.sz(44.0))
+                        .w(win_btn_w)
                         .h(th.sz(44.0))
                         .flex()
                         .items_center()
@@ -614,7 +785,7 @@ impl YeduApp {
                 .child(
                     div()
                         .id("win-close")
-                        .w(th.sz(46.0))
+                        .w(win_close_w)
                         .h(th.sz(44.0))
                         .flex()
                         .items_center()
@@ -700,7 +871,7 @@ impl YeduApp {
         let reduce = self.reduce_motion;
 
         if menu == OpenMenu::Update {
-            return Some(self.render_update_popover(&th, reduce, cx));
+            return Some(self.render_update_popover(&th, window, reduce, cx));
         }
 
         let left_inset = if cfg!(target_os = "macos") && !window.is_fullscreen() {
@@ -732,18 +903,24 @@ impl YeduApp {
         } else {
             230.0
         };
-        let (left_px, pop) = match menu {
+        let drop_max_h =
+            (f32::from(window.viewport_size().height) - 44.0 * th.ui_scale - 28.0).max(120.0);
+        let (left_px, menu_est_w, pop) = match menu {
             OpenMenu::Update => unreachable!(),
             OpenMenu::Theme => {
-                let width = 266.0 * th.ui_scale;
-                let right = if cfg!(windows) { 147.0 } else { 12.0 };
-                let max_h = f32::from(window.viewport_size().height) - 44.0 * th.ui_scale - 28.0;
+                let width = (266.0 * th.ui_scale).min((vp_w - 24.0).max(180.0));
+                let right = if cfg!(windows) {
+                    (46.0_f32).min(44.0 * th.ui_scale) * 3.0 + 12.0
+                } else {
+                    12.0
+                };
                 (
-                    (vp_w - width - right * th.ui_scale).max(12.0),
+                    (vp_w - width - right).max(12.0),
+                    width,
                     popover_surface(&th).w(px(width)).child(
                         div()
                             .id("theme-menu-scroll")
-                            .max_h(px(max_h.max(80.0)))
+                            .max_h(px(drop_max_h))
                             .overflow_y_scroll()
                             .child(modals::appearance_picker(self, &th, true, cx)),
                     ),
@@ -751,171 +928,223 @@ impl YeduApp {
             }
             OpenMenu::AddBooks => (
                 left_inset + nav_width * th.ui_scale,
+                286.0 * th.ui_scale,
                 popover_surface(&th)
                     .min_w(th.sz(246.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
+                    .max_w(px((vp_w - 24.0).max(200.0)))
                     .child(
-                        menu_row(
-                            "m-add-files",
-                            "From files…",
-                            Some(Icon::Import),
-                            Some("Ctrl+O"),
-                            &th,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.pick_and_open_book(cx))),
-                    )
-                    .child(divider_h(&th))
-                    .when(self.store.settings.duchinese.enabled, |d| {
-                        d.child(
-                            menu_row("m-add-du", "DuChinese…", Some(Icon::Browse), None, &th)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.open_catalogue_modal(CatalogueTab::DuChinese, cx);
-                                })),
-                        )
-                    })
-                    .child(
-                        menu_row(
-                            "m-add-jj",
-                            "JJWXC (晋江文学城)…",
-                            Some(Icon::Browse),
-                            None,
-                            &th,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.open_catalogue_modal(CatalogueTab::Jjwxc, cx);
-                        })),
-                    )
-                    .child(
-                        menu_row(
-                            "m-add-cp",
-                            "Gongzicp (长佩文学)…",
-                            Some(Icon::Browse),
-                            None,
-                            &th,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.open_catalogue_modal(CatalogueTab::Gongzicp, cx);
-                        })),
-                    )
-                    .child(
-                        menu_row(
-                            "m-add-my",
-                            "Myrics (米國度)…",
-                            Some(Icon::Browse),
-                            None,
-                            &th,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.open_catalogue_modal(CatalogueTab::Myrics, cx);
-                        })),
-                    )
-                    .child(
-                        menu_row("m-add-sc", "Slow Chinese…", Some(Icon::Browse), None, &th)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_catalogue_modal(CatalogueTab::SlowChinese, cx);
-                            })),
-                    )
-                    .child(
-                        menu_row(
-                            "m-add-kr",
-                            "두루책방 (Korean)…",
-                            Some(Icon::Browse),
-                            None,
-                            &th,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.open_catalogue_modal(CatalogueTab::Duru, cx);
-                        })),
-                    )
-                    .child(divider_h(&th))
-                    .child(
-                        menu_row(
-                            "m-add-hbook",
-                            "Import audio package (.hbook)…",
-                            Some(Icon::Audiobook),
-                            None,
-                            &th,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.open_menu = None;
-                            this.import_hbook_dialog(cx);
-                        })),
+                        div()
+                            .id("add-books-menu-scroll")
+                            .max_h(px(drop_max_h))
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                menu_row(
+                                    "m-add-files",
+                                    "From files…",
+                                    Some(Icon::Import),
+                                    Some("Ctrl+O"),
+                                    &th,
+                                )
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.pick_and_open_book(cx)),
+                                ),
+                            )
+                            .child(divider_h(&th))
+                            .when(self.store.settings.duchinese.enabled, |d| {
+                                d.child(
+                                    menu_row(
+                                        "m-add-du",
+                                        "DuChinese…",
+                                        Some(Icon::Browse),
+                                        None,
+                                        &th,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.open_catalogue_modal(CatalogueTab::DuChinese, cx);
+                                        },
+                                    )),
+                                )
+                            })
+                            .child(
+                                menu_row(
+                                    "m-add-jj",
+                                    "JJWXC (晋江文学城)…",
+                                    Some(Icon::Browse),
+                                    None,
+                                    &th,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.open_catalogue_modal(CatalogueTab::Jjwxc, cx);
+                                    },
+                                )),
+                            )
+                            .child(
+                                menu_row(
+                                    "m-add-cp",
+                                    "Gongzicp (长佩文学)…",
+                                    Some(Icon::Browse),
+                                    None,
+                                    &th,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.open_catalogue_modal(CatalogueTab::Gongzicp, cx);
+                                    },
+                                )),
+                            )
+                            .child(
+                                menu_row(
+                                    "m-add-my",
+                                    "Myrics (米國度)…",
+                                    Some(Icon::Browse),
+                                    None,
+                                    &th,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.open_catalogue_modal(CatalogueTab::Myrics, cx);
+                                    },
+                                )),
+                            )
+                            .child(
+                                menu_row(
+                                    "m-add-sc",
+                                    "Slow Chinese…",
+                                    Some(Icon::Browse),
+                                    None,
+                                    &th,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.open_catalogue_modal(CatalogueTab::SlowChinese, cx);
+                                    },
+                                )),
+                            )
+                            .child(
+                                menu_row(
+                                    "m-add-kr",
+                                    "두루책방 (Korean)…",
+                                    Some(Icon::Browse),
+                                    None,
+                                    &th,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.open_catalogue_modal(CatalogueTab::Duru, cx);
+                                    },
+                                )),
+                            )
+                            .child(divider_h(&th))
+                            .child(
+                                menu_row(
+                                    "m-add-hbook",
+                                    "Import audio package (.hbook)…",
+                                    Some(Icon::Audiobook),
+                                    None,
+                                    &th,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.open_menu = None;
+                                        this.import_hbook_dialog(cx);
+                                    },
+                                )),
+                            ),
                     ),
             ),
             OpenMenu::Help => (
                 left_inset + (nav_width + actions_width) * th.ui_scale,
+                250.0 * th.ui_scale,
                 popover_surface(&th)
                     .min_w(th.sz(230.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
+                    .max_w(px((vp_w - 24.0).max(200.0)))
                     .child(
-                        menu_row(
-                            "m-help-whatsnew",
-                            "What’s new",
-                            Some(Icon::WhatsNew),
-                            None,
-                            &th,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.open_whats_new(cx);
-                        })),
-                    )
-                    .child(divider_h(&th))
-                    .child(
-                        menu_row(
-                            "m-help-method",
-                            "How analysis works",
-                            Some(Icon::Info),
-                            None,
-                            &th,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.settings_about_tab = AboutTab::HowItWorks;
-                            this.open_settings(SettingsPage::About, cx);
-                        })),
-                    )
-                    .child(
-                        menu_row(
-                            "m-help-controls",
-                            "Icons & buttons",
-                            Some(Icon::Help),
-                            self.guide_f1_available().then_some("F1"),
-                            &th,
-                        )
-                        .on_click(cx.listener(|this, _, win, cx| this.open_guide(win, cx))),
-                    )
-                    .child(
-                        menu_row(
-                            "m-help-keys",
-                            "Keyboard shortcuts",
-                            Some(Icon::Shortcuts),
-                            None,
-                            &th,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.open_settings(SettingsPage::Shortcuts, cx);
-                        })),
-                    )
-                    .child(
-                        menu_row(
-                            "m-help-about",
-                            "About & updates…",
-                            Some(Icon::Info),
-                            None,
-                            &th,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.settings_about_tab = AboutTab::Updates;
-                            this.open_settings(SettingsPage::About, cx);
-                        })),
+                        div()
+                            .id("help-menu-scroll")
+                            .max_h(px(drop_max_h))
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                menu_row(
+                                    "m-help-whatsnew",
+                                    "What’s new",
+                                    Some(Icon::WhatsNew),
+                                    None,
+                                    &th,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.open_whats_new(cx);
+                                    },
+                                )),
+                            )
+                            .child(divider_h(&th))
+                            .child(
+                                menu_row(
+                                    "m-help-method",
+                                    "How analysis works",
+                                    Some(Icon::Info),
+                                    None,
+                                    &th,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.settings_about_tab = AboutTab::HowItWorks;
+                                        this.open_settings(SettingsPage::About, cx);
+                                    },
+                                )),
+                            )
+                            .child(
+                                menu_row(
+                                    "m-help-controls",
+                                    "Icons & buttons",
+                                    Some(Icon::Help),
+                                    self.guide_f1_available().then_some("F1"),
+                                    &th,
+                                )
+                                .on_click(cx.listener(|this, _, win, cx| this.open_guide(win, cx))),
+                            )
+                            .child(
+                                menu_row(
+                                    "m-help-keys",
+                                    "Keyboard shortcuts",
+                                    Some(Icon::Shortcuts),
+                                    None,
+                                    &th,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.open_settings(SettingsPage::Shortcuts, cx);
+                                    },
+                                )),
+                            )
+                            .child(
+                                menu_row(
+                                    "m-help-about",
+                                    "About & updates…",
+                                    Some(Icon::Info),
+                                    None,
+                                    &th,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.settings_about_tab = AboutTab::Updates;
+                                        this.open_settings(SettingsPage::About, cx);
+                                    },
+                                )),
+                            ),
                     ),
             ),
         };
 
-        let clamped_left = left_px.min((vp_w - 260.0 * th.ui_scale).max(12.0));
+        let clamped_left = left_px.min((vp_w - menu_est_w - 12.0).max(12.0)).max(12.0);
 
         Some(
             div()
@@ -969,6 +1198,7 @@ impl YeduApp {
     pub(super) fn render_update_popover(
         &self,
         th: &YeduTheme,
+        window: &Window,
         reduce: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -1011,8 +1241,15 @@ impl YeduApp {
             )
         };
 
+        let upd_max_h =
+            (f32::from(window.viewport_size().height) - 28.0 * th.ui_scale - 44.0).max(160.0);
+        let upd_max_w = (f32::from(window.viewport_size().width) - 28.0).max(220.0);
         let mut pop = popover_surface(th)
+            .id("update-popover-scroll")
             .w(th.sz(316.0))
+            .max_w(px(upd_max_w))
+            .max_h(px(upd_max_h))
+            .overflow_y_scroll()
             .p(px(14.0))
             .flex()
             .flex_col()
@@ -1297,21 +1534,36 @@ impl YeduApp {
 
         div()
             .id("dropdown-backdrop")
+            .occlude()
             .absolute()
             .top_0()
             .left_0()
             .right_0()
             .bottom(th.sz(28.0))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.open_menu = None;
-                cx.notify();
-            }))
+            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.open_menu = None;
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    this.open_menu = None;
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
             .child(
                 div()
                     .absolute()
                     .bottom(px(6.0))
                     .right(px(14.0))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                     .child(
                         pop.with_animation("drop-anim", motion::snappy(reduce), |el, t| {
                             el.opacity(t)
@@ -1525,6 +1777,8 @@ impl YeduApp {
             pop = pop.child(
                 div()
                     .id("hc-lastingtales")
+                    .w_full()
+                    .overflow_hidden()
                     .flex()
                     .items_center()
                     .gap(th.sz(9.0))
@@ -1542,7 +1796,7 @@ impl YeduApp {
                         }
                     }))
                     .child(crate::lastingtales::lt_icon(14.0, lt_fg))
-                    .child(lt_label),
+                    .child(div().flex_1().min_w_0().truncate().child(lt_label)),
             );
         }
         pop = pop.child(
@@ -1604,14 +1858,14 @@ impl YeduApp {
             div()
                 .id("hc-delete")
                 .w_full()
-                .px(px(10.0))
-                .py(px(7.0))
+                .px(th.sz(10.0))
+                .py(th.sz(7.0))
                 .rounded(px(7.0))
                 .cursor(CursorStyle::PointingHand)
                 .hover(move |s| s.bg(with_alpha(th.red, 0.14)))
                 .flex()
                 .items_center()
-                .gap(px(9.0))
+                .gap(th.sz(9.0))
                 .text_size(th.sz(13.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(th.red_ink)
@@ -1630,6 +1884,14 @@ impl YeduApp {
                 .inset_0()
                 .on_mouse_down(
                     MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.home_cover_menu = None;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
                     cx.listener(|this, _, _, cx| {
                         this.home_cover_menu = None;
                         cx.stop_propagation();
@@ -1880,7 +2142,9 @@ impl YeduApp {
 
         let footer = div()
             .flex()
+            .flex_wrap()
             .items_center()
+            .justify_end()
             .gap(px(8.0))
             .child(
                 button(
@@ -1975,7 +2239,9 @@ impl YeduApp {
             });
         let footer = div()
             .flex()
+            .flex_wrap()
             .items_center()
+            .justify_end()
             .gap(px(8.0))
             .child(
                 button(
@@ -2074,13 +2340,15 @@ impl YeduApp {
             .child(div().min_w_0().truncate().child(left_text))
             .child(
                 div()
-                    .flex_none()
+                    .flex_initial()
+                    .min_w_0()
                     .flex()
                     .items_center()
                     .gap(px(10.0))
                     .when_some(unified_job, |d, st| {
                         d.child(
                             div()
+                                .min_w_0()
                                 .flex()
                                 .items_center()
                                 .gap(px(6.0))
@@ -2092,7 +2360,7 @@ impl YeduApp {
                                 .border_color(with_alpha(th.blue, 0.36))
                                 .text_color(th.blue_ink)
                                 .font_weight(FontWeight::MEDIUM)
-                                .child(div().max_w(px(360.0)).truncate().child(st))
+                                .child(div().min_w_0().max_w(th.sz(320.0)).truncate().child(st))
                                 .when(can_stop_batch, |p| {
                                     p.child(
                                         div()
@@ -2170,6 +2438,8 @@ impl YeduApp {
             40.0
         };
 
+        let toast_max_w =
+            (420.0 * th.ui_scale).min((f32::from(window.viewport_size().width) - 32.0).max(200.0));
         let mut stack = div()
             .absolute()
             .right(px(16.0))
@@ -2183,7 +2453,7 @@ impl YeduApp {
             stack = stack.child(
                 div()
                     .id("floating-undo-book")
-                    .max_w(th.sz(420.0))
+                    .max_w(px(toast_max_w))
                     .px(th.sz(12.0))
                     .py(th.sz(8.0))
                     .rounded(px(10.0))
@@ -2232,7 +2502,7 @@ impl YeduApp {
             let mut toast = div()
                 .id("floating-toast")
                 .relative()
-                .max_w(th.sz(420.0))
+                .max_w(px(toast_max_w))
                 .px(th.sz(12.0))
                 .py(th.sz(8.0))
                 .rounded(px(10.0))
@@ -2259,8 +2529,8 @@ impl YeduApp {
                     toast = toast.child(
                         gpui::img(img_rc)
                             .flex_none()
-                            .w(px(56.0))
-                            .h(px(56.0))
+                            .w(th.sz(56.0))
+                            .h(th.sz(56.0))
                             .object_fit(gpui::ObjectFit::Contain),
                     );
                 }

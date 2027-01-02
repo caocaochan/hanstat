@@ -240,6 +240,7 @@ fn render_hero_card(
         .map(|card| seasonal::track(app, card, 0))
         .flex_1()
         .min_w(th.sz(440.0))
+        .max_w_full()
         .p(px(24.0))
         // Subtle ambient cover aura wash in upper-left of the Hero card
         .child(
@@ -713,6 +714,7 @@ fn render_today_card(
     card(th)
         .map(|card| seasonal::track(app, card, 1))
         .w(th.sz(296.0))
+        .max_w_full()
         .flex_none()
         .p(px(22.0))
         .flex()
@@ -963,8 +965,8 @@ fn render_cover_with_menu(
                     .absolute()
                     .top(px(inset))
                     .right(px(inset))
-                    .w(px(btn_size))
-                    .h(px(btn_size))
+                    .w(th.sz(btn_size))
+                    .h(th.sz(btn_size))
                     .rounded_full()
                     .bg(btn_bg)
                     .border_1()
@@ -1332,6 +1334,7 @@ fn render_activity_and_totals(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                 .map(|card| seasonal::track(app, card, 2))
                 .flex_1()
                 .min_w(th.sz(420.0))
+                .max_w_full()
                 .p(px(20.0))
                 .flex()
                 .flex_col()
@@ -1364,28 +1367,35 @@ fn render_activity_and_totals(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                                 .child(icon(Icon::Next, 11.0, false, th.blue_ink)),
                         ),
                 )
-                .child(activity_heatmap_interactive(
-                    "home-hm",
-                    &heatmap,
-                    // Several languages' books can share a day.
-                    if !app.store.books.is_empty()
-                        && app.store.books.iter().all(|b| b.lang.is_latin())
-                    {
-                        "words"
-                    } else {
-                        "chars"
-                    },
-                    activity.settings.week_start_day.min(6),
-                    12.0,
-                    3.5,
-                    th,
-                    cx,
-                )),
+                .child(
+                    div()
+                        .id("home-hm-scroll")
+                        .w_full()
+                        .overflow_x_scroll()
+                        .child(activity_heatmap_interactive(
+                            "home-hm",
+                            &heatmap,
+                            // Several languages' books can share a day.
+                            if !app.store.books.is_empty()
+                                && app.store.books.iter().all(|b| b.lang.is_latin())
+                            {
+                                "words"
+                            } else {
+                                "chars"
+                            },
+                            activity.settings.week_start_day.min(6),
+                            12.0,
+                            3.5,
+                            th,
+                            cx,
+                        )),
+                ),
         )
         .child(
             card(th)
                 .map(|card| seasonal::track(app, card, 3))
                 .w(th.sz(360.0))
+                .max_w_full()
                 .flex_none()
                 .p(px(20.0))
                 .flex()

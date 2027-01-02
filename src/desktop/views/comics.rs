@@ -193,6 +193,7 @@ fn render_header(
         .pt(px(26.0))
         .pb(px(16.0))
         .flex()
+        .flex_wrap()
         .items_center()
         .gap(px(20.0))
         .child(left)
@@ -975,6 +976,7 @@ fn render_series_top(
     div()
         .pb(px(22.0))
         .flex()
+        .flex_wrap()
         .items_center()
         .gap(px(18.0))
         .child(
@@ -1323,7 +1325,6 @@ pub fn render_details(
     let body = div()
         .id("comic-details")
         .p(px(20.0))
-        .overflow_y_scroll()
         .flex()
         .flex_col()
         .gap(px(18.0))
@@ -1332,7 +1333,14 @@ pub fn render_details(
             cx.stop_propagation();
             app.drop_on_dialog(files, cx);
         }))
-        .child(div().flex().gap(px(20.0)).child(picture).child(fields))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(20.0))
+                .child(picture)
+                .child(fields),
+        )
         .children(choices)
         .child(
             div()
@@ -1352,7 +1360,9 @@ pub fn render_details(
     let footer = div()
         .w_full()
         .flex()
+        .flex_wrap()
         .items_center()
+        .justify_end()
         .gap(px(8.0))
         .child(
             button(
@@ -1424,6 +1434,8 @@ pub fn render_removing(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>)
     ));
     let footer = div()
         .flex()
+        .flex_wrap()
+        .justify_end()
         .gap(px(8.0))
         .child(
             button(

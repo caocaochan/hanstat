@@ -103,6 +103,10 @@ pub fn render_book(
     let subtitle_str = sub_parts.join(" · ");
 
     let latin = open.lang.is_latin();
+    let vp_h = f32::from(window.viewport_size().height);
+    let vp_w = f32::from(window.viewport_size().width);
+    let pop_max_h = (vp_h - 210.0 * th.ui_scale).min(vp_h * 0.52).max(160.0);
+    let pop_max_w = (vp_w - 32.0).max(200.0);
     let export_menu = app.book_export_open.then(|| {
         let mut menu = popover_surface(&th)
             .id("book-export-popover")
@@ -111,9 +115,13 @@ pub fn render_book(
             .right(px(0.0))
             .top(th.sz(40.0))
             .min_w(th.sz(244.0))
+            .max_w(px(pop_max_w))
+            .max_h(px(pop_max_h))
+            .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap(px(2.0))
+            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
         let item = |id: &'static str,
                     label: &'static str,
@@ -232,9 +240,13 @@ pub fn render_book(
             .right(px(0.0))
             .top(th.sz(40.0))
             .min_w(th.sz(246.0))
+            .max_w(px(pop_max_w))
+            .max_h(px(pop_max_h))
+            .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap(px(3.0))
+            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 button(
@@ -632,6 +644,7 @@ pub fn render_book(
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap(th.sz(8.0))
                 .child(
@@ -1489,6 +1502,7 @@ fn render_full_overview(
             .child(
                 card(th)
                     .w(th.sz(340.0))
+                    .max_w_full()
                     .flex_none()
                     .p(px(20.0))
                     .flex()
@@ -1855,6 +1869,7 @@ fn render_full_overview(
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap(px(5.0))
                     .child(
@@ -2134,7 +2149,7 @@ fn render_full_words(
         .child(div().w(th.sz(240.0)).child(search_bar))
         .child(fseg);
 
-    let mut table = card(th).flex().flex_col().child(
+    let mut table = div().min_w(th.sz(720.0)).w_full().flex().flex_col().child(
         div()
             .rounded_t(px(CARD_INNER_RADIUS))
             .flex()
@@ -2173,7 +2188,7 @@ fn render_full_words(
             )
             .child(
                 div()
-                    .w(th.sz(148.0))
+                    .w(th.sz(192.0))
                     .flex_shrink_0()
                     .text_right()
                     .child("ACTION"),
@@ -2289,7 +2304,7 @@ fn render_full_words(
                 )
                 .child(
                     div()
-                        .w(th.sz(148.0))
+                        .w(th.sz(192.0))
                         .flex_shrink_0()
                         .flex()
                         .items_center()
@@ -2403,6 +2418,13 @@ fn render_full_words(
         );
     }
 
+    let table = card(th).child(
+        div()
+            .id("book-words-xscroll")
+            .w_full()
+            .overflow_x_scroll()
+            .child(table),
+    );
     let mut out = div().flex().flex_col().gap(px(12.0)).child(controls);
     if let Some((ref lw, ref groups)) = app.book_lookup {
         let mut lcard = card(th).p(px(16.0)).flex().flex_col().gap(px(8.0)).child(
@@ -2597,7 +2619,7 @@ fn render_full_chars(
             .rounded_t(px(CARD_INNER_RADIUS))
             .flex()
             .items_center()
-            .px(px(16.0))
+            .px(th.sz(16.0))
             .py(px(10.0))
             .bg(with_alpha(th.mantle, 0.72))
             .border_b_1()
@@ -2754,7 +2776,7 @@ fn render_full_sections(a: &FullBookAnalysis, th: &YeduTheme, cx: &mut Context<Y
             .rounded_t(px(CARD_INNER_RADIUS))
             .flex()
             .items_center()
-            .px(px(16.0))
+            .px(th.sz(16.0))
             .py(px(10.0))
             .bg(with_alpha(th.mantle, 0.72))
             .border_b_1()
@@ -2967,6 +2989,8 @@ fn render_korean_grammar(a: &FullBookAnalysis, th: &YeduTheme) -> Div {
                 .child(
                     div()
                         .flex_1()
+                        .min_w_0()
+                        .truncate()
                         .text_size(th.sz(14.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(th.text)
@@ -2975,6 +2999,7 @@ fn render_korean_grammar(a: &FullBookAnalysis, th: &YeduTheme) -> Div {
                 .child(
                     div()
                         .w(th.sz(100.0))
+                        .flex_shrink_0()
                         .text_right()
                         .text_size(th.sz(12.5))
                         .text_color(th.subtext1)
@@ -2983,6 +3008,7 @@ fn render_korean_grammar(a: &FullBookAnalysis, th: &YeduTheme) -> Div {
                 .child(
                     div()
                         .w(th.sz(80.0))
+                        .flex_shrink_0()
                         .text_right()
                         .text_size(th.sz(11.5))
                         .text_color(th.muted)
@@ -3311,7 +3337,7 @@ fn render_name_suggestions(
             .rounded_t(px(CARD_INNER_RADIUS))
             .flex()
             .items_center()
-            .px(px(16.0))
+            .px(th.sz(16.0))
             .py(px(10.0))
             .bg(with_alpha(th.mantle, 0.72))
             .border_b_1()

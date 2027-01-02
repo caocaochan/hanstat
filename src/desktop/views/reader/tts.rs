@@ -229,14 +229,29 @@ pub(super) fn render_tts_popover(
             .when(!lbl.is_empty(), |d| d.child(lbl.to_owned()))
     };
 
+    let vp = window.viewport_size();
+    let vp_w = f32::from(vp.width);
+    let vp_h = f32::from(vp.height);
+    let want_w = if app.tts_picker.is_some() {
+        400.0
+    } else {
+        340.0
+    } * app_th.ui_scale;
+    let pop_w = want_w.min((vp_w - 28.0).max(240.0));
+    let pop_max_h = (vp_h - 72.0 * app_th.ui_scale).max(200.0);
+
     let panel = div()
         .id("reader-tts-popover")
         .occlude()
         .absolute()
         .top(app_th.sz(52.0))
-        .right(reader_popover_right(linux_csd, app_th, 136.0))
-        .w(app_th.sz(340.0))
-        .max_w_full()
+        .right(super::bars::reader_popover_right_clamped(
+            linux_csd, app_th, 136.0, pop_w, vp_w,
+        ))
+        .w(px(pop_w))
+        .max_w(px((vp_w - 28.0).max(240.0)))
+        .max_h(px(pop_max_h))
+        .overflow_y_scroll()
         .p(px(16.0))
         .rounded(px(12.0))
         .bg(rth.bar())
@@ -939,7 +954,8 @@ pub(super) fn render_tts_popover(
                         }))
                         .child(
                             div()
-                                .size(px(14.0))
+                                .flex_none()
+                                .size(app_th.sz(16.0))
                                 .rounded(px(4.0))
                                 .border_1()
                                 .border_color(if app.hbook_export_include_book {

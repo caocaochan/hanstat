@@ -254,70 +254,86 @@ pub(super) fn render_note_editor_modal(
     let input_el = app.reader_note_input.update(cx, |inp, cx| {
         inp.render_with_theme(app_th, window, cx).into_any_element()
     });
-    div()
-        .id("reader-note-editor-backdrop")
-        .occlude()
-        .absolute()
-        .inset_0()
-        .bg(with_alpha(gpui::black(), 0.45))
+    let del_book = ed.book_id.clone();
+    let del_item = ed.item_id.clone();
+    let del_is_bm = ed.is_bookmark;
+    let raw_panel = div()
+        .w(app_th.sz(480.0))
+        .max_w_full()
+        .max_h_full()
+        .rounded(px(12.0))
+        .bg(rth.bar())
+        .border_1()
+        .border_color(rth.border())
+        .shadow(app_th.popover_shadow())
+        .overflow_hidden()
         .flex()
-        .items_center()
-        .justify_center()
+        .flex_col()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(
             div()
-                .w(px(440.0))
-                .max_w(px(520.0))
-                .p(px(18.0))
-                .rounded(px(12.0))
-                .bg(rth.bar())
-                .border_1()
-                .border_color(rth.border())
-                .shadow(app_th.popover_shadow())
+                .flex_none()
+                .px(px(18.0))
+                .pt(px(16.0))
+                .pb(px(10.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(gpui::rems(14.0 / 16.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rth.text())
+                                .truncate()
+                                .child(if ed.is_bookmark {
+                                    "Bookmark Private Note"
+                                } else {
+                                    "Passage Private Note"
+                                }),
+                        )
+                        .when(!ed.chapter_label.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .text_size(gpui::rems(11.0 / 16.0))
+                                    .text_color(rth.muted())
+                                    .truncate()
+                                    .child(ed.chapter_label.clone()),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .id("note-ed-close")
+                        .flex_none()
+                        .cursor(CursorStyle::PointingHand)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.reader_note_editor = None;
+                            this.reset_modal_pos(crate::app::ResizableModal::ReaderNoteEditor);
+                            cx.notify();
+                        }))
+                        .child(icon(Icon::Close, 14.0, false, rth.muted())),
+                ),
+        )
+        .child(
+            div()
+                .id("note-ed-body-scroll")
+                .w_full()
+                .flex_auto()
+                .min_h_0()
+                .overflow_y_scroll()
+                .px(px(18.0))
+                .py(px(6.0))
                 .flex()
                 .flex_col()
                 .gap(px(12.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.0))
-                                .child(
-                                    div()
-                                        .text_size(gpui::rems(14.0 / 16.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rth.text())
-                                        .child(if ed.is_bookmark {
-                                            "Bookmark Private Note"
-                                        } else {
-                                            "Passage Private Note"
-                                        }),
-                                )
-                                .when(!ed.chapter_label.is_empty(), |d| {
-                                    d.child(
-                                        div()
-                                            .text_size(gpui::rems(11.0 / 16.0))
-                                            .text_color(rth.muted())
-                                            .child(ed.chapter_label.clone()),
-                                    )
-                                }),
-                        )
-                        .child(
-                            div()
-                                .id("note-ed-close")
-                                .cursor(CursorStyle::PointingHand)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.reader_note_editor = None;
-                                    cx.notify();
-                                }))
-                                .child(icon(Icon::Close, 14.0, false, rth.muted())),
-                        ),
-                )
                 .child(
                     div()
                         .p(px(10.0))
@@ -330,85 +346,125 @@ pub(super) fn render_note_editor_modal(
                         .text_color(rth.subtle())
                         .child(ed.excerpt.clone()),
                 )
-                .child(input_el)
-                .child({
-                    let del_book = ed.book_id.clone();
-                    let del_item = ed.item_id.clone();
-                    let del_is_bm = ed.is_bookmark;
+                .child(input_el),
+        )
+        .child(
+            div()
+                .flex_none()
+                .px(px(18.0))
+                .py(px(14.0))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    button(
+                        "note-ed-delete",
+                        if del_is_bm {
+                            "Delete bookmark"
+                        } else {
+                            "Delete passage"
+                        },
+                        Some(Icon::Delete),
+                        ButtonVariant::Danger,
+                        false,
+                        app_th,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.request_delete_saved_item(
+                            del_book.clone(),
+                            del_item.clone(),
+                            del_is_bm,
+                            cx,
+                        );
+                    })),
+                )
+                .child(
                     div()
+                        .ml_auto()
                         .flex()
+                        .flex_wrap()
                         .items_center()
-                        .justify_between()
+                        .justify_end()
                         .gap(px(8.0))
                         .child(
                             button(
-                                "note-ed-delete",
-                                if del_is_bm {
-                                    "Delete bookmark"
-                                } else {
-                                    "Delete passage"
-                                },
-                                Some(Icon::Delete),
-                                ButtonVariant::Danger,
+                                "note-ed-cancel",
+                                "Cancel",
+                                None,
+                                ButtonVariant::Ghost,
                                 false,
                                 app_th,
                             )
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.request_delete_saved_item(
-                                        del_book.clone(),
-                                        del_item.clone(),
-                                        del_is_bm,
-                                        cx,
-                                    );
-                                },
-                            )),
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.reader_note_editor = None;
+                                this.reset_modal_pos(crate::app::ResizableModal::ReaderNoteEditor);
+                                cx.notify();
+                            })),
                         )
                         .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .child(
-                                    button(
-                                        "note-ed-cancel",
-                                        "Cancel",
-                                        None,
-                                        ButtonVariant::Ghost,
-                                        false,
-                                        app_th,
-                                    )
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            this.reader_note_editor = None;
-                                            cx.notify();
-                                        },
-                                    )),
-                                )
-                                .child(
-                                    button(
-                                        "note-ed-save",
-                                        "Save note",
-                                        None,
-                                        ButtonVariant::Primary,
-                                        false,
-                                        app_th,
-                                    )
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            this.save_saved_item_note(cx);
-                                        },
-                                    )),
-                                ),
-                        )
-                }),
-        )
+                            button(
+                                "note-ed-save",
+                                "Save note",
+                                None,
+                                ButtonVariant::Primary,
+                                false,
+                                app_th,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.save_saved_item_note(cx);
+                            })),
+                        ),
+                ),
+        );
+    let (panel, anchored_pos) = crate::views::modals::apply_modal_resize(
+        raw_panel,
+        crate::app::ResizableModal::ReaderNoteEditor,
+        app,
+        window,
+        app_th,
+        cx,
+    );
+    crate::views::modals::bind_modal_resize_scrim(
+        div()
+            .id("reader-note-editor-backdrop")
+            .occlude()
+            .absolute()
+            .inset_0()
+            .p(px(24.0))
+            .bg(app_th.scrim)
+            .flex()
+            .items_center()
+            .justify_center(),
+        app,
+        cx,
+    )
+    .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+    .on_mouse_down(
+        MouseButton::Left,
+        cx.listener(|this, _, _, _| {
+            this.modal_scrim_down = this.modal_resize_drag.is_none();
+        }),
+    )
+    .on_click(cx.listener(|this, _, _, cx| {
+        if std::mem::take(&mut this.modal_scrim_down) {
+            this.reader_note_editor = None;
+            this.reset_modal_pos(crate::app::ResizableModal::ReaderNoteEditor);
+            cx.notify();
+        }
+    }))
+    .child(panel.when_some(anchored_pos, |d, [x, y]| {
+        d.absolute().left(app_th.sz(x)).top(app_th.sz(y))
+    }))
 }
 
 pub(super) fn render_delete_confirm_modal(
+    app: &YeduApp,
     del: &crate::app::ReaderDeleteConfirm,
     rth: &ReaderTheme,
     app_th: &YeduTheme,
+    window: &Window,
     cx: &mut Context<YeduApp>,
 ) -> impl IntoElement {
     let has_note = !del.note.trim().is_empty();
@@ -424,35 +480,42 @@ pub(super) fn render_delete_confirm_modal(
         (false, true) => "The attached note will be deleted too.",
         (_, false) => "",
     };
-    div()
-        .id("reader-del-confirm-backdrop")
-        .occlude()
-        .absolute()
-        .inset_0()
-        .bg(with_alpha(gpui::black(), 0.45))
+    let raw_panel = div()
+        .w(app_th.sz(440.0))
+        .max_w_full()
+        .max_h_full()
+        .rounded(px(12.0))
+        .bg(rth.bar())
+        .border_1()
+        .border_color(rth.border())
+        .shadow(app_th.popover_shadow())
+        .overflow_hidden()
         .flex()
-        .items_center()
-        .justify_center()
+        .flex_col()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(
             div()
-                .w(px(420.0))
-                .p(px(18.0))
-                .rounded(px(12.0))
-                .bg(rth.bar())
-                .border_1()
-                .border_color(rth.border())
-                .shadow(app_th.popover_shadow())
+                .flex_none()
+                .px(px(18.0))
+                .pt(px(16.0))
+                .pb(px(8.0))
+                .text_size(gpui::rems(14.0 / 16.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rth.text())
+                .child(title),
+        )
+        .child(
+            div()
+                .id("del-conf-body-scroll")
+                .w_full()
+                .flex_auto()
+                .min_h_0()
+                .overflow_y_scroll()
+                .px(px(18.0))
+                .py(px(6.0))
                 .flex()
                 .flex_col()
                 .gap(px(10.0))
-                .child(
-                    div()
-                        .text_size(gpui::rems(14.0 / 16.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rth.text())
-                        .child(title),
-                )
                 .when(!subtitle.is_empty(), |d| {
                     d.child(
                         div()
@@ -483,64 +546,105 @@ pub(super) fn render_delete_confirm_modal(
                             .text_color(rth.text())
                             .child(del.note.clone()),
                     )
+                }),
+        )
+        .child(
+            div()
+                .flex_none()
+                .px(px(18.0))
+                .py(px(14.0))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_end()
+                .gap(px(8.0))
+                .child(
+                    button(
+                        "del-conf-cancel",
+                        "Cancel",
+                        None,
+                        ButtonVariant::Ghost,
+                        false,
+                        app_th,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.reader_delete_confirm = None;
+                        this.reset_modal_pos(crate::app::ResizableModal::ReaderDeleteConfirm);
+                        cx.notify();
+                    })),
+                )
+                .when(del.is_bookmark && has_note, |row| {
+                    row.child(
+                        button(
+                            "del-conf-clear-note",
+                            "Clear note only",
+                            None,
+                            ButtonVariant::Secondary,
+                            false,
+                            app_th,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.clear_note_from_delete_confirm(cx);
+                        })),
+                    )
                 })
                 .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .justify_end()
-                        .gap(px(8.0))
-                        .child(
-                            button(
-                                "del-conf-cancel",
-                                "Cancel",
-                                None,
-                                ButtonVariant::Ghost,
-                                false,
-                                app_th,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.reader_delete_confirm = None;
-                                cx.notify();
-                            })),
-                        )
-                        .when(del.is_bookmark && has_note, |row| {
-                            row.child(
-                                button(
-                                    "del-conf-clear-note",
-                                    "Clear note only",
-                                    None,
-                                    ButtonVariant::Secondary,
-                                    false,
-                                    app_th,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.clear_note_from_delete_confirm(cx);
-                                    },
-                                )),
-                            )
-                        })
-                        .child(
-                            button(
-                                "del-conf-ok",
-                                if del.is_bookmark {
-                                    "Delete bookmark"
-                                } else {
-                                    "Delete passage"
-                                },
-                                Some(Icon::Delete),
-                                ButtonVariant::Danger,
-                                false,
-                                app_th,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.confirm_delete_saved_item(cx);
-                            })),
-                        ),
+                    button(
+                        "del-conf-ok",
+                        if del.is_bookmark {
+                            "Delete bookmark"
+                        } else {
+                            "Delete passage"
+                        },
+                        Some(Icon::Delete),
+                        ButtonVariant::Danger,
+                        false,
+                        app_th,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.confirm_delete_saved_item(cx);
+                    })),
                 ),
-        )
+        );
+    let (panel, anchored_pos) = crate::views::modals::apply_modal_resize(
+        raw_panel,
+        crate::app::ResizableModal::ReaderDeleteConfirm,
+        app,
+        window,
+        app_th,
+        cx,
+    );
+    crate::views::modals::bind_modal_resize_scrim(
+        div()
+            .id("reader-del-confirm-backdrop")
+            .occlude()
+            .absolute()
+            .inset_0()
+            .p(px(24.0))
+            .bg(app_th.scrim)
+            .flex()
+            .items_center()
+            .justify_center(),
+        app,
+        cx,
+    )
+    .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+    .on_mouse_down(
+        MouseButton::Left,
+        cx.listener(|this, _, _, _| {
+            this.modal_scrim_down = this.modal_resize_drag.is_none();
+        }),
+    )
+    .on_click(cx.listener(|this, _, _, cx| {
+        if std::mem::take(&mut this.modal_scrim_down) {
+            this.reader_delete_confirm = None;
+            this.reset_modal_pos(crate::app::ResizableModal::ReaderDeleteConfirm);
+            cx.notify();
+        }
+    }))
+    .child(panel.when_some(anchored_pos, |d, [x, y]| {
+        d.absolute().left(app_th.sz(x)).top(app_th.sz(y))
+    }))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -556,8 +660,8 @@ pub(super) fn render_translation_card(
     let vp_w = f32::from(viewport.width).max(360.0);
     let vp_h = f32::from(viewport.height).max(280.0);
     let margin = 16.0_f32;
-    let card_w = 430.0_f32.min((vp_w - margin * 2.0).max(280.0));
-    let max_h = 300.0_f32.min((vp_h - 110.0).max(160.0));
+    let card_w = (430.0_f32 * app_th.ui_scale).min((vp_w - margin * 2.0).max(280.0));
+    let max_h = (300.0_f32 * app_th.ui_scale).min((vp_h - 110.0).max(160.0));
 
     let min_top = (54.0_f32 * app_th.ui_scale).round();
     let (left, top) = if let Some(anchor) = tr.anchor {
@@ -745,8 +849,13 @@ pub(super) fn render_translation_card(
                 .items_center()
                 .justify_between()
                 .gap(px(8.0))
-                .child(pill_badge(badge_lbl, badge_bg, badge_fg, rth.dark))
-                .child(header_actions),
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .child(pill_badge(badge_lbl, badge_bg, badge_fg, rth.dark)),
+                )
+                .child(header_actions.flex_none()),
         )
         .child(content)
 }

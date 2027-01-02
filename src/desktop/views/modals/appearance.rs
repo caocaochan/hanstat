@@ -424,7 +424,7 @@ pub(super) fn render_settings_appearance(
                             .id("set-zh-ui-font-menu")
                             .mt(px(4.0))
                             .mb(px(8.0))
-                            .max_h(px(220.0))
+                            .max_h(th.sz(220.0))
                             .overflow_y_scroll()
                             .p(px(4.0))
                             .rounded(px(8.0))

@@ -292,14 +292,18 @@ pub(super) fn render_aa_popover(
         ));
     }
 
+    let vp_w = f32::from(viewport.width);
+    let pop_w = (356.0 * app_th.ui_scale).min((vp_w - 28.0).max(280.0));
     let mut panel = div()
         .id("reader-aa-popover")
         .occlude()
         .absolute()
         .top(app_th.sz(52.0))
-        .right(reader_popover_right(linux_csd, app_th, 28.0))
-        .w(app_th.sz(356.0))
-        .max_w(px((f32::from(viewport.width) - 28.0).max(280.0)))
+        .right(super::bars::reader_popover_right_clamped(
+            linux_csd, app_th, 28.0, pop_w, vp_w,
+        ))
+        .w(px(pop_w))
+        .max_w(px((vp_w - 28.0).max(280.0)))
         .max_h(px(
             (f32::from(viewport.height) - 72.0 * app_th.ui_scale).max(240.0)
         ))
@@ -2482,7 +2486,7 @@ pub(super) fn render_aa_popover(
                                 .gap(px(8.0))
                                 .child(
                                     div()
-                                        .w(px(68.0))
+                                        .w(app_th.sz(68.0))
                                         .flex_none()
                                         .text_size(gpui::rems(12.0 / 16.0))
                                         .text_color(rth.subtle())

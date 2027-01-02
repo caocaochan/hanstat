@@ -199,6 +199,7 @@ pub(super) fn render_more_popover(
 pub(super) fn render_stats_popover(
     app: &YeduApp,
     open: &crate::store::OpenBook,
+    window: &Window,
     linux_csd: bool,
     rth: &ReaderTheme,
     app_th: &YeduTheme,
@@ -269,14 +270,24 @@ pub(super) fn render_stats_popover(
     let has_session = app.reader_timer.has_session_data();
     let close_hover = with_alpha(rth.muted(), 0.18);
 
+    let vp = window.viewport_size();
+    let vp_w = f32::from(vp.width);
+    let vp_h = f32::from(vp.height);
+    let pop_w = (330.0 * app_th.ui_scale).min((vp_w - 28.0).max(240.0));
+    let pop_max_h = (vp_h - 72.0 * app_th.ui_scale).max(200.0);
+
     div()
         .id("reader-stats-pop")
         .occlude()
         .absolute()
         .top(app_th.sz(52.0))
-        .right(reader_popover_right(linux_csd, app_th, 72.0))
-        .w(app_th.sz(330.0))
-        .max_w_full()
+        .right(super::bars::reader_popover_right_clamped(
+            linux_csd, app_th, 72.0, pop_w, vp_w,
+        ))
+        .w(px(pop_w))
+        .max_w(px((vp_w - 28.0).max(240.0)))
+        .max_h(px(pop_max_h))
+        .overflow_y_scroll()
         .p(px(16.0))
         .rounded(px(12.0))
         .bg(rth.bar())
@@ -291,6 +302,7 @@ pub(super) fn render_stats_popover(
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(px(6.0))

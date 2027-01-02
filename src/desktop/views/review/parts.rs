@@ -14,30 +14,68 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 /// A window over the app.
-pub fn overlay(app: &YeduApp, view: AnyView) -> Stateful<Div> {
+pub fn overlay(app: &YeduApp, view: AnyView, cx: &mut Context<YeduApp>) -> Stateful<Div> {
     let shown = div().size_full().child(view).with_animation(
         ("review-window", app.modal_epoch),
         crate::motion::editorial(app.reduce_motion),
         |d, t| d.opacity(t),
     );
-    div()
-        .id("review-window-over")
-        .occlude()
-        .absolute()
-        .inset_0()
-        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
-        .child(shown)
+    crate::views::modals::bind_modal_resize_scrim(
+        div()
+            .id("review-window-over")
+            .occlude()
+            .absolute()
+            .inset_0()
+            .on_scroll_wheel(|_, _, cx| cx.stop_propagation()),
+        app,
+        cx,
+    )
+    .child(shown)
 }
 
-/// The dark behind a window, and the window in its middle.
-pub fn behind(root: Stateful<Div>, window: Div, th: &YeduTheme) -> Stateful<Div> {
+/// The dark behind a window, and the window in its middle (with resize/move handles
+/// and click-outside dismissal).
+pub fn behind_modal<T: 'static>(
+    root: Stateful<Div>,
+    modal_win: Div,
+    modal: crate::app::ResizableModal,
+    th: &YeduTheme,
+    window: &Window,
+    cx: &mut Context<T>,
+    on_dismiss: impl Fn(&mut T, &mut Context<T>) + 'static,
+) -> Stateful<Div> {
+    let (resized, anchored_pos) =
+        crate::views::modals::apply_modal_resize_window(modal_win, modal, th, window, cx);
+    let modal_box = resized
+        .when_some(anchored_pos, |d, [x, y]| {
+            d.absolute().left(th.sz(x)).top(th.sz(y))
+        })
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+    let root_app_down = window.root::<YeduApp>().flatten();
+    let root_app_click = root_app_down.clone();
     root.size_full()
         .bg(th.scrim)
         .flex()
         .items_center()
         .justify_center()
         .p(th.sz(24.0))
-        .child(window)
+        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+            if let Some(app) = &root_app_down {
+                app.update(cx, |a, _| {
+                    a.modal_scrim_down = a.modal_resize_drag.is_none();
+                });
+            }
+        })
+        .on_click(cx.listener(move |this, _, _, cx| {
+            let allow = root_app_click
+                .as_ref()
+                .map(|app| app.update(cx, |a, _| std::mem::take(&mut a.modal_scrim_down)))
+                .unwrap_or(true);
+            if allow {
+                on_dismiss(this, cx);
+            }
+        }))
+        .child(modal_box)
 }
 
 pub fn dialog(wide: f32, th: &YeduTheme) -> Div {
@@ -106,6 +144,7 @@ pub fn head<T: 'static>(
         }
         row
     });
+    let has_steps = steps.is_some();
     let top = div()
         .w_full()
         .flex()
@@ -122,10 +161,15 @@ pub fn head<T: 'static>(
         )
         .children(steps)
         .child(
-            div().flex_1().flex().justify_end().child(
-                icon_button("review-window-close", Icon::Close, false, None, th)
-                    .on_click(cx.listener(move |t, _, _, cx| close(t, cx))),
-            ),
+            div()
+                .when(has_steps, |d| d.flex_1())
+                .when(!has_steps, |d| d.flex_none())
+                .flex()
+                .justify_end()
+                .child(
+                    icon_button("review-window-close", Icon::Close, false, None, th)
+                        .on_click(cx.listener(move |t, _, _, cx| close(t, cx))),
+                ),
         );
     div()
         .flex_none()
@@ -163,12 +207,14 @@ pub fn foot(said: impl IntoElement, th: &YeduTheme) -> Div {
         .pt(th.sz(12.0))
         .pb(th.sz(22.0))
         .flex()
+        .flex_wrap()
         .items_center()
+        .justify_end()
         .gap(th.sz(8.0))
         .child(
             div()
                 .flex_1()
-                .min_w_0()
+                .min_w(th.sz(140.0))
                 .pr(th.sz(12.0))
                 .text_size(rems(12.5 / 16.0))
                 .text_color(th.muted)

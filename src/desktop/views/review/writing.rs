@@ -735,7 +735,7 @@ fn render_standalone_prompt(
         .when(!prompt.meaning.is_empty(), |d| {
             d.child(
                 div()
-                    .max_w(px(560.0))
+                    .max_w(th.sz(560.0))
                     .text_center()
                     .font_family(mean_p.font.clone())
                     .font_weight(mean_p.weight)

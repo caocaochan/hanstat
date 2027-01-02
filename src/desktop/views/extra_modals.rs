@@ -361,9 +361,11 @@ pub fn render_audiobook_export_modal(
     .w_full();
 
     let mut body = div()
+        .id("ab-export-body")
         .flex_1()
         .min_w_0()
         .min_h_0()
+        .overflow_y_scroll()
         .p(th.sz(18.0))
         .flex()
         .flex_col()
@@ -477,8 +479,8 @@ pub fn render_audiobook_export_modal(
                         th,
                     )
                     .flex_none()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.active_modal = None;
+                    .on_click(cx.listener(|this, _, win, cx| {
+                        this.close_active_modal(Some(win), cx);
                         this.audiobook_export = None;
                         this.route = Route::Reader;
                         this.reader_tts_open = true;
@@ -493,11 +495,14 @@ pub fn render_audiobook_export_modal(
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(px(8.0))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .text_size(gpui::rems(12.0 / 16.0))
                         .text_color(th.subtext1)
                         .child(if dialog.scanning {
@@ -666,6 +671,7 @@ pub fn render_audiobook_export_modal(
 
     let footer = div()
         .flex()
+        .flex_wrap()
         .items_center()
         .justify_end()
         .gap(px(10.0))
@@ -759,7 +765,7 @@ pub fn render_quote_modal(
     }
 
     let preview_el = if let Some((rimg, pw, ph)) = app.quote_preview.clone() {
-        let max_box = 370.0_f32;
+        let max_box = 350.0_f32 * th.ui_scale;
         let scale = (max_box / pw.max(1.0)).min(max_box / ph.max(1.0)).min(1.0);
         div()
             .rounded(px(12.0))
@@ -884,7 +890,7 @@ pub fn render_quote_modal(
             .child(
                 // Left: live rendered card preview
                 div()
-                    .w(px(400.0))
+                    .w(th.sz(390.0))
                     .flex_none()
                     .h_full()
                     .rounded_bl(px(crate::components::CARD_INNER_RADIUS))
@@ -894,7 +900,7 @@ pub fn render_quote_modal(
                     .flex()
                     .items_center()
                     .justify_center()
-                    .p(px(24.0))
+                    .p(th.sz(20.0))
                     .child(preview_el),
             )
             .child(
@@ -1281,6 +1287,7 @@ pub fn render_quote_modal(
                             .border_t_1()
                             .border_color(th.hairline)
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .justify_end()
                             .gap(px(10.0))
@@ -2626,7 +2633,7 @@ pub fn render_catalogues_modal(
 
                 let mut ch_list = div()
                     .id("jj-chapter-list")
-                    .max_h(px(260.0))
+                    .max_h(th.sz(260.0))
                     .overflow_y_scroll()
                     .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
                     .flex()
@@ -3410,7 +3417,7 @@ pub fn render_catalogues_modal(
 
                 let mut ch_list = div()
                     .id("cp-chapter-list")
-                    .max_h(px(260.0))
+                    .max_h(th.sz(260.0))
                     .overflow_y_scroll()
                     .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
                     .flex()
@@ -4348,7 +4355,7 @@ pub fn render_catalogues_modal(
 
                 let mut ch_list = div()
                     .id("my-chapter-list")
-                    .max_h(px(260.0))
+                    .max_h(th.sz(260.0))
                     .overflow_y_scroll()
                     .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
                     .flex()
@@ -5498,9 +5505,9 @@ pub fn render_catalogues_modal(
                                     .px(px(9.0))
                                     .text_size(gpui::rems(11.0 / 16.0))
                                     .on_click(cx.listener(
-                                        move |this, _, _, cx| {
+                                        move |this, _, win, cx| {
                                             if in_lib {
-                                                this.active_modal = None;
+                                                this.close_active_modal(Some(win), cx);
                                                 this.open_book_in_reader(ed_clone.hash, cx);
                                             } else {
                                                 this.import_duru_book(ed_clone.clone(), cx);
@@ -6090,9 +6097,11 @@ pub fn render_custom_theme_modal(
             .child(
                 // Left live preview
                 div()
-                    .w(px(300.0))
+                    .id("ct-preview-scroll")
+                    .w(th.sz(300.0))
                     .flex_none()
                     .h_full()
+                    .overflow_y_scroll()
                     .p(px(18.0))
                     .bg(preview_rth.desk())
                     .border_r_1()
@@ -6257,8 +6266,10 @@ pub fn render_custom_theme_modal(
                             .border_t_1()
                             .border_color(th.hairline)
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .justify_between()
+                            .gap(px(8.0))
                             .child(div().when(is_editing, |d| {
                                 let id_del = edit_id.clone().unwrap_or_default();
                                 d.child(

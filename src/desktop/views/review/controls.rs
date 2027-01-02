@@ -11,7 +11,12 @@ use gpui::{
 use hanstat_review::controls::{Action, ControllerMap, PadButton};
 use std::time::Duration;
 
-pub fn render(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Stateful<Div> {
+pub fn render(
+    app: &YeduApp,
+    th: &YeduTheme,
+    window: &gpui::Window,
+    cx: &mut Context<YeduApp>,
+) -> Stateful<Div> {
     let rules = app
         .review
         .summary
@@ -43,7 +48,13 @@ pub fn render(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> State
 
     let diagram = gamepad_diagram(highlighted_button, th);
 
-    let mut rows = div().flex_1().min_w_0().flex().flex_col().gap(px(4.0));
+    let mut rows = div()
+        .flex_1()
+        .min_w(th.sz(240.0))
+        .max_w_full()
+        .flex()
+        .flex_col()
+        .gap(px(4.0));
     let mut actions: Vec<Action> = Action::MODAL_ROWS.to_vec();
     if four {
         actions.splice(2..2, Action::FOUR_BUTTON_ROWS);
@@ -123,11 +134,9 @@ pub fn render(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> State
     }
 
     let modal = div()
-        .id("ctrl-modal-scroll")
         .w(th.sz(760.0))
         .max_w_full()
         .max_h_full()
-        .overflow_y_scroll()
         .rounded(px(18.0))
         .bg(th.base)
         .border_1()
@@ -140,12 +149,15 @@ pub fn render(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> State
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(
             div()
+                .flex_none()
                 .flex()
                 .items_start()
                 .justify_between()
                 .gap(px(12.0))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .flex()
                         .flex_col()
                         .gap(px(4.0))
@@ -175,6 +187,10 @@ pub fn render(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> State
         )
         .child(
             div()
+                .id("ctrl-body-scroll")
+                .flex_auto()
+                .min_h_0()
+                .overflow_y_scroll()
                 .w_full()
                 .flex()
                 .flex_wrap()
@@ -186,11 +202,14 @@ pub fn render(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> State
         )
         .child(
             div()
+                .flex_none()
                 .w_full()
                 .pt(px(4.0))
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
+                .gap(px(8.0))
                 .child(
                     button(
                         "ctrl-reset",
@@ -212,18 +231,45 @@ pub fn render(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> State
                 ),
         );
 
-    div()
-        .id("review-controls-overlay")
-        .absolute()
-        .size_full()
-        .occlude()
-        .bg(th.scrim)
-        .flex()
-        .items_center()
-        .justify_center()
-        .p(th.sz(24.0))
-        .on_click(cx.listener(|app, _, _, cx| app.close_review_controls(cx)))
-        .child(modal)
+    let (modal, anchored_pos) = crate::views::modals::apply_modal_resize(
+        modal.max_h_full().overflow_hidden(),
+        crate::app::ResizableModal::ReviewControls,
+        app,
+        window,
+        th,
+        cx,
+    );
+
+    crate::views::modals::bind_modal_resize_scrim(
+        div()
+            .id("review-controls-overlay")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(th.scrim)
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(th.sz(24.0)),
+        app,
+        cx,
+    )
+    .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+    .on_mouse_down(
+        MouseButton::Left,
+        cx.listener(|this, _, _, _| {
+            this.modal_scrim_down = this.modal_resize_drag.is_none();
+        }),
+    )
+    .on_click(cx.listener(|app, _, _, cx| {
+        if std::mem::take(&mut app.modal_scrim_down) {
+            app.reset_modal_pos(crate::app::ResizableModal::ReviewControls);
+            app.close_review_controls(cx);
+        }
+    }))
+    .child(modal.when_some(anchored_pos, |d, [x, y]| {
+        d.absolute().left(th.sz(x)).top(th.sz(y))
+    }))
 }
 
 /// Stylized gamepad outline with colored A/B/X/Y + D-pad + sticks (`controls.png`).

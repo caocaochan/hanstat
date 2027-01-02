@@ -150,6 +150,9 @@ pub struct AppToast {
     pub edit: Option<edit_book::EditUndo>,
 }
 
+pub type PaintedModalBounds =
+    std::rc::Rc<std::cell::Cell<Option<(ResizableModal, gpui::Bounds<gpui::Pixels>)>>>;
+
 pub struct YeduApp {
     pub duplicate_book: Option<DuplicateBook>,
     pub replace_file: Option<replace_ui::ReplaceFile>,
@@ -172,10 +175,10 @@ pub struct YeduApp {
     guide: Option<control_guide::Guide>,
     pub modal_return: Option<ActiveModal>,
     pub modal_epoch: usize,
-    pub settings_modal: ModalPlacement,
-    pub typo_modal: ModalPlacement,
+    pub modal_placements: std::collections::BTreeMap<ResizableModal, ModalPlacement>,
+    pub modal_painted_bounds: PaintedModalBounds,
     pub modal_resize_drag: Option<ModalResizeDrag>,
-    pub modal_resize_just_finished: bool,
+    pub modal_scrim_down: bool,
     pub home_hovered_cover: Option<String>,
     pub home_cover_menu: Option<HomeCoverMenu>,
     pub stats_book_menu: Option<StatsBookMenu>,
@@ -1927,16 +1930,10 @@ impl YeduApp {
             guide: None,
             modal_return: None,
             modal_epoch: 1,
-            settings_modal: ModalPlacement {
-                size: [940.0, 680.0],
-                pos: None,
-            },
-            typo_modal: ModalPlacement {
-                size: [1040.0, 820.0],
-                pos: None,
-            },
+            modal_placements: std::collections::BTreeMap::new(),
+            modal_painted_bounds: std::rc::Rc::new(std::cell::Cell::new(None)),
             modal_resize_drag: None,
-            modal_resize_just_finished: false,
+            modal_scrim_down: false,
             home_hovered_cover: None,
             home_cover_menu: None,
             stats_book_menu: None,
@@ -2691,7 +2688,8 @@ impl Render for YeduApp {
         // Over a website and Bilibili's lists, but under windows like the card preview.
         let popup = ((on_web || self.bili_text_shown()) && self.active_lookup.is_some())
             .then(|| self.dict_popup_view.clone());
-        let mascot_above_settings = self.active_modal == Some(ActiveModal::Settings);
+        let mascot_above_settings = self.active_modal == Some(ActiveModal::Settings)
+            && self.settings_page == SettingsPage::Appearance;
         // Review's own pages show the mascot themselves.
         let mascot_there = self.route == Route::Review && !in_reader;
         let mascot_el = if self.active_modal.is_none() && !mascot_there || mascot_above_settings {
@@ -2741,7 +2739,9 @@ impl Render for YeduApp {
         }
 
         if self.review.controls_open {
-            shell = shell.child(crate::views::review::controls::render(self, &th, cx));
+            shell = shell.child(crate::views::review::controls::render(
+                self, &th, window, cx,
+            ));
         }
 
         if self.web.page.is_some() {

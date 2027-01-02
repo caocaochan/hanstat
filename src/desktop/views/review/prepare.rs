@@ -49,11 +49,14 @@ pub fn render_prepare_modal(app: &mut YeduApp, th: &YeduTheme, cx: &mut Context<
                 )
                 .child(
                     div()
+                        .min_w_0()
                         .flex()
                         .items_center()
                         .gap(px(8.0))
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .text_size(rems(13.0 / 16.0))
                                 .text_color(th.muted)
                                 .truncate()
@@ -176,10 +179,10 @@ pub fn render_prepare_modal(app: &mut YeduApp, th: &YeduTheme, cx: &mut Context<
         .child(
             icon_button("prepare-close", Icon::Close, false, None, th)
                 .tooltip(tip("Close (Esc)", th.dark))
-                .on_click(cx.listener(|app, _, _, cx| {
+                .on_click(cx.listener(|app, _, window, cx| {
                     app.review.prepare = None;
                     if app.active_modal == Some(ActiveModal::ReviewPrepare) {
-                        app.active_modal = None;
+                        app.close_active_modal(Some(window), cx);
                     }
                     cx.notify();
                 })),
@@ -446,6 +449,9 @@ pub fn render_prepare_modal(app: &mut YeduApp, th: &YeduTheme, cx: &mut Context<
 
         let list = if order.is_empty() {
             div()
+                .flex_1()
+                .w_full()
+                .px(px(22.0))
                 .py(px(28.0))
                 .text_center()
                 .text_size(rems(14.0 / 16.0))
@@ -456,8 +462,11 @@ pub fn render_prepare_modal(app: &mut YeduApp, th: &YeduTheme, cx: &mut Context<
             let mut rows = div()
                 .id("prepare-word-list")
                 .w_full()
-                .max_h(th.sz(260.0))
+                .flex_1()
+                .min_h(th.sz(120.0))
                 .overflow_y_scroll()
+                .px(px(22.0))
+                .pb(px(14.0))
                 .flex()
                 .flex_col()
                 .gap(px(4.0));
@@ -505,8 +514,8 @@ pub fn render_prepare_modal(app: &mut YeduApp, th: &YeduTheme, cx: &mut Context<
                         .child(
                             div()
                                 .flex_none()
-                                .w(px(18.0))
-                                .h(px(18.0))
+                                .w(th.sz(18.0))
+                                .h(th.sz(18.0))
                                 .rounded(px(5.0))
                                 .border_1()
                                 .border_color(if checked { th.mauve } else { th.card_border })
@@ -605,13 +614,21 @@ pub fn render_prepare_modal(app: &mut YeduApp, th: &YeduTheme, cx: &mut Context<
         };
 
         let footer = div()
-            .pt(px(4.0))
+            .flex_none()
+            .px(px(22.0))
+            .py(px(14.0))
+            .border_t_1()
+            .border_color(th.hairline)
+            .bg(th.mantle)
             .flex()
+            .flex_wrap()
             .items_center()
             .justify_between()
             .gap(px(10.0))
             .child(
                 div()
+                    .flex_1()
+                    .min_w(th.sz(140.0))
                     .text_size(rems(12.0 / 16.0))
                     .text_color(th.muted)
                     .child(if pull_count > 0 {
@@ -622,8 +639,11 @@ pub fn render_prepare_modal(app: &mut YeduApp, th: &YeduTheme, cx: &mut Context<
             )
             .child(
                 div()
+                    .ml_auto()
                     .flex()
+                    .flex_wrap()
                     .items_center()
+                    .justify_end()
                     .gap(px(8.0))
                     .child(
                         button(
@@ -659,9 +679,30 @@ pub fn render_prepare_modal(app: &mut YeduApp, th: &YeduTheme, cx: &mut Context<
                     ),
             );
 
-        body = body
+        let top = body
+            .w_full()
+            .flex_none()
+            .px(px(22.0))
+            .pt(px(22.0))
+            .pb(px(12.0))
             .child(coverage_banner)
-            .child(controls)
+            .child(controls);
+
+        return div()
+            .w(th.sz(660.0))
+            .h(th.sz(560.0))
+            .max_w_full()
+            .max_h_full()
+            .rounded(px(16.0))
+            .bg(th.base)
+            .border_1()
+            .border_color(th.popover_border)
+            .shadow(th.popover_shadow())
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(top)
             .child(list)
             .child(footer);
     }
@@ -675,13 +716,18 @@ pub fn render_prepare_modal(app: &mut YeduApp, th: &YeduTheme, cx: &mut Context<
         .border_1()
         .border_color(th.popover_border)
         .shadow(th.popover_shadow())
+        .overflow_hidden()
+        .flex()
+        .flex_col()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(
             div()
                 .id("prepare-modal-scroll")
-                .max_h_full()
+                .w_full()
+                .flex_auto()
+                .min_h_0()
                 .overflow_y_scroll()
                 .p(px(22.0))
-                .child(body),
+                .child(body.w_full()),
         )
 }

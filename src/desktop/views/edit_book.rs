@@ -680,7 +680,6 @@ pub fn render(
     let body = div()
         .id("edit-book")
         .p(px(20.0))
-        .overflow_y_scroll()
         .flex()
         .flex_col()
         .gap(px(20.0))
@@ -691,6 +690,7 @@ pub fn render(
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .gap(px(22.0))
                 .child(preview(&panel, &card(&title), true, th, window, cx))
                 .child(fields),
@@ -699,6 +699,8 @@ pub fn render(
     let reading = panel.read(cx).reading;
     let footer = div()
         .flex()
+        .flex_wrap()
+        .justify_end()
         .gap(px(8.0))
         .child(
             button(

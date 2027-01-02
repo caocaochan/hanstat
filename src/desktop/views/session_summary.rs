@@ -241,8 +241,9 @@ pub fn render_session_summary_modal(
         };
 
     let mut shell = div()
-        .w(th.sz(540.0))
-        .max_w(px(580.0))
+        .w(th.sz(560.0))
+        .max_w_full()
+        .max_h_full()
         .rounded(px(16.0))
         .bg(th.base)
         .border_1()
@@ -255,6 +256,7 @@ pub fn render_session_summary_modal(
     // 1. Tinted editorial header with cover + title + time range
     shell = shell.child(
         div()
+            .flex_none()
             .w_full()
             .px(px(22.0))
             .py(px(18.0))
@@ -343,6 +345,11 @@ pub fn render_session_summary_modal(
 
     // 2. Body: hero metrics + book progress + daily context
     let mut body = div()
+        .id("session-summary-body")
+        .w_full()
+        .flex_auto()
+        .min_h_0()
+        .overflow_y_scroll()
         .px(px(22.0))
         .py(px(18.0))
         .flex()
@@ -653,6 +660,7 @@ pub fn render_session_summary_modal(
     });
     shell = shell.child(
         div()
+            .flex_none()
             .px(px(22.0))
             .py(px(14.0))
             .border_t_1()
@@ -660,9 +668,11 @@ pub fn render_session_summary_modal(
             .rounded_b(px(15.0))
             .bg(th.mantle)
             .flex()
+            .flex_wrap()
             .items_center()
             .justify_between()
-            .gap(px(10.0))
+            .gap_x(th.sz(10.0))
+            .gap_y(th.sz(8.0))
             .child(if let Some(info) = remove_info {
                 button(
                     "session-summary-remove",
@@ -679,6 +689,9 @@ pub fn render_session_summary_modal(
                 .into_any_element()
             } else {
                 div()
+                    .flex_1()
+                    .min_w(th.sz(140.0))
+                    .max_w_full()
                     .text_size(gpui::rems(11.5 / 16.0))
                     .text_color(th.muted)
                     .child(if data.is_past_session {
@@ -690,9 +703,13 @@ pub fn render_session_summary_modal(
             })
             .child(
                 div()
+                    .ml_auto()
+                    .max_w_full()
                     .flex()
+                    .flex_wrap()
                     .items_center()
-                    .gap(px(8.0))
+                    .justify_end()
+                    .gap(th.sz(8.0))
                     .child({
                         let (id, lang) = (data.book_id.clone(), data.lang);
                         button(
@@ -1123,6 +1140,7 @@ pub fn render_remove_session_confirm_modal(
 
     let footer = div()
         .flex()
+        .flex_wrap()
         .justify_end()
         .gap(px(8.0))
         .child(

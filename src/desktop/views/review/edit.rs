@@ -48,13 +48,45 @@ impl Render for CardEditor {
         }
         // Its top stays where it is while what is in it grows and shrinks.
         let free = window.viewport_size().height - th.sz(HIGH);
+        let modal_id = crate::app::ResizableModal::Active(crate::app::ActiveModal::CardEditor);
+        let (dlg, anchored_pos) = crate::views::modals::apply_modal_resize_window(
+            dialog(self, &th, window, cx),
+            modal_id,
+            &th,
+            window,
+            cx,
+        );
+        let root_app_down = window.root::<YeduApp>().flatten();
+        let root_app_click = root_app_down.clone();
         root.bg(th.scrim)
             .flex()
             .items_start()
             .justify_center()
             .p(th.sz(24.0))
             .pt((free * 0.45).max(th.sz(24.0)))
-            .child(dialog(self, &th, window, cx))
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                if let Some(app) = &root_app_down {
+                    app.update(cx, |a, _| {
+                        a.modal_scrim_down = a.modal_resize_drag.is_none();
+                    });
+                }
+            })
+            .on_click(cx.listener(move |e, _, _, cx| {
+                let allow = root_app_click
+                    .as_ref()
+                    .map(|app| app.update(cx, |a, _| std::mem::take(&mut a.modal_scrim_down)))
+                    .unwrap_or(true);
+                if allow {
+                    let sure = !e.is_new();
+                    e.leave(sure, cx);
+                }
+            }))
+            .child(
+                dlg.when_some(anchored_pos, |d, [x, y]| {
+                    d.absolute().left(th.sz(x)).top(th.sz(y))
+                })
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+            )
     }
 }
 
@@ -94,13 +126,17 @@ pub fn overlay(
         crate::motion::editorial(reduce),
         |d, t| d.opacity(t),
     );
-    let out = div()
-        .id("editor-over")
-        .occlude()
-        .absolute()
-        .inset_0()
-        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
-        .child(shown);
+    let out = crate::views::modals::bind_modal_resize_scrim(
+        div()
+            .id("editor-over")
+            .occlude()
+            .absolute()
+            .inset_0()
+            .on_scroll_wheel(|_, _, cx| cx.stop_propagation()),
+        app,
+        cx,
+    )
+    .child(shown);
     Some(out.children(buttons))
 }
 
@@ -985,12 +1021,14 @@ fn foot(e: &CardEditor, th: &YeduTheme, cx: &mut Context<CardEditor>) -> Div {
         .pt(th.sz(12.0))
         .pb(th.sz(22.0))
         .flex()
+        .flex_wrap()
         .items_center()
+        .justify_end()
         .gap(th.sz(8.0))
         .child(
             div()
                 .flex_1()
-                .min_w_0()
+                .min_w(th.sz(140.0))
                 .pr(th.sz(12.0))
                 .text_size(rems(12.5 / 16.0))
                 .text_color(th.muted)

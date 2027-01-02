@@ -214,12 +214,12 @@ impl YeduApp {
         let closed = self.active_modal;
         self.active_modal = returning_to;
         self.modal_resize_drag = None;
-        self.modal_resize_just_finished = false;
-        match closed {
-            Some(ActiveModal::Settings) => self.settings_modal.pos = None,
-            Some(ActiveModal::CardTypography) => self.typo_modal.pos = None,
-            Some(ActiveModal::Vocabulary) => self.notes.reset(),
-            _ => {}
+        self.modal_scrim_down = false;
+        if let Some(m) = closed {
+            self.reset_modal_pos(ResizableModal::Active(m));
+            if m == ActiveModal::Vocabulary {
+                self.notes.reset();
+            }
         }
         if returning_to == Some(ActiveModal::SetupWizard)
             && matches!(self.wizard.mode, crate::views::wizard::WizardMode::FirstRun)

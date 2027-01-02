@@ -328,7 +328,7 @@ fn rail(p: &ProgressState, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Statefu
         let mut inner = div().relative().flex().flex_col().child(
             div()
                 .absolute()
-                .left(px(22.))
+                .left(th.sz(22.))
                 .top_0()
                 .bottom_0()
                 .w(px(1.))
@@ -342,7 +342,7 @@ fn rail(p: &ProgressState, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Statefu
                     .id(SharedString::from(format!("pr-rail-{}", q.route)))
                     .relative()
                     .h(th.sz(32.))
-                    .pl(px(41.))
+                    .pl(th.sz(41.))
                     .flex()
                     .items_center()
                     .rounded(px(7.))
@@ -353,7 +353,7 @@ fn rail(p: &ProgressState, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Statefu
                         d.font_weight(FontWeight::MEDIUM).child(
                             div()
                                 .absolute()
-                                .left(px(19.5))
+                                .left(th.sz(19.5))
                                 .size(px(6.))
                                 .rounded_full()
                                 .bg(th.mauve),
@@ -420,7 +420,7 @@ fn rail(p: &ProgressState, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Statefu
         )
 }
 /// The rail as a list of choices, where there is no room beside the page.
-fn compact(p: &ProgressState, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
+fn compact(p: &ProgressState, th: &YeduTheme, window: &Window, cx: &mut Context<YeduApp>) -> Div {
     let here = directory::resolve(vocabulary::tab(p), p.lang);
     let mut bar = div()
         .flex()
@@ -465,15 +465,18 @@ fn compact(p: &ProgressState, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div 
             })),
     );
     if open {
+        let vp_h = f32::from(window.viewport_size().height);
+        let pop_max_h = (400.0 * th.ui_scale).min((vp_h - 150.0 * th.ui_scale).max(160.0));
         let mut list = popover_surface(th)
             .id("pr-places-list")
             .absolute()
             .top(th.sz(38.))
             .left_0()
-            .w(px(250.))
-            .max_h(px(480.))
+            .w(th.sz(250.))
+            .max_h(px(pop_max_h))
             .overflow_y_scroll()
             .occlude()
+            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
             .on_mouse_down_out(cx.listener(|a, _, _, cx| {
                 a.progress.vocab.menu.clear();
                 cx.notify()
@@ -568,7 +571,9 @@ pub fn render(app: &mut YeduApp, window: &mut Window, cx: &mut Context<YeduApp>)
             if beside {
                 d.child(rail(p, th, cx)).child(content)
             } else {
-                d.flex_col().child(compact(p, th, cx)).child(content)
+                d.flex_col()
+                    .child(compact(p, th, window, cx))
+                    .child(content)
             }
         })
 }

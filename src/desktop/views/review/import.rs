@@ -2,8 +2,8 @@
 
 use super::edit::app_theme;
 use super::parts::{
-    EDGE, behind, body, dialog, foot, head, info, kicker, list, named, option, row, rows, small,
-    switch, tick, wrong,
+    EDGE, behind_modal, body, dialog, foot, head, info, kicker, list, named, option, row, rows,
+    small, switch, tick, wrong,
 };
 use crate::components::{
     ButtonVariant, button, icon_button, pill_badge, progress_bar, segmented_item, segmented_track,
@@ -48,7 +48,15 @@ impl Render for ImportWindow {
                 cx.stop_propagation();
                 w.dropped(files.paths(), cx);
             }));
-        behind(root, shown, &th)
+        behind_modal(
+            root,
+            shown,
+            crate::app::ResizableModal::Active(crate::app::ActiveModal::CardImport),
+            &th,
+            window,
+            cx,
+            |w, cx| w.close(cx),
+        )
     }
 }
 

@@ -253,7 +253,7 @@ pub fn render(app: &mut YeduApp, window: &mut Window, cx: &mut Context<YeduApp>)
         root = root.child(enlarged(app, &picture, window, &th, cx));
     }
     if let Some(leech) = leech {
-        root = root.child(leech_sheet(&leech, &th, cx));
+        root = root.child(leech_sheet(app, &leech, window, &th, cx));
     }
     div().flex().flex_1().size_full().child(root)
 }
@@ -445,13 +445,17 @@ fn menu(
     window: &Window,
     cx: &mut Context<YeduApp>,
 ) -> Stateful<Div> {
+    let menu_max_h = (f32::from(window.viewport_size().height) - 80.0 * th.ui_scale).max(180.0);
     let mut out = popover_surface(th)
         .id("study-menu")
         .absolute()
         .top(th.sz(40.0))
         .right(px(0.0))
         .w(th.sz(260.0))
+        .max_h(px(menu_max_h))
+        .overflow_y_scroll()
         .occlude()
+        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
         .on_mouse_down_out(cx.listener(|app, _, _, cx| {
             if let Some(s) = app.review.study.as_mut() {
                 s.menu = false;
@@ -771,7 +775,8 @@ fn answers(app: &YeduApp, width: f32, th: &YeduTheme, cx: &mut Context<YeduApp>)
             .id(("study-answer", usize::from(n)))
             .flex_1()
             .min_w_0()
-            .h(th.sz(56.0))
+            .min_h(th.sz(56.0))
+            .py(th.sz(6.0))
             .px(th.sz(if stacked { 6.0 } else { 16.0 }))
             .rounded(px(12.0))
             .when(suggest_again, |d| d.border_2().border_color(tint))
@@ -1031,7 +1036,9 @@ fn curve(a: &About, th: &YeduTheme) -> Div {
 /// A card that has been forgotten many times: offer ways to help.
 /// "Show another sentence" comes in M9, "Practise writing it" in M11.
 fn leech_sheet(
+    app: &YeduApp,
     leech: &hanstat_review::study::Leech,
+    window: &Window,
     th: &YeduTheme,
     cx: &mut Context<YeduApp>,
 ) -> Stateful<Div> {
@@ -1083,19 +1090,15 @@ fn leech_sheet(
         leech.word.as_str()
     };
 
-    let sheet = div()
-        .w(th.sz(440.0))
-        .max_w_full()
-        .rounded(px(16.0))
-        .bg(th.base)
-        .border_1()
-        .border_color(th.popover_border)
-        .shadow(th.popover_shadow())
+    let sheet_inner = div()
+        .id("leech-sheet-scroll")
+        .flex_auto()
+        .min_h_0()
+        .overflow_y_scroll()
         .p(th.sz(24.0))
         .flex()
         .flex_col()
         .gap(th.sz(12.0))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(
             div()
                 .text_size(rems(19.0 / 16.0))
@@ -1199,18 +1202,59 @@ fn leech_sheet(
             .on_click(cx.listener(|app, _, _, cx| app.leech_seen(cx))),
         );
 
-    div()
-        .id("review-leech-over")
-        .absolute()
-        .size_full()
-        .occlude()
-        .bg(th.scrim)
+    let raw_sheet = div()
+        .w(th.sz(440.0))
+        .max_w_full()
+        .max_h_full()
+        .rounded(px(16.0))
+        .bg(th.base)
+        .border_1()
+        .border_color(th.popover_border)
+        .shadow(th.popover_shadow())
+        .overflow_hidden()
         .flex()
-        .items_center()
-        .justify_center()
-        .p(th.sz(24.0))
-        .on_click(cx.listener(|app, _, _, cx| app.leech_seen(cx)))
-        .child(sheet)
+        .flex_col()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(sheet_inner);
+    let (sheet, anchored_pos) = crate::views::modals::apply_modal_resize(
+        raw_sheet,
+        crate::app::ResizableModal::ReviewLeech,
+        app,
+        window,
+        th,
+        cx,
+    );
+
+    crate::views::modals::bind_modal_resize_scrim(
+        div()
+            .id("review-leech-over")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(th.scrim)
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(th.sz(24.0)),
+        app,
+        cx,
+    )
+    .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+    .on_mouse_down(
+        MouseButton::Left,
+        cx.listener(|this, _, _, _| {
+            this.modal_scrim_down = this.modal_resize_drag.is_none();
+        }),
+    )
+    .on_click(cx.listener(|app, _, _, cx| {
+        if std::mem::take(&mut app.modal_scrim_down) {
+            app.reset_modal_pos(crate::app::ResizableModal::ReviewLeech);
+            app.leech_seen(cx);
+        }
+    }))
+    .child(sheet.when_some(anchored_pos, |d, [x, y]| {
+        d.absolute().left(th.sz(x)).top(th.sz(y))
+    }))
 }
 
 /// A picture of a card over everything else.
@@ -1238,13 +1282,14 @@ fn enlarged(
     div()
         .id("review-enlarged")
         .absolute()
-        .size_full()
+        .inset_0()
         .occlude()
         .bg(th.scrim)
         .flex()
         .items_center()
         .justify_center()
         .cursor(CursorStyle::PointingHand)
+        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
         .on_click(cx.listener(|app, _, _, cx| {
             if let Some(s) = app.review.study.as_mut() {
                 s.large = None;

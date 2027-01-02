@@ -741,7 +741,7 @@ impl Guide {
             .min_h_0()
             .when(!narrow || index, |d| d.child(rail))
             .when(!index, |d| d.child(content.child(list)));
-        let frame = modal_frame(
+        let raw_frame = modal_frame(
             850.,
             Some(742.),
             "Icons & buttons",
@@ -750,22 +750,50 @@ impl Guide {
             body.into_any_element(),
             None,
             &th,
+        );
+        let (frame, anchored_pos) = crate::views::modals::apply_modal_resize(
+            raw_frame,
+            crate::app::ResizableModal::ControlGuide,
+            app,
+            win,
+            &th,
+            cx,
+        );
+        let frame = frame
+            .when_some(anchored_pos, |d, [x, y]| {
+                d.absolute().left(th.sz(x)).top(th.sz(y))
+            })
+            .id("guide-frame")
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(|_, _, cx| cx.stop_propagation());
+        crate::views::modals::bind_modal_resize_scrim(
+            div()
+                .id("guide-overlay")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .bg(th.scrim)
+                .flex()
+                .items_center()
+                .justify_center()
+                .p(th.sz(if narrow { 6. } else { 18. })),
+            app,
+            cx,
         )
-        .id("guide-frame")
-        .on_click(|_, _, cx| cx.stop_propagation());
-        div()
-            .id("guide-overlay")
-            .absolute()
-            .inset_0()
-            .occlude()
-            .bg(th.scrim)
-            .flex()
-            .items_center()
-            .justify_center()
-            .p(th.sz(if narrow { 6. } else { 18. }))
-            .on_click(cx.listener(|app, _, win, cx| app.close_guide(win, cx)))
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
-            .child(crate::views::web::lies_above(app, 0.))
-            .child(frame)
+        .on_mouse_down(
+            gpui::MouseButton::Left,
+            cx.listener(|this, _, _, _| {
+                this.modal_scrim_down = this.modal_resize_drag.is_none();
+            }),
+        )
+        .on_click(cx.listener(|app, _, win, cx| {
+            if std::mem::take(&mut app.modal_scrim_down) {
+                app.reset_modal_pos(crate::app::ResizableModal::ControlGuide);
+                app.close_guide(win, cx);
+            }
+        }))
+        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .child(crate::views::web::lies_above(app, 0.))
+        .child(frame)
     }
 }

@@ -14,8 +14,8 @@ use crate::views::reader::{bar_button, title_drag, window_buttons};
 use gpui::{
     Animation, AnimationExt, AnyElement, Bounds, ContentMask, Context, CursorStyle, Decorations,
     Div, FontWeight, HitboxBehavior, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
-    RenderImage, ScrollWheelEvent, SharedString, Window, canvas, div, fill, point, prelude::*, px,
-    size,
+    RenderImage, ScrollWheelEvent, SharedString, Stateful, Window, canvas, div, fill, point,
+    prelude::*, px, size,
 };
 use hanstat::anki::Status;
 use hanstat::ocr::OcrError;
@@ -913,7 +913,7 @@ fn render_bottom(
 
 // ------------------------------------------------------------------ menus
 
-pub fn menu_place(right: f32, th: &YeduTheme, window: &Window) -> Div {
+pub fn menu_place(right: f32, th: &YeduTheme, window: &Window) -> Stateful<Div> {
     let caption = if window.is_fullscreen() {
         0.0
     } else if cfg!(windows) || cfg!(target_os = "linux") {
@@ -921,11 +921,22 @@ pub fn menu_place(right: f32, th: &YeduTheme, window: &Window) -> Div {
     } else {
         0.0
     };
+    let vp = window.viewport_size();
+    let vp_w = f32::from(vp.width);
+    let vp_h = f32::from(vp.height);
+    let desired_r = f32::from(th.sz(right + caption));
+    let clamped_r = desired_r.min((vp_w - 260.0 * th.ui_scale).max(14.0));
+    let max_h = (vp_h - f32::from(th.sz(BAR + 20.0))).max(180.0);
     popover_surface(th)
+        .id("comic-menu-popover")
         .occlude()
         .absolute()
         .top(th.sz(BAR + 6.0))
-        .right(th.sz(right + caption))
+        .right(px(clamped_r))
+        .max_w(px((vp_w - 28.0).max(200.0)))
+        .max_h(px(max_h))
+        .overflow_y_scroll()
+        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
@@ -934,7 +945,7 @@ fn render_languages(
     th: &YeduTheme,
     window: &Window,
     cx: &mut Context<YeduApp>,
-) -> Div {
+) -> Stateful<Div> {
     let now = app.comic.as_ref().map(|c| c.lang);
     let mut menu = menu_place(150.0, th, window).flex().flex_col();
     for lang in Lang::ALL {
@@ -977,9 +988,9 @@ fn render_view_menu(
     th: &YeduTheme,
     window: &Window,
     cx: &mut Context<YeduApp>,
-) -> Div {
+) -> Stateful<Div> {
     let Some(c) = app.comic.as_ref() else {
-        return div();
+        return div().id("comic-view-empty");
     };
     let mut pages = segmented_track(th);
     for (id, label, mode) in [
@@ -1170,6 +1181,7 @@ pub fn offer_card(
         div()
             .occlude()
             .w(th.sz(440.0))
+            .max_w_full()
             .p(th.sz(16.0))
             .rounded(px(14.0))
             .bg(rth.bar())

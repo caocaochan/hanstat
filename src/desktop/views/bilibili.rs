@@ -229,7 +229,7 @@ pub fn render(app: &mut YeduApp, window: &mut Window, cx: &mut Context<YeduApp>)
                 ),
         )
         .child(mark_word(app_entity, &rth))
-        .children(render_account(app, &th, cx))
+        .children(render_account(app, cut.left, &th, cx))
 }
 
 /// The word that is looked up, under its popup.
@@ -368,12 +368,14 @@ fn render_header(
     }
     let bar = div()
         .flex()
+        .flex_wrap()
         .items_center()
         .gap(px(20.0))
         .child(left)
         .child(right);
     let mut tabs = div()
         .flex()
+        .flex_wrap()
         .gap(px(6.0))
         .border_b_1()
         .border_color(th.hairline);
@@ -444,13 +446,18 @@ fn render_note(th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
     )
 }
 
-fn render_account(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Option<Div> {
+fn render_account(
+    app: &YeduApp,
+    right_inset: f32,
+    th: &YeduTheme,
+    cx: &mut Context<YeduApp>,
+) -> Option<Div> {
     let panel = app.bili.panel?;
     let mut menu = popover_surface(th)
         .occlude()
         .absolute()
         .top(th.sz(64.0))
-        .right(px(SIDE))
+        .right(px(right_inset.max(SIDE)))
         .flex()
         .flex_col()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
@@ -794,8 +801,8 @@ fn cards_row(
                             .absolute()
                             .top(px(8.0))
                             .left(px(8.0))
-                            .min_w(px(24.0))
-                            .h(px(24.0))
+                            .min_w(th.sz(24.0))
+                            .h(th.sz(24.0))
                             .px(px(6.0))
                             .rounded(px(7.0))
                             .bg(gpui::hsla(0.63, 0.35, 0.10, 0.82))
@@ -2282,7 +2289,7 @@ fn render_languages(
     th: &YeduTheme,
     window: &Window,
     cx: &mut Context<YeduApp>,
-) -> Div {
+) -> Stateful<Div> {
     let now = app.web.page.as_ref().map(|p| p.lang);
     let mut menu = menu_place(150.0, th, window).flex().flex_col();
     for lang in Lang::ALL {
@@ -2317,7 +2324,7 @@ fn render_chapter_list(
     th: &YeduTheme,
     window: &Window,
     cx: &mut Context<YeduApp>,
-) -> Div {
+) -> Stateful<Div> {
     let menu = menu_place(8.0, th, window)
         .w(th.sz(300.0))
         .flex()
@@ -2386,7 +2393,7 @@ fn render_settings(
     th: &YeduTheme,
     window: &Window,
     cx: &mut Context<YeduApp>,
-) -> Div {
+) -> Stateful<Div> {
     let mut menu = menu_place(8.0, th, window)
         .p(th.sz(14.0))
         .flex()

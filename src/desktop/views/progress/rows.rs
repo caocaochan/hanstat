@@ -529,7 +529,7 @@ fn calendar(
             } else {
                 ""
             };
-            small(lbl).h(px(SIDE)).flex().items_center()
+            small(lbl).h(th.sz(SIDE)).flex().items_center()
         })
         .collect::<Vec<_>>();
     let mut scale = row().gap(px(6.));
@@ -598,7 +598,7 @@ fn cells(
         let v = c["v"].as_f64();
         let d = div()
             .id(SharedString::from(format!("v-cell-{i}-{j}")))
-            .size(px(side))
+            .size(th.sz(side))
             .flex_none()
             .rounded(px(4.))
             .flex()

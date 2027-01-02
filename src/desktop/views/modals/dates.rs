@@ -103,6 +103,8 @@ pub(super) fn render_reading_dates(
         });
 
     let footer = div()
+        .w_full()
+        .min_w_0()
         .flex()
         .flex_wrap()
         .gap(px(8.0))
@@ -308,6 +310,7 @@ pub(super) fn render_reset_book_confirm_modal(
 
     let footer = div()
         .flex()
+        .flex_wrap()
         .justify_end()
         .gap(px(8.0))
         .child(

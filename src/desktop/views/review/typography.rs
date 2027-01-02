@@ -1034,7 +1034,7 @@ fn font_picker_list(
 
     let mut list = div()
         .id("typo-font-scroll")
-        .max_h(px(210.0))
+        .max_h(th.sz(210.0))
         .overflow_y_scroll()
         .p(px(4.0))
         .rounded(px(8.0))
@@ -1446,6 +1446,7 @@ pub fn render_study_popover(
             .border_t_1()
             .border_color(th.hairline)
             .flex()
+            .flex_wrap()
             .items_center()
             .justify_between()
             .gap(px(8.0))
@@ -1486,6 +1487,7 @@ pub fn render_study_popover(
             .border_t_1()
             .border_color(th.hairline)
             .flex()
+            .flex_wrap()
             .items_center()
             .justify_between()
             .gap(px(6.0))
@@ -1533,6 +1535,9 @@ pub fn render_study_popover(
         .top(th.sz(54.0))
         .right(px(16.0))
         .w(th.sz(368.0))
+        .max_w(px(
+            (f32::from(window.viewport_size().width) - 32.0).max(240.0)
+        ))
         .max_h(px(max_h))
         .overflow_y_scroll()
         .p(px(14.0))
@@ -1629,11 +1634,11 @@ fn ensure_preview_card(
     }
 
     let modal_w = app.modal_size(
-        crate::app::ResizableModal::CardTypography,
+        crate::app::ResizableModal::CARD_TYPOGRAPHY,
         window,
         app.theme().ui_scale,
     )[0];
-    let preview_w = (modal_w - 356.0 - 16.0 - 36.0 - 28.0).clamp(320.0, 760.0);
+    let preview_w = (modal_w - 356.0 - 16.0 - 36.0 - 28.0).clamp(220.0, 760.0);
 
     if let Some(card) = app.review.typo_ui.preview_card.clone() {
         let drawn = need_new_card.then(|| Arc::new(sample_card(script)));
@@ -1789,7 +1794,7 @@ pub fn render_modal(
                 .top(th.sz(34.0))
                 .left_0()
                 .w(th.sz(290.0))
-                .max_h(px(260.0))
+                .max_h(th.sz(260.0))
                 .overflow_y_scroll()
                 .occlude()
                 .on_mouse_down_out(cx.listener(|app, _, _, cx| {
@@ -2129,12 +2134,13 @@ pub fn render_modal(
     let footer = div()
         .w_full()
         .flex()
+        .flex_wrap()
         .items_center()
         .justify_between()
         .gap(px(8.0))
         .child(if let Some(did) = deck_scope {
             let has = app.review.typography.has_deck_override(did);
-            div().flex().items_center().gap(px(8.0)).child(
+            div().flex().flex_wrap().items_center().gap(px(8.0)).child(
                 button(
                     "typo-modal-clear-deck",
                     "Clear deck overrides",
@@ -2155,6 +2161,7 @@ pub fn render_modal(
             let modified = app.review.typography.is_script_modified(script);
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap(px(8.0))
                 .child(
@@ -2222,7 +2229,7 @@ pub fn render_modal(
         .into_any_element();
 
     let [modal_w, modal_h] = app.modal_size(
-        crate::app::ResizableModal::CardTypography,
+        crate::app::ResizableModal::CARD_TYPOGRAPHY,
         window,
         th.ui_scale,
     );

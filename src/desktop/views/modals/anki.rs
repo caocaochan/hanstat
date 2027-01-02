@@ -1632,7 +1632,7 @@ pub(super) fn render_anki_card_preview_modal(
                     d.child(
                         gpui::img(picture)
                             .max_w_full()
-                            .h(px(180.0))
+                            .h(th.sz(180.0))
                             .object_fit(gpui::ObjectFit::Contain),
                     )
                 }),
@@ -1646,9 +1646,7 @@ pub(super) fn render_anki_card_preview_modal(
     };
 
     let body = div()
-        .id("anki-prev-scroll")
-        .max_h(px(460.0))
-        .overflow_y_scroll()
+        .p(px(20.0))
         .flex()
         .flex_col()
         .gap(px(12.0))
@@ -1769,6 +1767,7 @@ pub(super) fn render_anki_card_preview_modal(
     let blocked = prev.submitting || (prev.duplicate_status == Some(true) && !prev.force_add);
     let footer = div()
         .flex()
+        .flex_wrap()
         .items_center()
         .justify_end()
         .gap(px(8.0))

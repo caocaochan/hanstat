@@ -1095,7 +1095,8 @@ fn render_review_storage_card(
                     .gap(px(8.0))
                     .child(
                         div()
-                            .w(px(220.0))
+                            .w(th.sz(220.0))
+                            .max_w_full()
                             .child(crate::components::text_input(inp, th, window, cx)),
                     )
                     .child(

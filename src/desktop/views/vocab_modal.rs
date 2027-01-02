@@ -390,6 +390,7 @@ pub fn render_vocab_modal(
     rail = rail.child(
         div()
             .id("vocab-progress")
+            .overflow_hidden()
             .flex()
             .items_center()
             .gap(px(8.0))
@@ -405,7 +406,7 @@ pub fn render_vocab_modal(
             .font_weight(FontWeight::MEDIUM)
             .text_color(th.mauve_ink)
             .child(icon(Icon::WordHistory, 14.5, false, th.mauve_ink))
-            .child("History")
+            .child(div().flex_1().min_w_0().truncate().child("History"))
             .on_click(cx.listener(move |app, _, win, cx| {
                 app.close_active_modal(Some(win), cx);
                 crate::views::progress::vocabulary::open(app, lang, None, cx);
