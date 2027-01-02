@@ -571,6 +571,8 @@ pub fn dictionary_forms<'a>(lang: Lang, words: impl IntoIterator<Item = &'a str>
                     .get_or_insert_with(|| crate::korean::Analyzer::shared(&[]).ok())
                     .as_ref()
                 else {
+                    // Kiwi not installed: resolve conservatively without caching under Kiwi.
+                    out.extend(hanstat_reading_core::knowledge::korean_fallback_lemmas(w));
                     continue;
                 };
                 let Ok(tokens) = kiwi.analyze(w) else {

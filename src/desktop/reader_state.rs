@@ -1198,6 +1198,7 @@ pub fn word_marks(
                 knowledge,
                 &names,
                 true,
+                match_forms,
                 should_show,
             )
         }

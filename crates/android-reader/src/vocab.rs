@@ -640,13 +640,27 @@ fn dictionary_forms<'a>(lang: Lang, words: impl Iterator<Item = &'a str>) -> Vec
             }
             !known
         });
-        if !new.is_empty()
-            && let Some(morphology) = crate::korean::morphology()
-            && let Ok(tokens) = crate::korean::analyzer(morphology, &[])(&new)
-        {
-            for (w, t) in new.into_iter().zip(tokens) {
-                let form = hanstat_analysis::korean::dictionary_form(&w, &t);
-                cache.insert(w, form);
+        if !new.is_empty() {
+            if let Some(morphology) = crate::korean::morphology()
+                && let Ok(tokens) = crate::korean::analyzer(morphology, &[])(&new)
+            {
+                for (w, t) in new.into_iter().zip(tokens) {
+                    let form = hanstat_analysis::korean::dictionary_form(&w, &t);
+                    cache.insert(w, form);
+                }
+            } else {
+                // Kiwi is absent (e.g. E-Ink build): resolve saved inflected forms
+                // conservatively without poisoning the Kiwi cache if Kiwi loads later.
+                let mut out: Vec<String> = words
+                    .iter()
+                    .filter_map(|w| cache.get(*w)?.clone())
+                    .collect();
+                for w in &words {
+                    if !cache.contains_key(*w) {
+                        out.extend(knowledge::korean_fallback_lemmas(w));
+                    }
+                }
+                return out;
             }
         }
     } else if !new.is_empty()
@@ -1186,18 +1200,20 @@ impl VocabMatcher {
     }
 
     /// [`Self::status_of`] for a word taken from running text: a Korean
-    /// word Kiwi did not cut (no model loaded) is matched with its
-    /// particles cut off too.
+    /// word Kiwi did not cut (no model loaded) is matched with particles,
+    /// plural `-들`, copula, and (when `match_word_forms` is on) deinflection.
     pub(crate) fn status_in_text(&self, word: &str, lang: Lang) -> WordKnowledgeStatus {
         if lang.is_ko() && !word.is_empty() && crate::korean::morphology().is_none() {
-            return self.tables[Lang::Ko].word_form(word).into();
+            return self.tables[Lang::Ko]
+                .word_form_matching(word, self.match_word_forms)
+                .into();
         }
         self.status_of(word, lang)
     }
 
-    /// Status lookup for book analysis / shelf summaries: uses particle-stripping
-    /// (`word_form`) ONLY when a Korean book was analyzed with `KoreanFallback`
-    /// (never for Kiwi-lemmatized analyses, whether local or synced).
+    /// Status lookup for book analysis / shelf summaries: uses fallback form
+    /// matching (`word_form_matching`) ONLY when a Korean book was analyzed with
+    /// `KoreanFallback` (never for Kiwi-lemmatized analyses, whether local or synced).
     pub(crate) fn status_for_analysis(
         &self,
         word: &str,
@@ -1205,7 +1221,9 @@ impl VocabMatcher {
         korean_fallback: bool,
     ) -> WordKnowledgeStatus {
         if lang.is_ko() && korean_fallback && !word.is_empty() {
-            return self.tables[Lang::Ko].word_form(word).into();
+            return self.tables[Lang::Ko]
+                .word_form_matching(word, self.match_word_forms)
+                .into();
         }
         self.status_of(word, lang)
     }
@@ -1340,6 +1358,7 @@ impl VocabMatcher {
             &self.tables[Lang::Ko],
             &self.names[Lang::Ko],
             false,
+            self.match_word_forms,
             |st| highlight_code(mode, st.into()).is_some(),
         );
         out.extend(
@@ -1624,10 +1643,15 @@ pub(crate) fn anki_words(per_lang: &PerLang<LangVocabInput>) -> Arc<AnkiWords> {
             }
             None => {
                 for (text, st) in &ko_cut {
-                    let runs = text
+                    for w in text
                         .split(|c: char| !is_hangul_syllable(c))
-                        .filter(|w| !w.is_empty());
-                    out[Lang::Ko].extend(runs.map(|w| (w.to_owned(), *st)));
+                        .filter(|w| !w.is_empty())
+                    {
+                        out[Lang::Ko].push((w.to_owned(), *st));
+                        for lemma in knowledge::korean_fallback_lemmas(w) {
+                            out[Lang::Ko].push((lemma, *st));
+                        }
+                    }
                 }
             }
         }
@@ -2888,12 +2912,29 @@ mod tests {
 
     #[test]
     fn vocab_matcher_highlights_korean_and_strips_particles() {
-        let matcher = VocabMatcher::new(empty_input());
+        let mut input = empty_input();
+        input.per_lang.push(LangVocabInput {
+            lang: "ko".into(),
+            // Synced desktop Kiwi mature lemmas + user-marked lemma.
+            synced_anki_mature: vec!["먹다".into(), "사람".into(), "학교".into()],
+            // Local AnkiDroid mature cards written in polite/inflected form (without Kiwi).
+            anki_mature: vec!["추워요".into(), "기분이 좋다".into()],
+            marked_known: vec!["보다".into(), "집".into()],
+            ..Default::default()
+        });
+        let matcher = VocabMatcher::new(input);
         // 가게 is in Korean level 1; 가게에서 should match without Kiwi.
         assert!(matcher.is_known("가게에서".to_owned(), "ko".into()));
         assert!(!matcher.is_known("등대에서".to_owned(), "ko".into()));
-        let spans = matcher.highlight_chapter("가게에서 등대를 보았다.".to_owned(), "ko".into(), 1);
-        assert!(!spans.is_empty());
+        // Mature Anki & newly marked-known lemmas match conjugated/particle forms without Kiwi.
+        let text = "가게에서 등대를 보았다. 학교에 사람들이 먹었다. 집도 추워서 기분도 좋았다.";
+        let spans = matcher.highlight_chapter(text.to_owned(), "ko".into(), 1);
+        let u16: Vec<u16> = text.encode_utf16().collect();
+        let marked: Vec<String> = spans
+            .iter()
+            .map(|s| String::from_utf16_lossy(&u16[s.start as usize..s.end as usize]))
+            .collect();
+        assert_eq!(marked, vec!["등대를"]);
     }
 
     #[test]

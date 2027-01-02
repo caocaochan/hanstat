@@ -463,46 +463,82 @@ fn korean_form_status(
     st
 }
 
-/// Korean highlights without Kiwi: contiguous Hangul/Hanja runs, a noun's
-/// particles cut off ([`Knowledge::word_form`]).
+/// Korean highlights without Kiwi: contiguous Hangul/Hanja runs matched via
+/// [`Knowledge::word_form_matching`] (particles, plural `-들`, copula, and
+/// predicate deinflection when `match_forms` is on). Caches status per unique
+/// eojeol across the chapter.
 pub fn highlight_korean_fallback(
     text: &str,
     knowledge: &Knowledge,
     names: &Names,
     include_hanja: bool,
+    match_forms: bool,
     show: impl Fn(Status) -> bool,
 ) -> Vec<HighlightMark> {
     let mut out = Vec::new();
+    let mut cache: HashMap<&str, Option<Status>> = HashMap::new();
     let is_w = |c: char| is_hangul_syllable(c) || (include_hanja && is_han(c));
     let mut start: Option<usize> = None;
     for (bi, ch) in text.char_indices() {
         if is_w(ch) {
             start.get_or_insert(bi);
         } else if let Some(s0) = start.take() {
-            push_korean_fallback_word(text, s0, bi, knowledge, names, &show, &mut out);
+            push_korean_fallback_word(
+                text,
+                s0,
+                bi,
+                knowledge,
+                names,
+                match_forms,
+                &mut cache,
+                &show,
+                &mut out,
+            );
         }
     }
     if let Some(s0) = start {
-        push_korean_fallback_word(text, s0, text.len(), knowledge, names, &show, &mut out);
+        push_korean_fallback_word(
+            text,
+            s0,
+            text.len(),
+            knowledge,
+            names,
+            match_forms,
+            &mut cache,
+            &show,
+            &mut out,
+        );
     }
     out
 }
 
-fn push_korean_fallback_word(
-    text: &str,
+#[allow(clippy::too_many_arguments)]
+fn push_korean_fallback_word<'a>(
+    text: &'a str,
     start: usize,
     end: usize,
     knowledge: &Knowledge,
     names: &Names,
+    match_forms: bool,
+    cache: &mut HashMap<&'a str, Option<Status>>,
     show: &impl Fn(Status) -> bool,
     out: &mut Vec<HighlightMark>,
 ) {
     let word = &text[start..end];
-    if word.is_empty() || names.is_name(word) {
+    if word.is_empty() {
         return;
     }
-    let st = knowledge.word_form(word);
-    if show(st) && end > start {
+    let st = *cache.entry(word).or_insert_with(|| {
+        if names.is_korean_name_form(word) {
+            None
+        } else {
+            Some(knowledge.word_form_matching(word, match_forms))
+        }
+    });
+    if let Some(st) = st
+        && show(st)
+        && end > start
+    {
         out.push(HighlightMark {
             start,
             end,
@@ -920,14 +956,23 @@ mod tests {
     }
 
     #[test]
-    fn korean_fallback_strips_particles() {
+    fn korean_fallback_strips_particles_deinflects_and_skips_names() {
         let mut k = Knowledge::new(false);
-        k.add_listed(["학교"]);
-        let text = "학교에서 밥을";
-        let with_forms =
-            highlight_korean_fallback(text, &k, &Names::default(), false, |s| !s.is_known());
-        let words: Vec<&str> = with_forms.iter().map(|m| &text[m.start..m.end]).collect();
-        assert_eq!(words, vec!["밥을"]);
+        k.add("학교", Status::Mature);
+        k.add("먹다", Status::Mature);
+        k.add_listed(["사람", "학생", "춥다"]);
+        let names = Names::new(["민지"], false);
+        let text = "민지가 학교에 갔고 사람들이 밥을 먹었다. 학생이었다. 추워서.";
+
+        let marks = highlight_korean_fallback(text, &k, &names, false, true, |s| !s.is_known());
+        let words: Vec<&str> = marks.iter().map(|m| &text[m.start..m.end]).collect();
+        assert_eq!(words, vec!["갔고", "밥을"]);
+
+        // With match_forms off, conjugated verbs (먹었다, 추워서) are highlighted,
+        // while noun particles/plurals/copula (학교에, 사람들이, 학생이었다) still match.
+        let apart = highlight_korean_fallback(text, &k, &names, false, false, |s| !s.is_known());
+        let apart_words: Vec<&str> = apart.iter().map(|m| &text[m.start..m.end]).collect();
+        assert_eq!(apart_words, vec!["갔고", "밥을", "먹었다", "추워서"]);
     }
 
     #[test]

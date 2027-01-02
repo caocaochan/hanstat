@@ -150,15 +150,127 @@ impl Knowledge {
     }
 
     /// [`Knowledge::word`] for a Korean word as written in running text
-    /// (학교에서), not a dictionary form: the best of the word itself and
-    /// the word with a common particle cut off. Only for text no Kiwi cut
-    /// (Android without its model); a Kiwi lemma must use `word`, because
-    /// cutting 이 or 가 off a lemma (고양이) finds a wrong word.
+    /// (`학교에서`, `먹었다`, `사람들이`, `학생이었다`), not a dictionary form.
+    ///
+    /// Used when Kiwi is not available (such as the E-Ink build) or for books
+    /// analyzed without Kiwi; a Kiwi lemma must use [`Self::word`], because
+    /// stripping particles or endings off a lemma (`고양이`, `가게`) can hit
+    /// an unrelated word.
     pub fn word_form(&self, w: &str) -> Status {
-        let mut best = self.word(w);
-        for stem in korean_particle_stems(w) {
-            best = best.max(self.word(stem));
+        self.word_form_matching(w, true)
+    }
+
+    /// Like [`Self::word_form`], respecting `match_word_forms`: when `false`,
+    /// inflected verbs and adjectives are judged on their own surface form
+    /// (`먹었다` does not match `먹다`), while noun particles, plural `-들`,
+    /// and copula forms (`학교에`, `사람들이`, `학생이었다`) still resolve to
+    /// their noun, matching Kiwi's `highlight_korean_morphemes`.
+    pub fn word_form_matching(&self, w: &str, match_word_forms: bool) -> Status {
+        if self.words.is_empty() || w.is_empty() {
+            return Status::NotInAnki;
         }
+        let exact = self.word(w);
+        if exact != Status::NotInAnki {
+            return exact;
+        }
+        // A dictionary verb/adjective headword already in the curriculum (e.g.
+        // 가지다, 배우다, 사라지다) is its own lemma, never an inflected form of
+        // a shorter word (가다 + -아/어지다, 배우 + 다).
+        if w.ends_with('다')
+            && crate::vocab::word_level(crate::vocab::Curriculum::Korean, w).is_some()
+        {
+            return Status::NotInAnki;
+        }
+
+        let mut best = Status::NotInAnki;
+        let check = |best: &mut Status, candidate: &str| {
+            let st = self.word(candidate);
+            if st > *best {
+                *best = st;
+            }
+        };
+
+        // 1. Plural -들 on bare noun (사람들 → 사람).
+        if let Some(base) = strip_korean_plural(w) {
+            check(&mut best, base);
+        }
+
+        // 2. Noun particles (with batchim guards) and plural -들 before them
+        //    (학교에 → 학교, 사람들이 → 사람들 / 사람, 학교에서요 → 학교).
+        for stem in korean_particle_stems(w) {
+            check(&mut best, stem);
+            if let Some(base) = strip_korean_plural(stem) {
+                check(&mut best, base);
+            }
+            if best == Status::Mature {
+                return best;
+            }
+        }
+
+        // 3. Polite -요 or dropped-이 copula -다 on multi-syllable nouns
+        //    (친구요 → 친구, 친구다 → 친구), skipping dictionary headwords
+        //    like 배우다 / 가지다 / 가요 so verbs don't match shorter nouns.
+        if crate::vocab::word_level(crate::vocab::Curriculum::Korean, w).is_none() {
+            if let Some(stem) = w
+                .strip_suffix('요')
+                .filter(|s| crate::hangul::syllables(s) >= 2)
+            {
+                check(&mut best, stem);
+                if let Some(base) = strip_korean_plural(stem) {
+                    check(&mut best, base);
+                }
+            }
+            if let Some(stem) = w.strip_suffix('다').filter(|s| {
+                crate::hangul::syllables(s) >= 2
+                    && s.chars().last().and_then(final_consonant) == Some(0)
+            }) {
+                check(&mut best, stem);
+                if let Some(base) = strip_korean_plural(stem) {
+                    check(&mut best, base);
+                }
+            }
+        }
+
+        // 4. Unambiguous pronoun contractions (난 → 나, 우린 → 우리, 그걸 → 그것/그거).
+        for &(surface, targets) in &KOREAN_PRONOUN_CONTRACTIONS {
+            if w == surface {
+                for &target in targets {
+                    check(&mut best, target);
+                }
+                break;
+            }
+        }
+        if best == Status::Mature {
+            return best;
+        }
+
+        // 5. Korean predicate deinflection (먹었다 → 먹다, 추워서 → 춥다) and
+        //    conjugated copula forms (학생이었다 → 학생, 친구였다 → 친구).
+        if w.chars().all(crate::hangul::is_syllable) {
+            for cand in crate::ko::deinflect(w) {
+                if cand.kind != crate::ko::CandidateKind::Normal {
+                    continue;
+                }
+                if match_word_forms
+                    && cand.cls & (crate::ko::class::V | crate::ko::class::A | crate::ko::class::I)
+                        != 0
+                {
+                    check(&mut best, &cand.text);
+                }
+                if cand.cls & crate::ko::class::I != 0
+                    && let Some(stem) = korean_copula_noun(w, &cand.text)
+                {
+                    check(&mut best, stem);
+                    if let Some(base) = strip_korean_plural(stem) {
+                        check(&mut best, base);
+                    }
+                }
+                if best == Status::Mature {
+                    return best;
+                }
+            }
+        }
+
         best
     }
 
@@ -170,45 +282,437 @@ impl Knowledge {
     }
 }
 
-/// Whether `s` is only a particle, or 이다 after a noun.
-pub fn is_korean_particle(s: &str) -> bool {
-    s == "이다" || KOREAN_PARTICLES.contains(&s)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Batchim {
+    Any,
+    /// Preceding Hangul syllable must have a final consonant (batchim).
+    Consonant,
+    /// Preceding Hangul syllable must have a final consonant other than ㄹ (`으로`).
+    ConsonantNoL,
+    /// Preceding Hangul syllable must end in a vowel (no batchim).
+    Vowel,
+    /// Preceding Hangul syllable must end in a vowel or ㄹ (`로`).
+    VowelOrL,
 }
 
-/// Particles and endings [`Knowledge::word_form`] cuts off, longest first.
-const KOREAN_PARTICLES: [&str; 24] = [
-    "에서는",
-    "에서도",
-    "으로는",
-    "으로도",
-    "에게는",
-    "에게도",
-    "부터는",
-    "까지는",
-    "에서",
-    "으로",
-    "에게",
-    "한테",
-    "부터",
-    "까지",
-    "처럼",
-    "보다",
-    "하고",
-    "은",
-    "는",
-    "이",
-    "가",
-    "을",
-    "를",
-    "의",
+fn final_consonant(c: char) -> Option<u32> {
+    if !crate::hangul::is_syllable(c) {
+        return None;
+    }
+    Some((c as u32 - 0xAC00) % 28)
+}
+
+fn batchim_ok(stem: &str, rule: Batchim) -> bool {
+    if rule == Batchim::Any {
+        return true;
+    }
+    let Some(t) = stem.chars().last().and_then(final_consonant) else {
+        return true;
+    };
+    match rule {
+        Batchim::Any => true,
+        Batchim::Consonant => t > 0,
+        Batchim::ConsonantNoL => t > 0 && t != 8,
+        Batchim::Vowel => t == 0,
+        Batchim::VowelOrL => t == 0 || t == 8,
+    }
+}
+
+fn strip_korean_plural(stem: &str) -> Option<&str> {
+    if stem == "아들" {
+        return None;
+    }
+    stem.strip_suffix('들').filter(|b| !b.is_empty())
+}
+
+/// Strip `이다` from a `ko::deinflect` copula candidate when the original
+/// surface `word` phonologically allows `noun + 이다` (after a consonant
+/// stem, `word` must keep `이` — `'이'..='잏'` — so consonant-stem verbs
+/// like `죽였다` / `먹였다` never strip to `죽` / `먹`).
+fn korean_copula_noun<'a>(word: &str, candidate: &'a str) -> Option<&'a str> {
+    let stem = candidate.strip_suffix("이다").filter(|s| !s.is_empty())?;
+    if stem
+        .chars()
+        .last()
+        .and_then(final_consonant)
+        .is_some_and(|t| t > 0)
+    {
+        let rest = word.strip_prefix(stem)?;
+        let next = rest.chars().next()?;
+        if !('이'..='잏').contains(&next) {
+            return None;
+        }
+    }
+    Some(stem)
+}
+
+/// Whether `s` is only a particle, or 이다 after a noun.
+pub fn is_korean_particle(s: &str) -> bool {
+    s == "이다" || KOREAN_PARTICLES.iter().any(|&(p, _)| p == s)
+}
+
+/// Particles and noun endings [`Knowledge::word_form`] cuts off, longest first,
+/// with phonological batchim constraints on the preceding Hangul syllable.
+#[rustfmt::skip]
+const KOREAN_PARTICLES: &[(&str, Batchim)] = &[
+    // 4-syllable compound particles
+    ("에서부터", Batchim::Any),
+    ("에서까지", Batchim::Any),
+    ("에서조차", Batchim::Any),
+    ("에게서는", Batchim::Any),
+    ("에게서도", Batchim::Any),
+    ("한테서는", Batchim::Any),
+    ("한테서도", Batchim::Any),
+    ("으로부터", Batchim::ConsonantNoL),
+    ("으로까지", Batchim::ConsonantNoL),
+    ("으로서는", Batchim::ConsonantNoL),
+    ("으로서도", Batchim::ConsonantNoL),
+    ("만이라도", Batchim::Any),
+    ("이야말로", Batchim::Consonant),
+    ("뿐이었다", Batchim::Any),
+    // 3-syllable particles & compounds
+    ("에서는", Batchim::Any),
+    ("에서도", Batchim::Any),
+    ("에서만", Batchim::Any),
+    ("에서의", Batchim::Any),
+    ("에서요", Batchim::Any),
+    ("에까지", Batchim::Any),
+    ("에부터", Batchim::Any),
+    ("으로는", Batchim::ConsonantNoL),
+    ("으로도", Batchim::ConsonantNoL),
+    ("으로만", Batchim::ConsonantNoL),
+    ("으로의", Batchim::ConsonantNoL),
+    ("으로요", Batchim::ConsonantNoL),
+    ("으로서", Batchim::ConsonantNoL),
+    ("으로써", Batchim::ConsonantNoL),
+    ("로부터", Batchim::VowelOrL),
+    ("로까지", Batchim::VowelOrL),
+    ("로서는", Batchim::VowelOrL),
+    ("로서도", Batchim::VowelOrL),
+    ("에게는", Batchim::Any),
+    ("에게도", Batchim::Any),
+    ("에게만", Batchim::Any),
+    ("에게의", Batchim::Any),
+    ("에게요", Batchim::Any),
+    ("에게서", Batchim::Any),
+    ("한테는", Batchim::Any),
+    ("한테도", Batchim::Any),
+    ("한테만", Batchim::Any),
+    ("한테의", Batchim::Any),
+    ("한테요", Batchim::Any),
+    ("한테서", Batchim::Any),
+    ("께서는", Batchim::Any),
+    ("께서도", Batchim::Any),
+    ("께서만", Batchim::Any),
+    ("부터는", Batchim::Any),
+    ("부터도", Batchim::Any),
+    ("부터만", Batchim::Any),
+    ("부터의", Batchim::Any),
+    ("부터요", Batchim::Any),
+    ("까지는", Batchim::Any),
+    ("까지도", Batchim::Any),
+    ("까지만", Batchim::Any),
+    ("까지의", Batchim::Any),
+    ("까지요", Batchim::Any),
+    ("처럼은", Batchim::Any),
+    ("처럼도", Batchim::Any),
+    ("처럼만", Batchim::Any),
+    ("처럼요", Batchim::Any),
+    ("보다는", Batchim::Any),
+    ("보다도", Batchim::Any),
+    ("보다만", Batchim::Any),
+    ("보다요", Batchim::Any),
+    ("하고는", Batchim::Any),
+    ("하고도", Batchim::Any),
+    ("하고만", Batchim::Any),
+    ("하고요", Batchim::Any),
+    ("만큼은", Batchim::Any),
+    ("만큼도", Batchim::Any),
+    ("만큼만", Batchim::Any),
+    ("마다는", Batchim::Any),
+    ("마다도", Batchim::Any),
+    ("밖에는", Batchim::Any),
+    ("밖에도", Batchim::Any),
+    ("조차는", Batchim::Any),
+    ("조차도", Batchim::Any),
+    ("마저는", Batchim::Any),
+    ("마저도", Batchim::Any),
+    ("대로는", Batchim::Any),
+    ("대로도", Batchim::Any),
+    ("대로만", Batchim::Any),
+    ("이랑은", Batchim::Consonant),
+    ("이랑도", Batchim::Consonant),
+    ("이랑만", Batchim::Consonant),
+    ("이랑요", Batchim::Consonant),
+    ("이나마", Batchim::Consonant),
+    ("이라도", Batchim::Consonant),
+    ("이라면", Batchim::Consonant),
+    ("이라서", Batchim::Consonant),
+    ("이라는", Batchim::Consonant),
+    ("이라고", Batchim::Consonant),
+    ("이래요", Batchim::Consonant),
+    ("이든지", Batchim::Consonant),
+    ("이든가", Batchim::Consonant),
+    ("이에요", Batchim::Consonant),
+    ("은커녕", Batchim::Consonant),
+    ("는커녕", Batchim::Vowel),
+    ("야말로", Batchim::Vowel),
+    ("만으로", Batchim::Any),
+    ("뿐이다", Batchim::Any),
+    ("뿐이야", Batchim::Any),
+    // 2-syllable particles & compounds
+    ("에서", Batchim::Any),
+    ("에선", Batchim::Any),
+    ("에는", Batchim::Any),
+    ("에도", Batchim::Any),
+    ("에만", Batchim::Any),
+    ("에요", Batchim::Any),
+    ("으로", Batchim::ConsonantNoL),
+    ("으론", Batchim::ConsonantNoL),
+    ("로는", Batchim::VowelOrL),
+    ("로도", Batchim::VowelOrL),
+    ("로만", Batchim::VowelOrL),
+    ("로의", Batchim::VowelOrL),
+    ("로요", Batchim::VowelOrL),
+    ("로서", Batchim::VowelOrL),
+    ("로써", Batchim::VowelOrL),
+    ("에게", Batchim::Any),
+    ("에겐", Batchim::Any),
+    ("한테", Batchim::Any),
+    ("한텐", Batchim::Any),
+    ("께서", Batchim::Any),
+    ("께는", Batchim::Any),
+    ("께도", Batchim::Any),
+    ("께만", Batchim::Any),
+    ("부터", Batchim::Any),
+    ("까지", Batchim::Any),
+    ("처럼", Batchim::Any),
+    ("보다", Batchim::Any),
+    ("하고", Batchim::Any),
+    ("만큼", Batchim::Any),
+    ("마다", Batchim::Any),
+    ("밖에", Batchim::Any),
+    ("조차", Batchim::Any),
+    ("마저", Batchim::Any),
+    ("대로", Batchim::Any),
+    ("커녕", Batchim::Any),
+    ("뿐만", Batchim::Any),
+    ("과는", Batchim::Consonant),
+    ("과도", Batchim::Consonant),
+    ("과만", Batchim::Consonant),
+    ("과요", Batchim::Consonant),
+    ("과의", Batchim::Consonant),
+    ("와는", Batchim::Vowel),
+    ("와도", Batchim::Vowel),
+    ("와만", Batchim::Vowel),
+    ("와요", Batchim::Vowel),
+    ("와의", Batchim::Vowel),
+    ("이랑", Batchim::Consonant),
+    ("랑은", Batchim::Vowel),
+    ("랑도", Batchim::Vowel),
+    ("랑만", Batchim::Vowel),
+    ("랑요", Batchim::Vowel),
+    ("이나", Batchim::Consonant),
+    ("이란", Batchim::Consonant),
+    ("이래", Batchim::Consonant),
+    ("이든", Batchim::Consonant),
+    ("이야", Batchim::Consonant),
+    ("이며", Batchim::Consonant),
+    ("이고", Batchim::Consonant),
+    ("이라", Batchim::Consonant),
+    ("이다", Batchim::Consonant),
+    ("나마", Batchim::Vowel),
+    ("라도", Batchim::Vowel),
+    ("라면", Batchim::Vowel),
+    ("라서", Batchim::Vowel),
+    ("라는", Batchim::Vowel),
+    ("라고", Batchim::Vowel),
+    ("래요", Batchim::Vowel),
+    ("든지", Batchim::Vowel),
+    ("든가", Batchim::Vowel),
+    ("예요", Batchim::Vowel),
+    ("만을", Batchim::Any),
+    ("만은", Batchim::Any),
+    ("만이", Batchim::Any),
+    ("만도", Batchim::Any),
+    ("만에", Batchim::Any),
+    ("만요", Batchim::Any),
+    ("도요", Batchim::Any),
+    // 1-syllable particles
+    ("은", Batchim::Consonant),
+    ("는", Batchim::Vowel),
+    ("이", Batchim::Consonant),
+    ("가", Batchim::Vowel),
+    ("을", Batchim::Consonant),
+    ("를", Batchim::Vowel),
+    ("의", Batchim::Any),
+    ("에", Batchim::Any),
+    ("엔", Batchim::Any),
+    ("엘", Batchim::Any),
+    ("도", Batchim::Any),
+    ("만", Batchim::Any),
+    ("로", Batchim::VowelOrL),
+    ("론", Batchim::VowelOrL),
+    ("와", Batchim::Vowel),
+    ("과", Batchim::Consonant),
+    ("랑", Batchim::Vowel),
+    ("나", Batchim::Vowel),
+    ("께", Batchim::Any),
+    ("뿐", Batchim::Any),
+    ("야", Batchim::Vowel),
+    ("란", Batchim::Vowel),
+    ("래", Batchim::Vowel),
+    ("든", Batchim::Vowel),
+    ("며", Batchim::Vowel),
+    ("라", Batchim::Vowel),
 ];
 
-/// `word` with each of [`KOREAN_PARTICLES`] cut off, where it ends so and
-/// something is left.
+/// Common Korean pronoun contractions with `-는`/`-를`/`-이` that are safe to
+/// resolve without a POS dictionary.
+const KOREAN_PRONOUN_CONTRACTIONS: [(&str, &[&str]); 33] = [
+    ("난", &["나"]),
+    ("넌", &["너"]),
+    ("널", &["너"]),
+    ("우린", &["우리"]),
+    ("우릴", &["우리"]),
+    ("누군", &["누구"]),
+    ("누굴", &["누구"]),
+    ("여긴", &["여기"]),
+    ("여길", &["여기"]),
+    ("거긴", &["거기"]),
+    ("거길", &["거기"]),
+    ("저긴", &["저기"]),
+    ("저길", &["저기"]),
+    ("어딘", &["어디"]),
+    ("어딜", &["어디"]),
+    ("뭔", &["뭐"]),
+    ("뭘", &["뭐"]),
+    ("그건", &["그것", "그거"]),
+    ("그걸", &["그것", "그거"]),
+    ("그게", &["그것", "그거"]),
+    ("이건", &["이것", "이거"]),
+    ("이걸", &["이것", "이거"]),
+    ("이게", &["이것", "이거"]),
+    ("저건", &["저것", "저거"]),
+    ("저걸", &["저것", "저거"]),
+    ("저게", &["저것", "저거"]),
+    ("걘", &["걔"]),
+    ("걜", &["걔"]),
+    ("얜", &["얘"]),
+    ("얠", &["얘"]),
+    ("쟨", &["쟤"]),
+    ("쟬", &["쟤"]),
+    ("걸", &["거", "것"]),
+];
+
+/// `word` with each of [`KOREAN_PARTICLES`] cut off, where it ends so,
+/// satisfies the particle's batchim rule, and something is left.
 pub fn korean_particle_stems(word: &str) -> impl Iterator<Item = &str> {
-    KOREAN_PARTICLES
-        .iter()
-        .filter_map(move |p| word.strip_suffix(p).filter(|b| !b.is_empty()))
+    KOREAN_PARTICLES.iter().filter_map(move |&(p, rule)| {
+        word.strip_suffix(p)
+            .filter(|b| !b.is_empty() && batchim_ok(b, rule))
+    })
+}
+
+/// Conservative dictionary-lemma extraction for a single Korean word when Kiwi
+/// is unavailable (for local AnkiDroid fields and saved inflected marks/lists).
+///
+/// Leaves words already in the NIKL Korean curriculum untouched so headwords
+/// like `가게` or `고양이` never emit bogus lemmas.
+pub fn korean_fallback_lemmas(word: &str) -> Vec<String> {
+    let w = word.trim();
+    if w.is_empty() || !w.chars().all(crate::hangul::is_syllable) {
+        return Vec::new();
+    }
+    if crate::vocab::word_level(crate::vocab::Curriculum::Korean, w).is_some() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut push = |s: &str| {
+        if !s.is_empty() && s != w && !out.iter().any(|x| x == s) {
+            out.push(s.to_owned());
+        }
+    };
+
+    // Unambiguous pronoun contractions.
+    for &(surface, targets) in &KOREAN_PRONOUN_CONTRACTIONS {
+        if w == surface {
+            for &target in targets {
+                push(target);
+            }
+            return out;
+        }
+    }
+
+    // Particle stripping: 2+ syllable particles are unambiguous; 1-syllable
+    // particles require the resulting stem to be a known curriculum word.
+    for &(p, rule) in KOREAN_PARTICLES {
+        let Some(stem) = w
+            .strip_suffix(p)
+            .filter(|b| !b.is_empty() && batchim_ok(b, rule))
+        else {
+            continue;
+        };
+        let multi = p.chars().count() >= 2;
+        if multi || crate::vocab::word_level(crate::vocab::Curriculum::Korean, stem).is_some() {
+            push(stem);
+            if let Some(base) = strip_korean_plural(stem)
+                && (multi
+                    || crate::vocab::word_level(crate::vocab::Curriculum::Korean, base).is_some())
+            {
+                push(base);
+            }
+            break;
+        }
+    }
+
+    // Predicate and copula deinflection via `ko::deinflect` (Normal candidates only).
+    let mut preds: Vec<String> = Vec::new();
+    for cand in crate::ko::deinflect(w) {
+        if cand.kind != crate::ko::CandidateKind::Normal {
+            continue;
+        }
+        if cand.cls & crate::ko::class::I != 0
+            && let Some(stem) = korean_copula_noun(w, &cand.text)
+            && (crate::hangul::syllables(stem) >= 2
+                || crate::vocab::word_level(crate::vocab::Curriculum::Korean, stem).is_some())
+        {
+            push(stem);
+            if let Some(base) = strip_korean_plural(stem) {
+                push(base);
+            }
+        }
+        if cand.cls & (crate::ko::class::V | crate::ko::class::A | crate::ko::class::I) != 0
+            && !preds.contains(&cand.text)
+        {
+            preds.push(cand.text);
+        }
+    }
+    if !preds.is_empty() {
+        let curated: Vec<&str> = preds
+            .iter()
+            .map(String::as_str)
+            .filter(|p| crate::vocab::word_level(crate::vocab::Curriculum::Korean, p).is_some())
+            .collect();
+        if !curated.is_empty() {
+            for p in curated {
+                push(p);
+            }
+        } else if preds.len() == 1 {
+            push(&preds[0]);
+        } else {
+            let hada: Vec<&str> = preds
+                .iter()
+                .map(String::as_str)
+                .filter(|p| p.ends_with("하다"))
+                .collect();
+            if hada.len() == 1 {
+                push(hada[0]);
+            }
+        }
+    }
+
+    out
 }
 
 /// The user's names (and a book's), and which words are names.
@@ -279,6 +783,68 @@ impl Names {
         } else {
             ac.is_match(w)
         }
+    }
+
+    /// Whether a Korean eojeol `w` is a user name, optionally carrying a
+    /// particle, vocative (`-아`/`-야`), affectionate `-이`, honorific
+    /// (`-씨`/`-님`), or conjugated copula (`-이었다`/`-였다`).
+    pub fn is_korean_name_form(&self, w: &str) -> bool {
+        if self.exact.is_empty() || w.is_empty() {
+            return false;
+        }
+        let check_base = |s: &str| -> bool {
+            if self.is_name(s) {
+                return true;
+            }
+            if let Some(b) = s.strip_suffix('씨').or_else(|| s.strip_suffix('님'))
+                && !b.is_empty()
+                && self.is_name(b)
+            {
+                return true;
+            }
+            // Consonant-ending given name + affectionate -이 (지민이가 → 지민이 → 지민).
+            if let Some(b) = s.strip_suffix('이')
+                && !b.is_empty()
+                && b.chars()
+                    .last()
+                    .and_then(final_consonant)
+                    .is_some_and(|t| t > 0)
+                && self.is_name(b)
+            {
+                return true;
+            }
+            false
+        };
+        if check_base(w) {
+            return true;
+        }
+        if let Some(b) = w.strip_suffix('아')
+            && !b.is_empty()
+            && b.chars()
+                .last()
+                .and_then(final_consonant)
+                .is_some_and(|t| t > 0)
+            && self.is_name(b)
+        {
+            return true;
+        }
+        for stem in korean_particle_stems(w) {
+            if check_base(stem) {
+                return true;
+            }
+        }
+        if self.marks(w) && w.chars().all(crate::hangul::is_syllable) {
+            for cand in crate::ko::deinflect(w) {
+                if cand.kind == crate::ko::CandidateKind::Normal
+                    && cand.cls & crate::ko::class::I != 0
+                    && let Some(stem) = korean_copula_noun(w, &cand.text)
+                    && check_base(stem)
+                {
+                    return true;
+                }
+            }
+        }
+        false
     }
 }
 
@@ -444,10 +1010,167 @@ mod tests {
     #[test]
     fn korean_forms_only_through_word_form() {
         let mut k = Knowledge::new(false);
-        k.add_listed(["학교", "고양"]);
+        k.add_listed([
+            "학교",
+            "고양",
+            "먹다",
+            "보다",
+            "춥다",
+            "듣다",
+            "모르다",
+            "살다",
+            "사람",
+            "학생",
+            "친구",
+            "집",
+            "우리",
+            "그것",
+            "아",
+            "가",
+            "사",
+            "죽",
+            "배우",
+            "가지",
+            "소",
+            "자다",
+            "기부",
+            "말다",
+        ]);
+        k.add("가게", Status::New);
+        k.add("가다", Status::Mature);
+
         assert_eq!(k.word("학교에서"), Status::NotInAnki);
         assert_eq!(k.word_form("학교에서"), Status::Listed);
         assert_eq!(k.word("고양이"), Status::NotInAnki, "a lemma is not cut");
+
+        // Common particles, plural -들, copula, and pronoun contractions.
+        for form in [
+            "학교에",
+            "학교도",
+            "학교만",
+            "학교로",
+            "학교와",
+            "학교엔",
+            "학교에서요",
+            "집에",
+            "집도",
+            "집으로",
+            "집과",
+            "집이랑",
+            "집이에요",
+            "집이었다",
+            "사람들",
+            "사람들이",
+            "사람들도",
+            "사람들과",
+            "사람들이었다",
+            "학생이었다",
+            "학생이에요",
+            "학생입니다",
+            "학생인데",
+            "친구였다",
+            "친구예요",
+            "친구다",
+            "친구야",
+            "친구요",
+            "우린",
+            "그걸",
+            "그게",
+        ] {
+            assert_eq!(k.word_form(form), Status::Listed, "{form} should match");
+            assert_eq!(
+                k.word_form_matching(form, false),
+                Status::Listed,
+                "{form} is a noun form and matches even with match_word_forms off"
+            );
+        }
+
+        // Inflected verbs/adjectives (regular & irregular) respect match_word_forms.
+        // Note: "사는" is also noun "사" + particle "는", so test ㄹ-drop with "살고"/"삽니다".
+        assert_eq!(k.word_form("사는"), Status::Listed);
+        for form in [
+            "먹었다",
+            "먹었어요",
+            "먹고",
+            "보았다",
+            "봤다",
+            "봐요",
+            "추워서",
+            "추워요",
+            "들었다",
+            "몰랐어요",
+            "살고",
+            "삽니다",
+        ] {
+            assert_eq!(k.word_form(form), Status::Listed, "{form} should deinflect");
+            assert_eq!(
+                k.word_form_matching(form, false),
+                Status::NotInAnki,
+                "{form} stays unknown when match_word_forms is off"
+            );
+        }
+        assert_eq!(k.word_form("갔다"), Status::Mature);
+        assert_eq!(
+            k.word_form("가게"),
+            Status::New,
+            "exact status wins over 가다"
+        );
+
+        // False-positive guards: batchim, plural 아들, consonant-stem verb -이다,
+        // ambiguous/bare-stem deinflections, and PN contractions.
+        for unknown in [
+            "아들",
+            "아이",
+            "가을",
+            "사과",
+            "죽였다",
+            "배웠어요",
+            "배우다",
+            "가지다",
+            "손",
+            "자리",
+            "기분",
+            "먹",
+        ] {
+            assert_eq!(
+                k.word_form(unknown),
+                Status::NotInAnki,
+                "{unknown} must not falsely match"
+            );
+        }
+    }
+
+    #[test]
+    fn korean_names_and_fallback_lemmas() {
+        let names = Names::new(["민지", "지민"], false);
+        for form in [
+            "민지",
+            "민지가",
+            "민지는",
+            "민지에게",
+            "민지도",
+            "민지야",
+            "민지였다",
+            "민지씨가",
+            "민지님은",
+            "지민이",
+            "지민이가",
+            "지민아",
+            "지민이었다",
+        ] {
+            assert!(names.is_korean_name_form(form), "{form} should match name");
+        }
+        assert!(!names.is_korean_name_form("등대가"));
+
+        assert_eq!(korean_fallback_lemmas("먹어요"), vec!["먹다"]);
+        assert_eq!(korean_fallback_lemmas("갔어요"), vec!["가다"]);
+        assert_eq!(korean_fallback_lemmas("추워요"), vec!["춥다"]);
+        assert_eq!(korean_fallback_lemmas("뽀뽀했다"), vec!["뽀뽀하다"]);
+        assert_eq!(korean_fallback_lemmas("학교에서"), vec!["학교"]);
+        assert_eq!(korean_fallback_lemmas("기분이"), vec!["기분"]);
+        assert_eq!(korean_fallback_lemmas("학생이었다"), vec!["학생"]);
+        assert!(korean_fallback_lemmas("가게").is_empty());
+        assert!(korean_fallback_lemmas("고양이").is_empty());
     }
 
     #[test]
