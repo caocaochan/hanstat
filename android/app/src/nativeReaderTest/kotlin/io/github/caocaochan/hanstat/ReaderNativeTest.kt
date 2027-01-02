@@ -5892,7 +5892,37 @@ class ReaderNativeTest {
         val afterSleep = engine.tick(nowMs, idleMinutes = 10)
         assertTrue(afterSleep.trimmedNow)
         assertTrue(afterSleep.idlePaused)
+        assertEquals(925_000L, afterSleep.idleElapsedMs)
         assertEquals(120, engine.seconds)
+
+        // Boox e-ink CPU suspend while RESUMED: 5s of normal ticks, then 25s CPU sleep while
+        // reading a page, then page turn via noteInteractionWhileRunning -> full 30s credited.
+        engine.noteInteraction(nowMs)
+        for (sec in 1..5) {
+            nowMs += 1_000L
+            engine.tick(nowMs, idleMinutes = 10)
+        }
+        nowMs += 25_000L
+        val pageTurn = engine.noteInteractionWhileRunning(nowMs, idleMinutes = 10)
+        assertFalse(pageTurn.idlePaused)
+        assertFalse(pageTurn.trimmedNow)
+        assertEquals(150, pageTurn.seconds)
+        assertEquals(150, engine.seconds)
+
+        // If CPU sleeps past idleMinutes without ticking and user wakes with a tap,
+        // noteInteractionWhileRunning trims pre-sleep idle ticks and reports idleElapsedMs.
+        for (sec in 1..5) {
+            nowMs += 1_000L
+            engine.tick(nowMs, idleMinutes = 10)
+        }
+        nowMs += 900_000L
+        val wake = engine.noteInteractionWhileRunning(nowMs, idleMinutes = 10)
+        assertTrue(wake.trimmedNow)
+        assertTrue(wake.idlePaused)
+        assertEquals(5_000L, wake.trimmedMs)
+        assertEquals(905_000L, wake.idleElapsedMs)
+        assertEquals(150, wake.seconds)
+        assertFalse(engine.idlePaused)
 
         // deleteSession removes both the primary row and any day-boundary-split `_d*` slices.
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext

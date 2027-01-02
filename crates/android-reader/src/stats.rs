@@ -255,6 +255,7 @@ pub struct NativeTimerTick {
     pub trimmed_now: bool,
     pub trimmed_ms: u64,
     pub idle_paused: bool,
+    pub idle_elapsed_ms: u64,
 }
 
 #[derive(uniffi::Object)]
@@ -291,6 +292,18 @@ impl NativeReadingTimer {
             .note_activity(now_ms);
     }
 
+    pub fn note_interaction_while_running(&self, now_ms: u64, idle_minutes: u32) -> NativeTimerTick {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let res = g.note_activity_while_running(now_ms, idle_minutes.clamp(1, 60));
+        NativeTimerTick {
+            seconds: (res.active_ms / 1_000) as u32,
+            trimmed_now: res.trimmed_now,
+            trimmed_ms: res.trimmed_ms,
+            idle_paused: res.idle_paused,
+            idle_elapsed_ms: res.idle_elapsed_ms,
+        }
+    }
+
     pub fn resume_clock(&self, now_ms: u64) {
         self.inner
             .lock()
@@ -314,12 +327,13 @@ impl NativeReadingTimer {
 
     pub fn tick(&self, now_ms: u64, idle_minutes: u32) -> NativeTimerTick {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let res = g.tick(now_ms, false, false, idle_minutes.clamp(1, 60));
+        let res = g.tick_foreground(now_ms, false, false, idle_minutes.clamp(1, 60));
         NativeTimerTick {
             seconds: (res.active_ms / 1_000) as u32,
             trimmed_now: res.trimmed_now,
             trimmed_ms: res.trimmed_ms,
             idle_paused: res.idle_paused,
+            idle_elapsed_ms: res.idle_elapsed_ms,
         }
     }
 }

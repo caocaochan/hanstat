@@ -337,6 +337,7 @@ internal data class ReadingTimerTickResult(
     val trimmedNow: Boolean,
     val trimmedMs: Long,
     val idlePaused: Boolean,
+    val idleElapsedMs: Long = 0L,
 )
 
 /**
@@ -344,6 +345,11 @@ internal data class ReadingTimerTickResult(
  * Uses Option A idle handling: when idle timeout elapses, pauses and rewinds ONLY
  * the exact milliseconds actually ticked since the last user interaction (never wall-clock
  * time across pauses/sleep/menus), matching desktop's `ReaderSessionTimer`.
+ *
+ * Because Android stops ticking on `ON_PAUSE` and calls [resumeClock] on `ON_RESUME`,
+ * foreground ticks tolerate CPU-sleep / timer-throttling gaps shorter than `idleMinutes`
+ * (e.g. Boox e-ink devices suspending the CPU between page turns) without dropping
+ * active reading time.
  */
 internal class ReadingTimerEngine(initialSeconds: Int = 0, nowMs: Long = 0L) {
     private val native = NativeReadingTimer(
@@ -357,6 +363,25 @@ internal class ReadingTimerEngine(initialSeconds: Int = 0, nowMs: Long = 0L) {
 
     fun noteInteraction(nowMs: Long) {
         native.noteInteraction(nowMs.coerceAtLeast(0L).toULong())
+    }
+
+    /**
+     * Records user interaction while the foreground timer loop is actively running:
+     * catches up any CPU-throttled reading time (or applies Option A idle trim if
+     * `idleMinutes` elapsed), then clears idle state for continued reading.
+     */
+    fun noteInteractionWhileRunning(nowMs: Long, idleMinutes: Int): ReadingTimerTickResult {
+        val res = native.noteInteractionWhileRunning(
+            nowMs.coerceAtLeast(0L).toULong(),
+            idleMinutes.coerceIn(1, 60).toUInt(),
+        )
+        return ReadingTimerTickResult(
+            seconds = res.seconds.toInt(),
+            trimmedNow = res.trimmedNow,
+            trimmedMs = res.trimmedMs.toLong(),
+            idlePaused = res.idlePaused,
+            idleElapsedMs = res.idleElapsedMs.toLong(),
+        )
     }
 
     /** Called when the active timer loop starts/resumes (e.g. closing a sheet, unpausing, ON_RESUME). */
@@ -385,6 +410,7 @@ internal class ReadingTimerEngine(initialSeconds: Int = 0, nowMs: Long = 0L) {
             trimmedNow = res.trimmedNow,
             trimmedMs = res.trimmedMs.toLong(),
             idlePaused = res.idlePaused,
+            idleElapsedMs = res.idleElapsedMs.toLong(),
         )
     }
 }

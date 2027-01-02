@@ -98,6 +98,17 @@ impl YeduApp {
         let start_prog = self.reader_timer.start_book_progress;
         let end_prog = self.current_open_book_progress();
         let timer_started_unix = self.reader_timer.started_unix;
+        let idle_rewind_end = if self.reader_timer.idle_paused
+            && d_read_secs < 0.0
+            && d_read_chars <= 0
+            && d_listen_secs <= 0.0
+            && d_listen_chars <= 0
+            && d_audio_chars <= 0
+        {
+            Some(now.saturating_sub(self.reader_timer.last_activity.elapsed().as_secs()))
+        } else {
+            None
+        };
 
         let apply_i64 = |v: u64, d: i64| -> u64 {
             if d >= 0 {
@@ -135,7 +146,11 @@ impl YeduApp {
                 .iter_mut()
                 .find(|s| s.id.as_deref() == Some(sess_id.as_str()))
             {
-                existing.end = existing.end.max(now);
+                if let Some(end_ts) = idle_rewind_end {
+                    existing.end = end_ts.max(existing.start);
+                } else {
+                    existing.end = existing.end.max(now);
+                }
                 existing.totals.read_secs = (existing.totals.read_secs + d_read_secs).max(0.0);
                 existing.totals.read_chars = apply_i64(existing.totals.read_chars, d_read_chars);
                 existing.totals.listen_secs =

@@ -648,6 +648,8 @@ internal fun ReaderScreen(
     var translationIndex by rememberSaveable { mutableIntStateOf(-1) }
     var sessionId by rememberSaveable { mutableStateOf(UUID.randomUUID().toString()) }
     var sessionStartMs by rememberSaveable { mutableLongStateOf(System.currentTimeMillis()) }
+    var sessionLastActiveMs by rememberSaveable { mutableLongStateOf(sessionStartMs) }
+    var sessionPausedAtMs by rememberSaveable { mutableLongStateOf(0L) }
     var sessionDayEpoch by rememberSaveable { mutableLongStateOf(localReadingDayEpoch(trackerSettings.dayStartHour)) }
     var sessionStartProgress by rememberSaveable { mutableFloatStateOf((book.progress / 100f).coerceIn(0f, 1f)) }
     val hud = rememberSaveable(book.id, saver = ReaderHudSaver) { ReaderHudState() }
@@ -662,6 +664,13 @@ internal fun ReaderScreen(
     var timerPaused by rememberSaveable { mutableStateOf(!trackerSettings.autoStartTimer) }
     LaunchedEffect(book.id, timerPaused) { if (!timerPaused) onTrackingStarted() }
     val liveAudioPlayingRef = remember { booleanArrayOf(false) }
+    val timerLoopRunningRef = remember { booleanArrayOf(false) }
+    val showLiveTimerRef = remember { booleanArrayOf(false) }
+    val trackerSettingsRef = remember { arrayOf(trackerSettings) }
+    trackerSettingsRef[0] = trackerSettings
+    val flushSessionRef = remember { arrayOf<(Boolean) -> Unit>({}) }
+    val rolloverSessionRef = remember { arrayOf<(Long, Long) -> Unit>({ _, _ -> }) }
+    val noteInteractionRef = remember { arrayOf<() -> Unit>({}) }
     val lastFlushedCharsRef = remember { intArrayOf(hud.charsRead) }
     val sessionFlushedRef = remember { booleanArrayOf(hud.readingSeconds > 0 || hud.charsRead > 0) }
     val exitFinalizedRef = remember { booleanArrayOf(false) }
@@ -680,9 +689,39 @@ internal fun ReaderScreen(
         }
     }
     val previewing = peek != null
-    fun noteInteraction() {
-        timerEngine.noteInteraction(SystemClock.elapsedRealtime())
+    val sessionRolloverGapMs = 15L * 60_000L
+    /**
+     * Records active reading interaction. When the foreground timer loop is running,
+     * catches up any CPU-sleep / timer-throttled reading time (or applies Option A idle trim)
+     * before clearing idle state. Returns `true` if the timer had been idle right before
+     * this interaction (so the wake-up page turn is not credited as newly read chars).
+     */
+    fun noteInteraction(): Boolean {
+        val nowMono = SystemClock.elapsedRealtime()
+        val nowWall = System.currentTimeMillis()
+        if (!timerLoopRunningRef[0]) {
+            val wasIdle = timerEngine.idlePaused
+            timerEngine.noteInteraction(nowMono)
+            return wasIdle
+        }
+        val res = timerEngine.noteInteractionWhileRunning(nowMono, trackerSettingsRef[0].idleMinutes)
+        if (res.trimmedNow) {
+            hud.readingSeconds = res.seconds
+            sessionLastActiveMs = (nowWall - res.idleElapsedMs).coerceAtLeast(sessionStartMs)
+            breakReminders?.reportReaderTick(false, res.trimmedMs)
+            flushSessionRef[0](res.idleElapsedMs >= sessionRolloverGapMs)
+        } else if (!res.idlePaused) {
+            sessionLastActiveMs = nowWall
+            if (showLiveTimerRef[0] && hud.readingSeconds != res.seconds) {
+                hud.readingSeconds = res.seconds
+            }
+        }
+        if (res.idlePaused && res.idleElapsedMs >= sessionRolloverGapMs) {
+            rolloverSessionRef[0](nowWall, nowMono)
+        }
+        return res.idlePaused
     }
+    noteInteractionRef[0] = { noteInteraction() }
     fun canCountReadingChars(): Boolean =
         !previewing && !timerPaused && !timerEngine.idlePaused && !liveAudioPlayingRef[0]
     val shelfEntry = book.chapters[visible.chapter]
@@ -819,14 +858,53 @@ internal fun ReaderScreen(
         value = loadLanguageTotals(book.language)
     }
     val currentProgressRef = remember(book.id) { floatArrayOf((book.progress / 100f).coerceIn(0f, 1f)) }
+    fun hasSessionData(): Boolean =
+        timerEngine.seconds > 0 || hud.charsRead > 0 || hud.pageTurns > 0 ||
+            listenSeconds > 0 || listenChars > 0 || audioChars > 0
+    fun resetSessionForNewSitting(nowWallMs: Long, nowMonoMs: Long) {
+        val prog = currentProgressRef[0]
+        hud.readingSeconds = 0
+        timerEngine.reset(nowMonoMs)
+        hud.charsRead = 0
+        hud.charDebt = 0
+        hud.pageTurns = 0
+        lastFlushedCharsRef[0] = 0
+        sessionFlushedRef[0] = false
+        creditedFinish = false
+        listenSeconds = 0
+        listenChars = 0
+        audioSeconds = 0.0
+        audioChars = 0
+        countedPages.clear()
+        countedVnSlides.clear()
+        scrollHighWater.clear()
+        sessionId = UUID.randomUUID().toString()
+        sessionStartMs = nowWallMs
+        sessionLastActiveMs = nowWallMs
+        sessionDayEpoch = localReadingDayEpoch(trackerSettingsRef[0].dayStartHour, nowWallMs)
+        sessionStartProgress = prog
+    }
+    rolloverSessionRef[0] = ::resetSessionForNewSitting
+    fun catchUpTimerIfRunning(stopLoop: Boolean = false) {
+        if (!timerLoopRunningRef[0]) return
+        if (stopLoop) timerLoopRunningRef[0] = false
+        val tick = timerEngine.tick(SystemClock.elapsedRealtime(), trackerSettingsRef[0].idleMinutes)
+        if (tick.trimmedNow) {
+            breakReminders?.reportReaderTick(false, tick.trimmedMs)
+            sessionLastActiveMs = (System.currentTimeMillis() - tick.idleElapsedMs).coerceAtLeast(sessionStartMs)
+        } else if (!tick.idlePaused) {
+            sessionLastActiveMs = System.currentTimeMillis()
+        }
+        hud.readingSeconds = tick.seconds
+    }
     val flushSession: (Boolean) -> Unit = { sync ->
         val curReadingSeconds = timerEngine.seconds
         if (curReadingSeconds != hud.readingSeconds) hud.readingSeconds = curReadingSeconds
-        val hasAny = curReadingSeconds > 0 || hud.charsRead > 0 || hud.pageTurns > 0 ||
-            listenSeconds > 0 || listenChars > 0 || audioChars > 0
+        val hasAny = hasSessionData()
         if (hasAny || sessionFlushedRef[0]) {
             sessionFlushedRef[0] = hasAny
             lastFlushedCharsRef[0] = hud.charsRead
+            val endMs = sessionLastActiveMs.coerceAtLeast(sessionStartMs)
             onRecordSession(
                 ReadingSessionRecord(
                     id = sessionId,
@@ -835,7 +913,7 @@ internal fun ReaderScreen(
                     korean = book.language == BookLanguage.Korean,
                     dayEpoch = sessionDayEpoch,
                     startedMs = sessionStartMs,
-                    endedMs = System.currentTimeMillis(),
+                    endedMs = endMs,
                     seconds = curReadingSeconds,
                     chars = hud.charsRead,
                     pageTurns = hud.pageTurns,
@@ -851,6 +929,7 @@ internal fun ReaderScreen(
             )
         }
     }
+    flushSessionRef[0] = flushSession
     val items = saved.items.orEmpty()
     val activeItem = items.firstOrNull { it.id == activeItemId }
     val selectedItem = selectionPosition?.let { location ->
@@ -1000,9 +1079,9 @@ internal fun ReaderScreen(
             )
         }
     }
-    val dismissLookup: () -> Unit = remember(lookupPerformance, lookupState, syncViewportLookupOverlay, timerEngine) {
+    val dismissLookup: () -> Unit = remember(lookupPerformance, lookupState, syncViewportLookupOverlay, noteInteractionRef) {
         {
-            timerEngine.noteInteraction(SystemClock.elapsedRealtime())
+            noteInteractionRef[0]()
             lookupPerformance.cancel()
             lookupState.hide()
             syncViewportLookupOverlay()
@@ -1096,8 +1175,8 @@ internal fun ReaderScreen(
                     liveScroll.bottomOffset = snap.bottomOffset
                     liveScroll.fraction = snap.readFraction
                     if (snap.isUserScroll) {
-                        val canCount = canCountReadingChars()
-                        noteInteraction()
+                        val wasIdle = noteInteraction()
+                        val canCount = !wasIdle && canCountReadingChars()
                         val hw = scrollHighWater[visible.chapter] ?: snap.topOffset
                         val targetEnd = if (snap.atBottom) snap.bottomOffset else snap.topOffset
                         if (targetEnd > hw) {
@@ -1348,11 +1427,11 @@ internal fun ReaderScreen(
         val prevMeasured = hud.page
         val prevOffset = hud.liveOffset
         performance.begin("Yedu.reader.turn")
-        val canCount = canCountReadingChars()
+        val wasIdle = noteInteraction()
+        val canCount = !wasIdle && canCountReadingChars()
         forwardTarget.turn(target, canCount && peek == null &&
             (if (chapterChanged) target.chapter > visible.chapter else target.offset > prevOffset))
         val turnedInPlace = !chapterChanged && viewportController.turnImmediate(target.offset)
-        noteInteraction()
         if (peek == null) {
             if (canCount) {
                 hud.pageTurns++
@@ -1386,8 +1465,8 @@ internal fun ReaderScreen(
         }
     }
     val handleChapterAdvance: (Boolean) -> Unit = { forward ->
-        val canCount = canCountReadingChars()
-        noteInteraction()
+        val wasIdle = noteInteraction()
+        val canCount = !wasIdle && canCountReadingChars()
         playing = false
         if (layout.visualNovel && vnSettings.voiceOnStep && !vnController.autoRunning) {
             pendingAudio?.cancel()
@@ -1433,9 +1512,9 @@ internal fun ReaderScreen(
             val prevIdx = vnSlideIndex
             val prevSlide = vnSlides.getOrNull(prevIdx)
             val leftIllustration = prevSlide is VnSlide.Image
-            val canCount = canCountReadingChars()
+            val wasIdle = noteInteraction()
+            val canCount = !wasIdle && canCountReadingChars()
             vnSlideIndex = nextIdx
-            noteInteraction()
             if (canCount) {
                 if (forward && prevSlide is VnSlide.Text && countedVnSlides.add(visible.chapter to prevIdx)) {
                     hud.addForwardChars(recordForward(prevSlide.utf16Start, prevSlide.utf16End, ProgressHistory.Commit.Slide))
@@ -1625,6 +1704,7 @@ internal fun ReaderScreen(
                 audioChars += done.chars
                 audioSeconds += done.audioSecondsAtSpeed
                 listenChars += done.chars
+                sessionLastActiveMs = System.currentTimeMillis()
                 flushSession(false)
             }
         }
@@ -1641,12 +1721,14 @@ internal fun ReaderScreen(
             while (true) {
                 delay(1_000)
                 listenSeconds++
+                sessionLastActiveMs = System.currentTimeMillis()
                 if (listenSeconds % 10 == 0) flushSession(false)
             }
         }
     }
     val showLiveTimer = (!fullscreen && (bottomBarSettings.sessionTime || bottomBarSettings.sessionSpeed)) ||
         panel == ReaderPanel.Session
+    showLiveTimerRef[0] = showLiveTimer
     val showLiveTimerState = rememberUpdatedState(showLiveTimer)
     LaunchedEffect(showLiveTimer) {
         val cur = timerEngine.seconds
@@ -1672,7 +1754,22 @@ internal fun ReaderScreen(
     LaunchedEffect(lifecycle, panel, guideOpen, peek != null, timerPaused, trackerSettings.idleMinutes, liveAudioActive, liveAudio.playing) {
         if (!guideOpen && panel == null && peek == null && !timerPaused && !(liveAudioActive && liveAudio.playing)) {
             lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                timerEngine.resumeClock(SystemClock.elapsedRealtime())
+                val resumeMono = SystemClock.elapsedRealtime()
+                val resumeWall = System.currentTimeMillis()
+                val pausedAt = sessionPausedAtMs
+                sessionPausedAtMs = 0L
+                if (pausedAt > 0L && resumeWall - pausedAt >= sessionRolloverGapMs) {
+                    resetSessionForNewSitting(resumeWall, resumeMono)
+                } else if (!hasSessionData()) {
+                    sessionStartMs = resumeWall
+                    sessionLastActiveMs = resumeWall
+                    sessionDayEpoch = localReadingDayEpoch(trackerSettings.dayStartHour, resumeWall)
+                    sessionStartProgress = currentProgressRef[0]
+                    timerEngine.resumeClock(resumeMono)
+                } else {
+                    timerEngine.resumeClock(resumeMono)
+                }
+                timerLoopRunningRef[0] = true
                 var lastFlushedSec = timerEngine.seconds
                 try {
                     while (true) {
@@ -1683,8 +1780,10 @@ internal fun ReaderScreen(
                         if (tick.trimmedNow) {
                             hud.readingSeconds = tick.seconds
                             lastFlushedSec = tick.seconds
+                            sessionLastActiveMs = (System.currentTimeMillis() - tick.idleElapsedMs).coerceAtLeast(sessionStartMs)
                             flushSession(false)
                         } else if (!tick.idlePaused) {
+                            sessionLastActiveMs = System.currentTimeMillis()
                             if (showLiveTimerState.value && hud.readingSeconds != tick.seconds) {
                                 hud.readingSeconds = tick.seconds
                             }
@@ -1696,7 +1795,8 @@ internal fun ReaderScreen(
                         }
                     }
                 } finally {
-                    hud.readingSeconds = timerEngine.seconds
+                    catchUpTimerIfRunning(stopLoop = true)
+                    sessionPausedAtMs = System.currentTimeMillis()
                     flushPendingProgress(true)
                     flushSession(true)
                 }
@@ -1737,8 +1837,10 @@ internal fun ReaderScreen(
             flushPendingProgress(true)
             playing = false
         }
+        catchUpTimerIfRunning(stopLoop = true)
         val curReadingSeconds = timerEngine.seconds
-        val endMs = System.currentTimeMillis()
+        val nowWall = System.currentTimeMillis()
+        val endMs = sessionLastActiveMs.coerceAtLeast(sessionStartMs)
         val endProg = currentBookProgressFraction()
         val startProg = sessionStartProgress
         val snapshot = ReadingSessionRecord(
@@ -1766,25 +1868,9 @@ internal fun ReaderScreen(
 
         // Reset live session counters with a fresh session ID so resuming starts a new session
         // and leaving the reader afterwards will never re-trigger the summary popup.
-        hud.readingSeconds = 0
-        timerEngine.reset(SystemClock.elapsedRealtime())
-        hud.charsRead = 0
-        hud.charDebt = 0
-        hud.pageTurns = 0
-        lastFlushedCharsRef[0] = 0
-        sessionFlushedRef[0] = false
-        creditedFinish = false
-        listenSeconds = 0
-        listenChars = 0
-        audioSeconds = 0.0
-        audioChars = 0
-        countedPages.clear()
-        countedVnSlides.clear()
-        scrollHighWater.clear()
-        sessionId = UUID.randomUUID().toString()
-        sessionStartMs = endMs
-        sessionDayEpoch = localReadingDayEpoch(trackerSettings.dayStartHour)
-        sessionStartProgress = endProg
+        currentProgressRef[0] = endProg
+        resetSessionForNewSitting(nowWall, SystemClock.elapsedRealtime())
+        sessionPausedAtMs = 0L
 
         val worthy = statsShouldShowSessionSummary(
             snapshot.seconds.toDouble(),
@@ -1801,8 +1887,11 @@ internal fun ReaderScreen(
             if (panel == ReaderPanel.Session) panel = null
             finishSession(false)
         } else {
-            sessionStartMs = System.currentTimeMillis()
-            sessionDayEpoch = localReadingDayEpoch(trackerSettings.dayStartHour)
+            val nowWall = System.currentTimeMillis()
+            sessionStartMs = nowWall
+            sessionLastActiveMs = nowWall
+            sessionPausedAtMs = 0L
+            sessionDayEpoch = localReadingDayEpoch(trackerSettings.dayStartHour, nowWall)
             sessionStartProgress = currentBookProgressFraction()
             timerEngine.resumeClock(SystemClock.elapsedRealtime())
             timerPaused = false
@@ -1810,8 +1899,11 @@ internal fun ReaderScreen(
     }
     LaunchedEffect(resumeTrackingNonce) {
         if (resumeTrackingNonce > 0 && timerPaused) {
-            sessionStartMs = System.currentTimeMillis()
-            sessionDayEpoch = localReadingDayEpoch(trackerSettings.dayStartHour)
+            val nowWall = System.currentTimeMillis()
+            sessionStartMs = nowWall
+            sessionLastActiveMs = nowWall
+            sessionPausedAtMs = 0L
+            sessionDayEpoch = localReadingDayEpoch(trackerSettings.dayStartHour, nowWall)
             sessionStartProgress = currentBookProgressFraction()
             timerEngine.resumeClock(SystemClock.elapsedRealtime())
             timerPaused = false
@@ -1828,6 +1920,8 @@ internal fun ReaderScreen(
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                catchUpTimerIfRunning(stopLoop = true)
+                if (sessionPausedAtMs == 0L) sessionPausedAtMs = System.currentTimeMillis()
                 flushPendingProgress(true)
                 flushSession(true)
                 if (history != null) lookupScope.launch(Dispatchers.IO) { history.drain() }
@@ -1841,6 +1935,7 @@ internal fun ReaderScreen(
             onRegisterExitHook(null)
             if (!exitFinalizedRef[0]) {
                 exitFinalizedRef[0] = true
+                catchUpTimerIfRunning(stopLoop = true)
                 timerPaused = true
                 flushPendingProgress(true)
                 flushSession(true)
@@ -2517,8 +2612,8 @@ internal fun ReaderScreen(
                                 val existing = scrollHighWater[visible.chapter] ?: 0
                                 scrollHighWater[visible.chapter] = maxOf(existing, sp.topOffset)
                             } else {
-                                val canCount = canCountReadingChars()
-                                noteInteraction()
+                                val wasIdle = noteInteraction()
+                                val canCount = !wasIdle && canCountReadingChars()
                                 val hw = scrollHighWater[visible.chapter] ?: sp.topOffset
                                 val targetEnd = if (sp.atBottom) sp.bottomOffset else sp.topOffset
                                 if (targetEnd > hw) {
@@ -3623,25 +3718,9 @@ internal fun ReaderScreen(
                         onTogglePause = toggleTracking,
                         onDiscardSession = {
                             val oldId = sessionId
-                            hud.readingSeconds = 0
-                            timerEngine.reset(SystemClock.elapsedRealtime())
-                            hud.charsRead = 0
-                            hud.charDebt = 0
-                            lastFlushedCharsRef[0] = 0
-                            sessionFlushedRef[0] = false
-                            creditedFinish = false
-                            hud.pageTurns = 0
-                            listenSeconds = 0
-                            listenChars = 0
-                            audioSeconds = 0.0
-                            audioChars = 0
-                            countedPages.clear()
-                            countedVnSlides.clear()
-                            scrollHighWater.clear()
-                            sessionId = UUID.randomUUID().toString()
-                            sessionStartMs = System.currentTimeMillis()
-                            sessionDayEpoch = localReadingDayEpoch(trackerSettings.dayStartHour)
-                            sessionStartProgress = currentBookProgressFraction()
+                            currentProgressRef[0] = currentBookProgressFraction()
+                            resetSessionForNewSitting(System.currentTimeMillis(), SystemClock.elapsedRealtime())
+                            sessionPausedAtMs = 0L
                             onDiscardSession(oldId)
                         },
                         onUpdateTrackerSettings = onUpdateTrackerSettings,

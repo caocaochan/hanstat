@@ -560,6 +560,10 @@ pub fn record_goal_change(goals: &mut Vec<Goal>, today: i32, minutes: u32, chars
 // Option A idle-rewind reading session timer
 // ---------------------------------------------------------------------------
 
+/// Default maximum single-tick delta (`10 s`) for callers without an OS
+/// foreground/background lifecycle hook (e.g. desktop OS sleep).
+pub const DEFAULT_MAX_TICK_MS: u64 = 10_000;
+
 /// Result of a single [`SessionTimerCore::tick`] step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TimerTickResult {
@@ -568,6 +572,10 @@ pub struct TimerTickResult {
     pub trimmed_now: bool,
     pub trimmed_ms: u64,
     pub idle_paused: bool,
+    /// Milliseconds elapsed since `last_activity_ms` when `idle_paused` is true
+    /// (zero while active). Lets callers rewind session `end` to the last real
+    /// interaction and detect long away gaps across CPU sleep.
+    pub idle_elapsed_ms: u64,
 }
 
 /// Pure monotonic reading session timer with Option A idle handling:
@@ -622,6 +630,8 @@ impl SessionTimerCore {
     }
 
     /// Advance the timer to `now_ms`. `idle_mins == 0` disables idle pause.
+    /// Gaps of [`DEFAULT_MAX_TICK_MS`] or longer without ticking are treated as
+    /// OS sleep and not added to active time.
     pub fn tick(
         &mut self,
         now_ms: u64,
@@ -629,9 +639,60 @@ impl SessionTimerCore {
         tts_playing: bool,
         idle_mins: u32,
     ) -> TimerTickResult {
+        self.tick_with_max_dt(
+            now_ms,
+            menus_or_paused,
+            tts_playing,
+            idle_mins,
+            DEFAULT_MAX_TICK_MS,
+        )
+    }
+
+    /// Advance a foreground-lifecycle-managed timer (e.g. Android inside
+    /// `repeatOnLifecycle(RESUMED)`, where `ON_PAUSE` stops ticking and
+    /// `ON_RESUME` calls [`Self::resume_clock`]). Allows tick gaps shorter than
+    /// the idle timeout so e-ink CPU suspension or timer throttling between
+    /// page turns does not discard active reading time; if `idle_mins` elapses
+    /// without interaction, Option A still rewinds the idle period cleanly.
+    pub fn tick_foreground(
+        &mut self,
+        now_ms: u64,
+        menus_or_paused: bool,
+        tts_playing: bool,
+        idle_mins: u32,
+    ) -> TimerTickResult {
+        let max_dt_ms = if idle_mins > 0 {
+            u64::from(idle_mins).saturating_mul(60_000)
+        } else {
+            DEFAULT_MAX_TICK_MS
+        };
+        self.tick_with_max_dt(now_ms, menus_or_paused, tts_playing, idle_mins, max_dt_ms)
+    }
+
+    /// Catch up a running foreground timer on user interaction (`turnPage`,
+    /// word lookup, scroll, etc.) before clearing idle state. Returns the tick
+    /// result from right before the interaction cleared `idle_paused`.
+    pub fn note_activity_while_running(
+        &mut self,
+        now_ms: u64,
+        idle_mins: u32,
+    ) -> TimerTickResult {
+        let res = self.tick_foreground(now_ms, false, false, idle_mins);
+        self.note_activity(now_ms);
+        res
+    }
+
+    pub fn tick_with_max_dt(
+        &mut self,
+        now_ms: u64,
+        menus_or_paused: bool,
+        tts_playing: bool,
+        idle_mins: u32,
+        max_dt_ms: u64,
+    ) -> TimerTickResult {
         let dt = now_ms.saturating_sub(self.last_tick_ms);
         self.last_tick_ms = now_ms;
-        let valid_dt = if dt > 0 && dt < 10_000 { dt } else { 0 };
+        let valid_dt = if dt > 0 && dt < max_dt_ms { dt } else { 0 };
 
         if tts_playing {
             self.listen_ms = self.listen_ms.saturating_add(valid_dt);
@@ -644,6 +705,7 @@ impl SessionTimerCore {
                 trimmed_now: false,
                 trimmed_ms: 0,
                 idle_paused: false,
+                idle_elapsed_ms: 0,
             };
         }
 
@@ -656,14 +718,13 @@ impl SessionTimerCore {
                 trimmed_now: false,
                 trimmed_ms: 0,
                 idle_paused: self.idle_paused,
+                idle_elapsed_ms: 0,
             };
         }
 
         let idle_ms = u64::from(idle_mins).saturating_mul(60_000);
-        if !self.idle_paused
-            && idle_ms > 0
-            && now_ms.saturating_sub(self.last_activity_ms) >= idle_ms
-        {
+        let since_activity = now_ms.saturating_sub(self.last_activity_ms);
+        if !self.idle_paused && idle_ms > 0 && since_activity >= idle_ms {
             self.idle_paused = true;
             let trim = self.idle_ticked_ms.min(self.active_ms);
             self.active_ms = self.active_ms.saturating_sub(trim);
@@ -674,6 +735,7 @@ impl SessionTimerCore {
                 trimmed_now: true,
                 trimmed_ms: trim,
                 idle_paused: true,
+                idle_elapsed_ms: since_activity,
             };
         }
 
@@ -688,6 +750,7 @@ impl SessionTimerCore {
             trimmed_now: false,
             trimmed_ms: 0,
             idle_paused: self.idle_paused,
+            idle_elapsed_ms: if self.idle_paused { since_activity } else { 0 },
         }
     }
 }
@@ -1165,6 +1228,61 @@ mod tests {
         assert!(res.trimmed_now);
         assert!(res.idle_paused);
         assert_eq!(res.active_ms, 10_000);
+        assert_eq!(res.idle_elapsed_ms, 60_000);
+    }
+
+    #[test]
+    fn foreground_timer_preserves_eink_cpu_sleep_reading_and_still_trims_real_idle() {
+        let mut t = SessionTimerCore::new(0, 0);
+        // Simulate Boox e-ink reading: 5 normal 1s ticks, then 25s CPU suspend while reading
+        // a page, then user turns the page at t=30s (repeated across 6 pages = 3 full minutes).
+        let mut now = 0u64;
+        for _page in 0..6 {
+            for _ in 0..5 {
+                now += 1_000;
+                let r = t.tick_foreground(now, false, false, 10);
+                assert!(!r.idle_paused);
+            }
+            now += 25_000;
+            let r = t.note_activity_while_running(now, 10);
+            assert!(!r.idle_paused);
+            assert!(!r.trimmed_now);
+        }
+        assert_eq!(t.active_ms, 180_000);
+
+        // If CPU suspends for 30s and wakes without user interaction, then the user stays away
+        // past the 10-minute idle threshold, Option A rewinds the entire idle period (including
+        // the 30s gap) back to the 180s of real reading.
+        now += 30_000;
+        let mid = t.tick_foreground(now, false, false, 10);
+        assert!(!mid.idle_paused);
+        assert_eq!(mid.active_ms, 210_000);
+
+        now += 570_000; // total 600s since last interaction at 180s
+        let idle = t.tick_foreground(now, false, false, 10);
+        assert!(idle.trimmed_now);
+        assert!(idle.idle_paused);
+        assert_eq!(idle.trimmed_ms, 30_000);
+        assert_eq!(idle.idle_elapsed_ms, 600_000);
+        assert_eq!(idle.active_ms, 180_000);
+
+        // If CPU suspends for 15 minutes right after 5s of ticks and user finally taps to wake:
+        // note_activity_while_running must trim the 5s, NOT credit the 15-minute gap, and report
+        // idle_paused + idle_elapsed_ms so the host can rewind ended_ms / roll over the session.
+        t.note_activity(now);
+        for _ in 0..5 {
+            now += 1_000;
+            t.tick_foreground(now, false, false, 10);
+        }
+        assert_eq!(t.active_ms, 185_000);
+        now += 900_000;
+        let wake = t.note_activity_while_running(now, 10);
+        assert!(wake.trimmed_now);
+        assert!(wake.idle_paused);
+        assert_eq!(wake.trimmed_ms, 5_000);
+        assert_eq!(wake.idle_elapsed_ms, 905_000);
+        assert_eq!(wake.active_ms, 180_000);
+        assert!(!t.idle_paused, "interaction cleared idle_paused for new reading");
     }
 
     #[test]

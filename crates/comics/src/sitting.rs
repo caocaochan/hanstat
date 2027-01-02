@@ -66,9 +66,20 @@ pub struct Clock {
     left: Option<u64>,
     last_counted: bool,
     last_taken_back_ms: u64,
+    /// True for foreground-lifecycle-managed hosts (Android `RESUMED` loop),
+    /// allowing CPU-sleep tick gaps shorter than `idle_mins` to be counted.
+    foreground: bool,
 }
 
 impl Clock {
+    /// Clock for a host with an OS foreground pause hook (Android).
+    pub fn new_foreground() -> Self {
+        Self {
+            foreground: true,
+            ..Self::default()
+        }
+    }
+
     /// To be called once a second. Returns what is to be stored now.
     pub fn tick(&mut self, open: Option<Open>, now: Now) -> Vec<Session> {
         self.last_counted = false;
@@ -98,7 +109,8 @@ impl Clock {
         if since < now.ms {
             sitting.clock.resume_clock(now.ms);
         }
-        let (saved, counted, taken_back_ms) = sitting.tick(open.seen, now.ms, now.idle_mins);
+        let (saved, counted, taken_back_ms) =
+            sitting.tick(open.seen, now.ms, now.idle_mins, self.foreground);
         self.last_counted = counted;
         self.last_taken_back_ms = taken_back_ms;
         out.extend(saved);
@@ -209,16 +221,34 @@ impl Sitting {
     }
 
     /// Returns `(saved_session, counted, taken_back_ms)`.
-    fn tick(&mut self, seen: Seen, now: u64, idle_mins: u32) -> (Option<Session>, bool, u64) {
+    fn tick(
+        &mut self,
+        seen: Seen,
+        now: u64,
+        idle_mins: u32,
+        foreground: bool,
+    ) -> (Option<Session>, bool, u64) {
         let place = hash(&seen.place);
-        if place != self.place {
-            self.place = place;
-            self.clock.note_activity(now);
-        }
+        let moved = place != self.place;
+        self.place = place;
         self.lang = seen.lang;
         let before = self.clock.active_ms;
         let still = seen.away || self.paused;
-        let tick = self.clock.tick(now, still, false, idle_mins);
+        let tick = if foreground {
+            if moved && !still {
+                self.clock.note_activity_while_running(now, idle_mins)
+            } else {
+                if moved {
+                    self.clock.note_activity(now);
+                }
+                self.clock.tick_foreground(now, still, false, idle_mins)
+            }
+        } else {
+            if moved {
+                self.clock.note_activity(now);
+            }
+            self.clock.tick(now, still, false, idle_mins)
+        };
         let counted = self.clock.active_ms > before;
         if counted {
             let more = self.clock.active_ms - before;
@@ -236,7 +266,10 @@ impl Sitting {
                 }
             }
         }
-        let saved = if tick.trimmed_now || now.saturating_sub(self.saved_at) >= SAVE_MS {
+        let saved = if tick.trimmed_now {
+            let end = now.saturating_sub(tick.idle_elapsed_ms).max(self.started);
+            self.save(end)
+        } else if now.saturating_sub(self.saved_at) >= SAVE_MS {
             self.save(now)
         } else {
             None
@@ -311,7 +344,7 @@ mod tests {
             let mut out = None;
             for _ in 0..secs {
                 now += 1000;
-                out = s.tick(seen(place, texts), now, 5).0.or(out);
+                out = s.tick(seen(place, texts), now, 5, false).0.or(out);
             }
             out
         };
@@ -331,11 +364,38 @@ mod tests {
         s.renew(100_000);
         assert_eq!(s.save(100_000), None);
         for n in 1..=6 {
-            s.tick(seen("3", &[("2", "再见")]), 100_000 + n * 1000, 5);
+            s.tick(seen("3", &[("2", "再见")]), 100_000 + n * 1000, 5, false);
         }
         let next = s.save(106_000).unwrap();
         assert_eq!((next.ms, next.chars), (6000, 0));
         assert_ne!(next.id, id);
+    }
+
+    #[test]
+    fn foreground_clock_counts_eink_cpu_sleep_gaps_under_idle() {
+        let mut c = Clock::new_foreground();
+        let open = |place: &str| Open {
+            book: book_id("boox"),
+            title: "漫画".into(),
+            seen: seen(place, &[("1", "你好世界")]),
+        };
+        let mut now = Now {
+            ms: 1_000,
+            day: 1,
+            idle_mins: 10,
+            auto_start: true,
+        };
+        // Start on page 1 and tick 5 normal seconds.
+        c.tick(Some(open("p1")), now);
+        for _ in 0..5 {
+            now.ms += 1_000;
+            c.tick(Some(open("p1")), now);
+        }
+        // Boox suspends CPU for 25 s while user reads page 1, then flips to page 2.
+        now.ms += 25_000;
+        let saved = c.tick(Some(open("p2")), now);
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].ms, 30_000);
     }
 
     #[test]
@@ -380,11 +440,11 @@ mod tests {
     fn a_comic_left_open_and_a_stopped_clock_count_nothing() {
         let mut s = Sitting::new(book_id("a"), "柯南", Lang::Zh, 0, false);
         for n in 1..=10 {
-            s.tick(seen("1", &[]), n * 1000, 1);
+            s.tick(seen("1", &[]), n * 1000, 1, false);
         }
         let mut trimmed = None;
         for n in 11..=200 {
-            trimmed = s.tick(seen("1", &[]), n * 1000, 1).0.or(trimmed);
+            trimmed = s.tick(seen("1", &[]), n * 1000, 1, false).0.or(trimmed);
         }
         assert!(!s.is_running());
         assert_eq!(
@@ -396,11 +456,11 @@ mod tests {
             Some(0),
             "what was stored is taken back"
         );
-        s.tick(seen("2", &[]), 201_000, 1);
+        s.tick(seen("2", &[]), 201_000, 1, false);
         assert!(s.is_running());
         s.toggle(201_000);
         assert!(!s.is_running());
-        s.tick(seen("3", &[("3", "你")]), 209_000, 1);
+        s.tick(seen("3", &[("3", "你")]), 209_000, 1, false);
         assert_eq!((s.clock.active_ms, s.chars), (1000, 0));
         assert_eq!(s.summary(), "Less than a minute");
     }

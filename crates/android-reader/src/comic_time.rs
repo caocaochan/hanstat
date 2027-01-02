@@ -72,7 +72,7 @@ impl ComicClock {
 impl ComicClock {
     #[uniffi::constructor]
     pub fn new() -> Arc<Self> {
-        Arc::default()
+        Arc::new(Self(Mutex::new(Clock::new_foreground())))
     }
 
     /// To be called once a second, with `None` when no comic is open.
