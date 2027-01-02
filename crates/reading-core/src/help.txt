@@ -563,7 +563,8 @@ book-analysis|Analysis|Choose segmentation, difficulty and vocabulary rules.|Cha
 comics|Comics|Manage recognition models and comic reading preferences.
 read-aloud|Read aloud|Select speech engines, voices and audio generation options.
 -|Start counting reading time|Start with the book or wait for manual activation.
--|Pause timer after idle|Set how long the timer waits after your last interaction.
+-|Pause timer after idle|Set how long the timer waits after your last interaction, or turn it off to keep counting until you pause or leave the reader.
+-|Merge nearby reading sessions|Combine consecutive sessions of the same book when the gap is shorter than your chosen limit, or turn it off to keep each session separate.
 -|New day starts at|Set the local hour when daily reading totals roll over.
 -|Week starts on|Choose the first day of the week across statistics, calendars and weekly views.|Synced across devices.
 -|Daily reading goal|Adjust the target for minutes, characters and listening.
