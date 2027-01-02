@@ -358,6 +358,8 @@ impl YeduApp {
         hanstat::tts_core::local::shutdown();
         hanstat::llm::shutdown();
         hanstat::ocr::shutdown();
+        hanstat::korean::Analyzer::unload();
+        hanstat::japanese::unload();
         window.remove_window();
         if cfg!(target_os = "linux") {
             cx.quit();

@@ -568,7 +568,7 @@ pub fn dictionary_forms<'a>(lang: Lang, words: impl IntoIterator<Item = &'a str>
                 None
             } else {
                 let Some(kiwi) = ko
-                    .get_or_insert_with(|| crate::korean::Analyzer::shared(&[]).ok())
+                    .get_or_insert_with(crate::korean::Analyzer::shared_any)
                     .as_ref()
                 else {
                     // Kiwi not installed: resolve conservatively without caching under Kiwi.
@@ -1717,7 +1717,10 @@ pub fn read_word_list(path: &Path) -> Result<WordList, String> {
 pub fn read_korean_list(path: &Path) -> Result<WordList, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
     let (text, _, _, _) = crate::extract::txt::decode(&bytes, crate::extract::EncodingChoice::Auto);
-    let analyzer = crate::korean::Analyzer::shared(&[])?;
+    let analyzer = match crate::korean::Analyzer::shared_any() {
+        Some(a) => a,
+        None => crate::korean::Analyzer::shared(&[])?,
+    };
     let mut words = Vec::new();
     let mut seen = HashSet::new();
     let mut norm = chars::NormStats::default();
@@ -1759,7 +1762,10 @@ pub fn read_korean_list(path: &Path) -> Result<WordList, String> {
 pub fn read_japanese_list(path: &Path) -> Result<WordList, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
     let (text, _, _, _) = crate::extract::txt::decode(&bytes, crate::extract::EncodingChoice::Auto);
-    let analyzer = crate::japanese::shared(&[])?;
+    let analyzer = match crate::japanese::shared_any() {
+        Some(a) => a,
+        None => crate::japanese::shared(&[])?,
+    };
     let mut words = Vec::new();
     let mut seen = HashSet::new();
     let mut norm = chars::NormStats::default();

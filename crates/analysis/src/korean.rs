@@ -76,16 +76,17 @@ pub fn dictionary_form(word: &str, tokens: &[Morpheme]) -> Option<String> {
     lemma.filter(|l| l != word)
 }
 
-/// The names worth adding to Kiwi as user words: Hangul or Hanja, NFC, unique.
+/// The names worth adding to Kiwi as user words: Hangul or Hanja, NFC, sorted and unique.
 pub fn user_words(names: &[String]) -> Vec<String> {
-    let mut seen = std::collections::HashSet::new();
-    names
+    let mut words: Vec<String> = names
         .iter()
         .map(|n| n.trim())
         .filter(|n| !n.is_empty() && n.chars().any(|c| is_syllable(c) || chars::is_han(c)))
         .map(|n| n.nfc().collect::<String>())
-        .filter(|n| seen.insert(n.clone()))
-        .collect()
+        .collect();
+    words.sort();
+    words.dedup();
+    words
 }
 
 /// One morpheme as Kiwi reports it: form, tag, start and length in the
@@ -527,6 +528,8 @@ mod tests {
             "韓國".to_owned(),
             "韓國".to_owned(),
         ];
-        assert_eq!(user_words(&names), ["민지", "韓國"]);
+        assert_eq!(user_words(&names), ["韓國", "민지"]);
+        let reversed: Vec<String> = names.into_iter().rev().collect();
+        assert_eq!(user_words(&reversed), ["韓國", "민지"]);
     }
 }

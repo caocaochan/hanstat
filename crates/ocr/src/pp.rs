@@ -76,8 +76,9 @@ pub struct PpOcr {
     files: Files,
     cpu_only: bool,
     threads: usize,
-    /// One for each [`Set`], loaded when first needed.
-    sessions: [Option<ppocr::PpOcr>; 3],
+    /// Active session for one [`Set`]; switching language sets drops the
+    /// previous session before constructing the new one so models do not overlap.
+    session: Option<(Set, ppocr::PpOcr)>,
 }
 
 impl PpOcr {
@@ -88,7 +89,7 @@ impl PpOcr {
             files,
             cpu_only,
             threads: threads.max(1),
-            sessions: [None, None, None],
+            session: None,
         })
     }
 
@@ -108,8 +109,14 @@ impl PpOcr {
         #[cfg(target_os = "android")]
         let _pinned = crate::cores::Pinned::to_fast();
         let set = Set::of(lang);
-        let slot = &mut self.sessions[set as usize];
-        if slot.is_none() {
+        if self
+            .session
+            .as_ref()
+            .is_none_or(|(loaded, _)| *loaded != set)
+        {
+            // Drop the previous language set's ONNX sessions before building the
+            // replacement so det.onnx/rec.onnx heaps do not coexist.
+            self.session = None;
             let files = &self.files;
             let (detector, recogniser) = match set {
                 Set::Most => (&files.models, &files.models),
@@ -135,9 +142,13 @@ impl PpOcr {
                 },
                 ..Default::default()
             };
-            *slot = Some(ppocr::PpOcr::with_config(paths, config).map_err(|e| e.to_string())?);
+            let created = ppocr::PpOcr::with_config(paths, config).map_err(|e| e.to_string())?;
+            self.session = Some((set, created));
         }
-        slot.as_mut().ok_or_else(|| "no session".to_owned())
+        self.session
+            .as_mut()
+            .map(|(_, s)| s)
+            .ok_or_else(|| "no session".to_owned())
     }
 }
 

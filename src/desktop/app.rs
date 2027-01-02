@@ -264,6 +264,8 @@ pub struct YeduApp {
     pub batch_cancel: Option<Arc<AtomicBool>>,
     pub auto_refresh_done_key: Option<String>,
     pub style_auto_started: bool,
+    pub kiwi_warming: bool,
+    pub sudachi_warming: bool,
 
     // Reader state
     pub reader_theme_id: String,
@@ -1856,6 +1858,9 @@ impl YeduApp {
                             if app.check_goal_celebration(cx) {
                                 changed = true;
                             }
+                            if crate::reader_state::take_kiwi_warm_request() {
+                                app.prewarm_lang_analyzer(Lang::Ko, cx);
+                            }
                             if app
                                 .pending_book_undo
                                 .as_ref()
@@ -1885,12 +1890,12 @@ impl YeduApp {
         })
         .detach();
 
-        // Pre-warm Jieba and cached Sudachi off the UI thread so the first reader
-        // frame or hover never stalls.
+        // Pre-warm Jieba off the UI thread so the first Chinese hover/page
+        // never stalls. Heavy morphological models (Kiwi, Sudachi) are warmed
+        // lazily when a Korean or Japanese book is opened.
         cx.background_executor()
             .spawn(async {
                 crate::reader_state::prewarm_reader_jieba();
-                hanstat::japanese::prewarm();
             })
             .detach();
 
@@ -2038,6 +2043,8 @@ impl YeduApp {
             batch_cancel: None,
             auto_refresh_done_key: None,
             style_auto_started: false,
+            kiwi_warming: false,
+            sudachi_warming: false,
             reader_theme_id,
             reader_layout,
             reader_layout_main: reader_layout,

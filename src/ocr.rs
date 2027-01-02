@@ -132,7 +132,7 @@ const START_LIMIT: Duration = Duration::from_secs(60);
 /// A page takes up to a second, a very long strip several.
 const PAGE_LIMIT: Duration = Duration::from_secs(60);
 
-static HOSTS: [Mutex<Option<Host>>; 2] = [Mutex::new(None), Mutex::new(None)];
+static HOST: Mutex<Option<(Engine, Host)>> = Mutex::new(None);
 
 /// The lines of a page. Blocks: call it on a background thread.
 pub fn read(engine: Engine, page: Arc<Page>, lang: Lang) -> Result<Vec<Line>, OcrError> {
@@ -140,15 +140,20 @@ pub fn read(engine: Engine, page: Arc<Page>, lang: Lang) -> Result<Vec<Line>, Oc
         return Err(OcrError::NotInstalled);
     }
     let answer = {
-        let mut slot = HOSTS[engine as usize]
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut slot = HOST.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.as_ref().is_some_and(|(active, _)| *active != engine) {
+            // Stop the previous engine's worker (~500–850 MB) before starting
+            // the replacement so both worker processes do not coexist.
+            if let Some((_, old)) = slot.take() {
+                old.stop();
+            }
+        }
         if slot.is_none() {
             let exe = std::env::current_exe().map_err(|e| OcrError::Unavailable(e.to_string()))?;
-            *slot = Some(Host::new(exe, setup(engine), IDLE));
+            *slot = Some((engine, Host::new(exe, setup(engine), IDLE)));
         }
         match slot.as_ref() {
-            Some(host) => host.ask(page, lang),
+            Some((_, host)) => host.ask(page, lang),
             None => return Err(OcrError::Unavailable("no worker".to_owned())),
         }
     };
@@ -157,14 +162,12 @@ pub fn read(engine: Engine, page: Arc<Page>, lang: Lang) -> Result<Vec<Line>, Oc
         .unwrap_or_else(|_| Err(OcrError::Failed("the reader stopped".to_owned())))
 }
 
-/// End the helper processes at once, before their files are deleted and on
+/// End the helper process at once, before its files are deleted and on
 /// exit. A page being read then fails.
 pub fn shutdown() {
-    for host in &HOSTS {
-        let host = host.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Some(host) = host {
-            host.stop();
-        }
+    let host = HOST.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some((_, host)) = host {
+        host.stop();
     }
 }
 

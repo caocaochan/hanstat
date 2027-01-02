@@ -439,12 +439,14 @@ impl YeduApp {
                 }
                 if !upgraded_langs.is_empty() {
                     crate::reader_state::invalidate_word_mark_cache();
-                    if app
+                    if let Some(open_lang) = app
                         .store
                         .open_book
                         .as_ref()
-                        .is_some_and(|b| upgraded_langs.contains(&b.lang))
+                        .filter(|b| upgraded_langs.contains(&b.lang))
+                        .map(|b| b.lang)
                     {
+                        app.prewarm_lang_analyzer(open_lang, cx);
                         app.trigger_book_analysis(cx);
                     }
                     app.trigger_library_recompute(cx);

@@ -3,6 +3,59 @@
 use super::*;
 
 impl YeduApp {
+    /// Warm Kiwi or Sudachi on the background executor when opening or reading
+    /// a Korean/Japanese book (using that language's forced-name list so the
+    /// reader and book analysis share the exact same single-slot instance).
+    pub fn prewarm_lang_analyzer(&mut self, lang: Lang, cx: &mut Context<Self>) {
+        if lang.is_ko() {
+            if self.kiwi_warming
+                || hanstat::korean::Analyzer::is_loaded()
+                || !hanstat::models::KIWI.is_some_and(|m| m.is_cached())
+            {
+                return;
+            }
+            self.kiwi_warming = true;
+            let words = crate::stats_engine::user_words_for(Lang::Ko, &self.store.known);
+            cx.spawn(async move |this, cx| {
+                let ok = cx
+                    .background_executor()
+                    .spawn(async move { hanstat::korean::Analyzer::shared(&words).is_ok() })
+                    .await;
+                let _ = this.update(cx, |app, cx| {
+                    app.kiwi_warming = false;
+                    if ok {
+                        crate::reader_state::invalidate_word_mark_cache();
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        } else if lang.is_ja() {
+            if self.sudachi_warming
+                || hanstat::japanese::is_loaded()
+                || !hanstat::models::SUDACHI.is_cached()
+            {
+                return;
+            }
+            self.sudachi_warming = true;
+            let words = crate::stats_engine::user_words_for(Lang::Ja, &self.store.known);
+            cx.spawn(async move |this, cx| {
+                let ok = cx
+                    .background_executor()
+                    .spawn(async move { hanstat::japanese::shared(&words).is_ok() })
+                    .await;
+                let _ = this.update(cx, |app, cx| {
+                    app.sudachi_warming = false;
+                    if ok {
+                        crate::reader_state::invalidate_word_mark_cache();
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
     pub fn finish_open_book(&mut self, cx: &mut Context<Self>) {
         if let Some(open) = &self.store.open_book {
             self.open_reading_dates(vec![open.id.clone()], false, true, cx);
@@ -82,6 +135,7 @@ impl YeduApp {
             .detach();
         } else {
             crate::reader_state::set_active_chinese_cutter(None);
+            self.prewarm_lang_analyzer(open_lang, cx);
         }
         self.ensure_chapter_images_async(ch_idx, cx);
         self.spawn_hydrate_unloaded_chapters(cx);
@@ -116,6 +170,7 @@ impl YeduApp {
             .map(|b| (b.current_chapter, b.lang))
         {
             self.sync_tts_slot_for_book(open_lang_slot, cx);
+            self.prewarm_lang_analyzer(open_lang_slot, cx);
             self.reader_pages_cache_key = None;
             self.vn_slides_cache_key = None;
             self.vn_reveal_start = None;
@@ -186,6 +241,7 @@ impl YeduApp {
                         app.apply_layout_for_open_book();
                         app.restore_reader_script(cx);
                         app.sync_tts_slot_for_book(open_lang_slot, cx);
+                        app.prewarm_lang_analyzer(open_lang_slot, cx);
                         app.reader_pages_cache_key = None;
                         app.reader_scroll_list = None;
                         app.vn_slides_cache_key = None;

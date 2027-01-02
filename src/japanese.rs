@@ -5,7 +5,7 @@
 pub use hanstat_analysis::japanese::*;
 
 use crate::models;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 
 /// Paragraphs analysed and cached for reader highlights, generated furigana,
 /// popup hints, and page search, newest last.
@@ -14,15 +14,48 @@ const TOKEN_CACHE_CAP: usize = 128;
 type CachedTokens = (u64, usize, Arc<Vec<Token>>);
 static TOKEN_CACHE: Mutex<Vec<CachedTokens>> = Mutex::new(Vec::new());
 
+struct SharedState {
+    analyzer: Option<Arc<Analyzer>>,
+    busy: bool,
+}
+
 /// The analyzer in use ([`shared`]).
-static SHARED: Mutex<Option<Arc<Analyzer>>> = Mutex::new(None);
+static SHARED: Mutex<SharedState> = Mutex::new(SharedState {
+    analyzer: None,
+    busy: false,
+});
+static SHARED_READY: Condvar = Condvar::new();
+
+struct BusyGuard(bool);
+
+impl BusyGuard {
+    fn disarm(&mut self, st: &mut SharedState) {
+        st.busy = false;
+        self.0 = false;
+        SHARED_READY.notify_all();
+    }
+}
+
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            let mut st = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+            st.busy = false;
+            SHARED_READY.notify_all();
+        }
+    }
+}
 
 /// The analyzer with forced `names` (see [`Analyzer::load_with_names`]),
 /// loading the cached dictionary. Never downloads automatically.
 pub fn shared(names: &[String]) -> Result<Arc<Analyzer>, String> {
-    let mut shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(a) = &*shared
-        && a.names() == clean_names(names)
+    let clean = clean_names(names);
+    let mut st = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+    while st.busy {
+        st = SHARED_READY.wait(st).unwrap_or_else(|e| e.into_inner());
+    }
+    if let Some(a) = &st.analyzer
+        && a.names() == clean.as_slice()
     {
         return Ok(a.clone());
     }
@@ -32,32 +65,77 @@ pub fn shared(names: &[String]) -> Result<Arc<Analyzer>, String> {
                 .to_owned(),
         );
     }
+    st.busy = true;
+    let mut guard = BusyGuard(true);
+    let old = st.analyzer.take();
+    drop(st);
+    // Drop the previous mmap before mapping the replacement.
+    drop(old);
     let dir = models::SUDACHI.dir();
     let a = Arc::new(Analyzer::load_with_names(
         &dir.join("system_core.dic"),
-        names,
+        &clean,
     )?);
-    *shared = Some(a.clone());
     TOKEN_CACHE
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clear();
+    let mut st = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+    st.analyzer = Some(a.clone());
+    guard.disarm(&mut st);
     Ok(a)
 }
 
 /// The shared analyzer whatever its names, or one without names if the
 /// dictionary is already downloaded; `None` otherwise (never downloads).
 pub fn shared_any() -> Option<Arc<Analyzer>> {
-    let mut shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(a) = &*shared {
+    let mut st = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+    while st.busy {
+        st = SHARED_READY.wait(st).unwrap_or_else(|e| e.into_inner());
+    }
+    if let Some(a) = &st.analyzer {
         return Some(a.clone());
     }
     if !models::SUDACHI.is_cached() {
         return None;
     }
+    st.busy = true;
+    let mut guard = BusyGuard(true);
+    drop(st);
     let a = Arc::new(Analyzer::load(&models::SUDACHI.dir().join("system_core.dic")).ok()?);
-    *shared = Some(a.clone());
+    let mut st = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+    st.analyzer = Some(a.clone());
+    guard.disarm(&mut st);
     Some(a)
+}
+
+/// Whether the Sudachi dictionary is currently mapped in memory.
+pub fn is_loaded() -> bool {
+    SHARED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .analyzer
+        .is_some()
+}
+
+/// Unmap the resident Sudachi dictionary and clear cached tokens (call before
+/// deleting or moving the model directory or shutting down).
+pub fn unload() {
+    let mut st = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+    while st.busy {
+        st = SHARED_READY.wait(st).unwrap_or_else(|e| e.into_inner());
+    }
+    st.busy = true;
+    let mut guard = BusyGuard(true);
+    let old = st.analyzer.take();
+    drop(st);
+    drop(old);
+    TOKEN_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+    let mut st = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+    guard.disarm(&mut st);
 }
 
 /// Load the cached Sudachi dictionary into memory if already downloaded

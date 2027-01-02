@@ -215,6 +215,8 @@ fn read(
 ) -> Result<()> {
     let lang = seg.lang.ok_or("Choose a language")?;
     let mut tokenizer = None;
+    let mut ko_analyzer = None;
+    let mut ja_analyzer = None;
     let total: i64 = db.query_row(
         "SELECT (SELECT count(*) FROM cards)+(SELECT count(*) FROM revlog)",
         [],
@@ -290,16 +292,24 @@ fn read(
                         add(&k)
                     }
                 } else if lang.is_ko() {
-                    let an = crate::korean::Analyzer::shared(&seg.user_words)?;
-                    for k in crate::korean::field_lemmas(&an, &text)? {
+                    if ko_analyzer.is_none() {
+                        ko_analyzer = Some(crate::korean::Analyzer::shared(&seg.user_words)?);
+                    }
+                    let an = ko_analyzer.as_ref().unwrap();
+                    for k in crate::korean::field_lemmas(an, &text)? {
                         add(&k)
                     }
                 } else if lang.is_ja() {
-                    let an = crate::japanese::shared(&seg.user_words)
-                        .ok()
-                        .or_else(crate::japanese::shared_any)
-                        .ok_or("Japanese dictionary unavailable")?;
-                    for k in hanstat_analysis::japanese::field_keys(&an, &text)? {
+                    if ja_analyzer.is_none() {
+                        ja_analyzer = Some(
+                            crate::japanese::shared(&seg.user_words)
+                                .ok()
+                                .or_else(crate::japanese::shared_any)
+                                .ok_or("Japanese dictionary unavailable")?,
+                        );
+                    }
+                    let an = ja_analyzer.as_ref().unwrap();
+                    for k in hanstat_analysis::japanese::field_keys(an, &text)? {
                         add(&k)
                     }
                 } else if let Some(parts) = hanstat_reading_core::knowledge::chinese_field(&text) {

@@ -17,7 +17,7 @@ use hanstat_progress::history::{
     reviews::{Batch, Card as ProgressCard, Limit as ProgressLimit, Review as ProgressReview},
 };
 use hanstat_reading_core::knowledge::{Names, fold};
-use hanstat_reading_core::lang::Lang;
+use hanstat_reading_core::lang::{Lang, PerLang};
 use hanstat_reading_core::script::Variant;
 use hanstat_review::fresh::{self, FreshSentence};
 use hanstat_review::make::{self, DeckName};
@@ -67,38 +67,58 @@ pub struct PrepareState {
     pub seq: u64,
 }
 
-fn tokenize_desktop(lang: Lang, text: &str, user_words: &[String]) -> Vec<(String, u32)> {
-    let zh = lang
-        .is_zh()
-        .then(|| {
-            ChineseCutter::new(
-                SegmenterKind::Jieba,
-                user_words,
-                &[],
-                None,
-                &[],
-                Variant::Unknown,
-            )
-            .ok()
-        })
-        .flatten();
-    let ja = lang
-        .is_ja()
-        .then(|| {
-            hanstat::japanese::shared(user_words)
+/// Short-lived per-task tokenizer hoisted outside chapter/sentence loops so
+/// Chinese/Japanese/Korean analyzers are acquired at most once per batch and
+/// dropped as soon as the task finishes (never pinned across idle periods).
+struct DesktopTokenizer {
+    lang: Lang,
+    zh: Option<ChineseCutter>,
+    ja: Option<Arc<hanstat::japanese::Analyzer>>,
+    ko: Option<Arc<hanstat::korean::Analyzer>>,
+}
+
+impl DesktopTokenizer {
+    fn new(lang: Lang, user_words: &[String]) -> Self {
+        let zh = lang
+            .is_zh()
+            .then(|| {
+                ChineseCutter::new(
+                    SegmenterKind::Jieba,
+                    user_words,
+                    &[],
+                    None,
+                    &[],
+                    Variant::Unknown,
+                )
                 .ok()
-                .or_else(hanstat::japanese::shared_any)
+            })
+            .flatten();
+        let ja = lang
+            .is_ja()
+            .then(|| {
+                hanstat::japanese::shared(user_words)
+                    .ok()
+                    .or_else(hanstat::japanese::shared_any)
+            })
+            .flatten();
+        let ko = lang
+            .is_ko()
+            .then(|| {
+                hanstat::korean::Analyzer::shared(user_words)
+                    .ok()
+                    .or_else(hanstat::korean::Analyzer::shared_any)
+            })
+            .flatten();
+        Self { lang, zh, ja, ko }
+    }
+
+    fn words(&self, text: &str) -> Vec<(String, u32)> {
+        encounters::words(text, self.lang, self.zh.as_ref(), self.ja.as_deref(), |t| {
+            let an = self.ko.as_ref()?;
+            an.analyze(t).ok()
         })
-        .flatten();
-    let ko = lang
-        .is_ko()
-        .then(|| hanstat::korean::Analyzer::shared(user_words).ok())
-        .flatten();
-    encounters::words(text, lang, zh.as_ref(), ja.as_deref(), |t| {
-        let an = ko.as_ref()?;
-        an.analyze(t).ok()
-    })
-    .unwrap_or_default()
+        .unwrap_or_default()
+    }
 }
 
 fn byte_index_at_utf16(s: &str, utf16_target: u32) -> usize {
@@ -390,26 +410,32 @@ impl YeduApp {
             .map(|c| c.paragraphs.join("\n"))
             .collect();
         let fold_zh = lang.is_zh() && self.reader_knowledge[lang].as_ref().is_none_or(|k| k.fold);
-        let user_words: Vec<String> = self.user_names.iter().cloned().collect();
+        let user_words = crate::stats_engine::user_words_for(lang, &self.store.known);
 
         cx.spawn(async move |_, cx| {
             cx.background_executor()
                 .spawn(async move {
                     let mut next_chapter: HashMap<String, u32> = HashMap::new();
                     let mut rest_of_book: HashMap<String, u32> = HashMap::new();
-                    if let Some(txt) = next_text {
-                        for (w, _) in tokenize_desktop(lang, &txt, &user_words) {
+                    let tokenizer = (next_text.is_some() || !rest_texts.is_empty())
+                        .then(|| DesktopTokenizer::new(lang, &user_words));
+                    if let Some(txt) = next_text
+                        && let Some(tok) = &tokenizer
+                    {
+                        for (w, _) in tok.words(&txt) {
                             let key = fold(w.trim(), fold_zh);
                             if !key.is_empty() {
                                 *next_chapter.entry(key).or_default() += 1;
                             }
                         }
                     }
-                    for txt in rest_texts {
-                        for (w, _) in tokenize_desktop(lang, &txt, &user_words) {
-                            let key = fold(w.trim(), fold_zh);
-                            if !key.is_empty() && !next_chapter.contains_key(&key) {
-                                *rest_of_book.entry(key).or_default() += 1;
+                    if let Some(tok) = &tokenizer {
+                        for txt in rest_texts {
+                            for (w, _) in tok.words(&txt) {
+                                let key = fold(w.trim(), fold_zh);
+                                if !key.is_empty() && !next_chapter.contains_key(&key) {
+                                    *rest_of_book.entry(key).or_default() += 1;
+                                }
                             }
                         }
                     }
@@ -471,7 +497,10 @@ impl YeduApp {
             return;
         }
         let knowledge_by_lang = self.reader_knowledge.clone();
-        let user_words: Vec<String> = self.user_names.iter().cloned().collect();
+        let mut user_words_by_lang: PerLang<Vec<String>> = PerLang::default();
+        for l in Lang::ALL {
+            user_words_by_lang[l] = crate::stats_engine::user_words_for(l, &self.store.known);
+        }
         // Cache extracted chapter texts per (book_id, chapter) so fresh-sentence
         // searches don't re-parse full EPUBs from disk on every mature card.
         let chapter_cache: Arc<std::sync::Mutex<HashMap<String, Vec<String>>>> =
@@ -483,6 +512,9 @@ impl YeduApp {
                 };
                 let cur_trim = current_sentence.trim();
                 let mut found = Vec::new();
+                // Lazily initialized once per search and dropped on return so no
+                // analyzer Arc stays pinned in the long-lived SentenceFinder.
+                let mut tokenizer: Option<DesktopTokenizer> = None;
                 for b in &books {
                     if found.len() >= limit {
                         break;
@@ -553,7 +585,10 @@ impl YeduApp {
                             if found.iter().any(|f: &FreshSentence| f.sentence == sent) {
                                 continue;
                             }
-                            let toks = tokenize_desktop(lang, sent, &user_words);
+                            let tok = tokenizer.get_or_insert_with(|| {
+                                DesktopTokenizer::new(lang, &user_words_by_lang[lang])
+                            });
+                            let toks = tok.words(sent);
                             let tok_strs = toks.iter().map(|(w, _)| w.as_str());
                             if fresh::is_mostly_known(tok_strs, word, &k.table) {
                                 found.push(FreshSentence {
@@ -846,7 +881,7 @@ impl YeduApp {
             .clone()
             .unwrap_or_else(|| Arc::new(hanstat::anki::Knowledge::empty(lang.is_zh())));
         let fold_zh = lang.is_zh() && knowledge.fold;
-        let user_words: Vec<String> = self.user_names.iter().cloned().collect();
+        let user_words = crate::stats_engine::user_words_for(lang, &self.store.known);
         let dict_words = self.dict_engine.words();
 
         cx.spawn(async move |this, cx| {
@@ -892,7 +927,7 @@ impl YeduApp {
                     };
 
                     let names = Names::new(user_words.iter(), fold_zh);
-                    let tokens = tokenize_desktop(lang, &ch_text, &user_words);
+                    let tokens = DesktopTokenizer::new(lang, &user_words).words(&ch_text);
                     let mut total_tokens = 0u32;
                     let mut known_tokens = 0u32;
                     struct Acc {

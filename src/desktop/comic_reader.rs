@@ -342,9 +342,13 @@ impl Work {
             .store()
             .and_then(|s| s.corrections(&self.comic, page as u32))
             .unwrap_or_default();
-        let kiwi = ask.lang.is_ko().then(crate::reader_state::reader_kiwi);
+        let kiwi = ask
+            .lang
+            .is_ko()
+            .then(hanstat::korean::Analyzer::shared_any)
+            .flatten();
         let by_kiwi;
-        let korean_space: &dyn Fn(&str, &str) -> bool = match kiwi.flatten() {
+        let korean_space: &dyn Fn(&str, &str) -> bool = match kiwi.as_deref() {
             Some(kiwi) => {
                 by_kiwi = move |a: &str, b: &str| ocr::korean_space(kiwi, a, b);
                 &by_kiwi
@@ -1359,6 +1363,11 @@ impl Marking {
             .cutter
             .clone()
             .or_else(|| self.lang.is_zh().then(|| self.new_cutter()).flatten());
+        let ko = self
+            .lang
+            .is_ko()
+            .then(hanstat::korean::Analyzer::shared_any)
+            .flatten();
         let mut out = Marks::new();
         for b in self.bubbles.iter().map(|b| &b.bubble) {
             let found = crate::reader_state::word_marks(
@@ -1369,6 +1378,7 @@ impl Marking {
                 self.lang,
                 self.key.forms,
                 cutter.as_deref(),
+                ko.as_deref(),
             );
             for mark in found.unwrap_or_default() {
                 // The statuses are only chosen, and shown, for Anki.

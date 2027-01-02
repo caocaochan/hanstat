@@ -729,8 +729,20 @@ pub fn marks_in_slice(
 }
 
 static READER_JIEBA_WARM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-static READER_KIWI: OnceLock<Option<Arc<hanstat::korean::Analyzer>>> = OnceLock::new();
+static KIWI_WARM_REQUESTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 static ACTIVE_CHINESE_CUTTER: RwLock<Option<Arc<reader_words::ChineseCutter>>> = RwLock::new(None);
+
+/// Signal the desktop app to warm Kiwi in the background (coalesced; called
+/// from non-blocking UI paths when Kiwi is cached on disk but not resident).
+pub fn request_kiwi_warm() {
+    KIWI_WARM_REQUESTED.store(true, std::sync::atomic::Ordering::Release);
+}
+
+/// Consume a pending background Kiwi warm-up request, if any.
+pub fn take_kiwi_warm_request() -> bool {
+    KIWI_WARM_REQUESTED.swap(false, std::sync::atomic::Ordering::AcqRel)
+}
 
 /// Build a book-accurate [`reader_words::ChineseCutter`] off the UI thread
 /// (LTP when cached and preferred, else Jieba; never downloads on the UI path).
@@ -801,9 +813,13 @@ pub fn history_span(
     history::enqueue(move || {
         let mut db = hanstat_progress::history::Store::open(&history::path())?;
         let ja = lang.is_ja().then(hanstat::japanese::shared_any).flatten();
+        let ko = lang
+            .is_ko()
+            .then(hanstat::korean::Analyzer::shared_any)
+            .flatten();
         db.span(input, &text, |t| {
             hanstat_analysis::encounters::words(t, lang, cutter.as_deref(), ja.as_deref(), |t| {
-                reader_kiwi()?.analyze(t).ok()
+                ko.as_deref()?.analyze(t).ok()
             })
         })
     })
@@ -813,22 +829,11 @@ fn active_chinese_cutter() -> Option<Arc<reader_words::ChineseCutter>> {
     ACTIVE_CHINESE_CUTTER.read().ok().and_then(|g| g.clone())
 }
 
-/// Cached Kiwi analyzer for Korean reader highlights, loaded only when the
-/// model is already cached on disk (never downloads on the UI thread).
-pub fn reader_kiwi() -> Option<&'static Arc<hanstat::korean::Analyzer>> {
-    if !hanstat::models::KIWI.is_some_and(|m| m.is_cached()) {
-        return None;
-    }
-    READER_KIWI
-        .get_or_init(|| hanstat::korean::Analyzer::shared(&[]).ok())
-        .as_ref()
-}
-
-/// Pre-warm the shared Jieba dictionary (and Kiwi when already cached on disk)
-/// on a background thread so the user's first hover/page never stalls the UI.
+/// Pre-warm the shared Jieba dictionary on a background thread so the user's
+/// first Chinese hover/page never stalls the UI. Kiwi (~530–640 MB) and
+/// Sudachi are warmed lazily when a Korean or Japanese book is opened.
 pub fn prewarm_reader_jieba() {
     reader_words::prewarm_jieba();
-    let _ = reader_kiwi();
     READER_JIEBA_WARM.store(true, std::sync::atomic::Ordering::Release);
 }
 
@@ -854,16 +859,21 @@ pub fn segmented_word_with(
     if lang.is_ko()
         && let Some(slice) = para.get(byte_start..)
         && slice.starts_with(|c| hanstat::korean::is_syllable(c) || hanstat::chars::is_han(c))
-        && let Some(Some(kiwi)) = READER_KIWI.get()
-        && let Ok(tokens) = kiwi.analyze(para)
-        && let Some((i, lemma)) = tokens
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| t.bytes.start == byte_start)
-            .find_map(|(i, t)| Some((i, t.lemma()?)))
-        && let Some(word) = para.get(byte_start..hanstat::korean::inflected_end(&tokens, i))
     {
-        return (word.chars().count(), Some(lemma));
+        if let Some(kiwi) = hanstat::korean::Analyzer::try_loaded() {
+            if let Ok(tokens) = kiwi.analyze(para)
+                && let Some((i, lemma)) = tokens
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, t)| t.bytes.start == byte_start)
+                    .find_map(|(i, t)| Some((i, t.lemma()?)))
+                && let Some(word) = para.get(byte_start..hanstat::korean::inflected_end(&tokens, i))
+            {
+                return (word.chars().count(), Some(lemma));
+            }
+        } else if hanstat::models::KIWI.is_some_and(|m| m.is_cached()) {
+            request_kiwi_warm();
+        }
     }
     (segmented_word_len_at(para, byte_start, lang, cutter), None)
 }
@@ -1121,6 +1131,15 @@ pub fn compute_word_marks(
     }
 
     let cutter = lang.is_zh().then(active_chinese_cutter).flatten();
+    let ko = if lang.is_ko() {
+        let loaded = hanstat::korean::Analyzer::try_loaded();
+        if loaded.is_none() && hanstat::models::KIWI.is_some_and(|m| m.is_cached()) {
+            request_kiwi_warm();
+        }
+        loaded
+    } else {
+        None
+    };
     let Some(marks) = word_marks(
         rendered_text,
         knowledge,
@@ -1129,6 +1148,7 @@ pub fn compute_word_marks(
         lang,
         match_forms,
         cutter.as_deref(),
+        ko.as_deref(),
     ) else {
         return std::sync::Arc::clone(EMPTY_MARKS.get_or_init(|| std::sync::Arc::new(Vec::new())));
     };
@@ -1141,6 +1161,7 @@ pub fn compute_word_marks(
 
 /// [`compute_word_marks`] without its cache, for any thread. `None` while
 /// Japanese cannot be cut into words.
+#[allow(clippy::too_many_arguments)]
 pub fn word_marks(
     rendered_text: &str,
     knowledge: &Knowledge,
@@ -1149,6 +1170,7 @@ pub fn word_marks(
     lang: Lang,
     match_forms: bool,
     cutter: Option<&reader_words::ChineseCutter>,
+    ko: Option<&hanstat::korean::Analyzer>,
 ) -> Option<Vec<WordMark>> {
     let should_show = |status: Status| -> bool {
         match mode {
@@ -1177,7 +1199,7 @@ pub fn word_marks(
         let units = hanstat::japanese::mode_b_units(&tokens);
         reader_words::highlight_japanese_units(&units, knowledge, &names, match_forms, should_show)
     } else if lang.is_ko() {
-        if let Some(kiwi) = reader_kiwi()
+        if let Some(kiwi) = ko
             && let Ok(morphemes) = kiwi.analyze(rendered_text)
         {
             let mut m = Vec::new();
@@ -3951,6 +3973,7 @@ mod tests {
                 Lang::Ko,
                 true,
                 None,
+                None,
             );
             Arc::new(marks.unwrap())
         };
@@ -3996,14 +4019,23 @@ mod tests {
         }
         let marked = |mode, mask| {
             let text = "unseen new learning young mature listed";
-            word_marks(text, &known, &HashSet::new(), mode, Lang::En, false, None)
-                .unwrap()
-                .into_iter()
-                .map(|m| m.status)
-                .filter(|s| {
-                    mode != WordHighlightMode::ByAnkiStatus || highlight_status_visible(*s, mask)
-                })
-                .collect::<Vec<_>>()
+            word_marks(
+                text,
+                &known,
+                &HashSet::new(),
+                mode,
+                Lang::En,
+                false,
+                None,
+                None,
+            )
+            .unwrap()
+            .into_iter()
+            .map(|m| m.status)
+            .filter(|s| {
+                mode != WordHighlightMode::ByAnkiStatus || highlight_status_visible(*s, mask)
+            })
+            .collect::<Vec<_>>()
         };
         let by_anki = WordHighlightMode::ByAnkiStatus;
         let all = HL_STATUS_DEFAULT | HL_STATUS_MATURE;

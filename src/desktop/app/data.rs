@@ -277,6 +277,8 @@ impl YeduApp {
                     hanstat::tts_core::local::shutdown();
                     hanstat::llm::shutdown();
                     hanstat::ocr::shutdown();
+                    hanstat::korean::Analyzer::unload();
+                    hanstat::japanese::unload();
                     hanstat::data_dir::migrate_to(&target, |p| {
                         if let Ok(mut g) = prog_bg.lock() {
                             *g = p.clone();
@@ -440,6 +442,13 @@ impl YeduApp {
     ) {
         if hanstat::models::is_ocr(model) {
             hanstat::ocr::shutdown();
+        } else if hanstat::models::KIWI
+            .as_ref()
+            .is_some_and(|k| k.id == model.id)
+        {
+            hanstat::korean::Analyzer::unload();
+        } else if model.id == hanstat::models::SUDACHI.id {
+            hanstat::japanese::unload();
         }
         match model.delete() {
             Ok(()) => {
@@ -762,6 +771,8 @@ impl YeduApp {
         hanstat::tts_core::local::shutdown();
         hanstat::llm::shutdown();
         hanstat::ocr::shutdown();
+        hanstat::korean::Analyzer::unload();
+        hanstat::japanese::unload();
         self.lan_server = None;
 
         match hanstat::update::relaunch(args) {

@@ -695,10 +695,12 @@ impl YeduApp {
                 .await;
             let _ = this.update(cx, |app, cx| match extracted {
                 Ok((open, cover, stem, extracted_clips)) => {
+                    let open_lang = open.lang;
                     app.active_modal = None;
                     app.store.install_open_book(open, cover);
                     app.apply_layout_for_open_book();
                     app.restore_reader_script(cx);
+                    app.prewarm_lang_analyzer(open_lang, cx);
                     app.spawn_hydrate_unloaded_chapters(cx);
                     app.analyse_import(replace, cx);
                     app.navigate(Route::Reader, cx);

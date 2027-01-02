@@ -1232,9 +1232,9 @@ impl YeduApp {
             let task = cx.background_executor().spawn(async move {
                 let kiwi = lang
                     .is_ko()
-                    .then(crate::reader_state::reader_kiwi)
+                    .then(hanstat::korean::Analyzer::shared_any)
                     .flatten();
-                let space = |a: &str, b: &str| match kiwi {
+                let space = |a: &str, b: &str| match kiwi.as_deref() {
                     Some(kiwi) => ocr::korean_space(kiwi, a, b),
                     None => korean_space_always(a, b),
                 };

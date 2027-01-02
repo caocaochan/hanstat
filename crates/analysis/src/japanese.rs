@@ -260,6 +260,9 @@ impl Analyzer {
             return Ok(base);
         }
         let user = base.user_dictionary(&names)?;
+        // Drop the base system-dictionary mapping before mapping the combined
+        // dictionary so two system_core.dic mmaps do not coexist during load.
+        drop(base);
         let dict = Self::dictionary(dic, Some(user))?;
         Ok(Analyzer { dict, names })
     }
