@@ -5,10 +5,24 @@ use super::*;
 impl YeduApp {
     pub fn open_catalogue_modal(&mut self, tab: CatalogueTab, cx: &mut Context<Self>) {
         self.open_menu = None;
-        let tab = if tab == CatalogueTab::DuChinese && !self.store.settings.duchinese.enabled {
+        if !self.has_visible_catalogues() {
+            cx.notify();
+            return;
+        }
+        let has_zh = self.has_visible_lang(Lang::Zh);
+        let has_ko = self.has_visible_lang(Lang::Ko);
+        let tab_ok = match tab {
+            CatalogueTab::DuChinese => has_zh && self.store.settings.duchinese.enabled,
             CatalogueTab::Jjwxc
-        } else {
+            | CatalogueTab::Gongzicp
+            | CatalogueTab::Myrics
+            | CatalogueTab::SlowChinese => has_zh,
+            CatalogueTab::Duru => has_ko,
+        };
+        let tab = if tab_ok {
             tab
+        } else {
+            self.default_catalogue_tab()
         };
         self.catalogue_tab = tab;
         self.push_modal(ActiveModal::Catalogues);

@@ -26,7 +26,6 @@ use hanstat_comics::bilibili::{Card, Choice, Do, Gate, Read, Row, Screen, Shows}
 use hanstat_comics::bubbles::Bubble;
 use hanstat_comics::text::{CharBox, Rect};
 use hanstat_comics::web;
-use hanstat_reading_core::lang::Lang;
 
 const SIDE: f32 = 32.0;
 const WIDEST: f32 = 1720.0;
@@ -2292,7 +2291,7 @@ fn render_languages(
 ) -> Stateful<Div> {
     let now = app.web.page.as_ref().map(|p| p.lang);
     let mut menu = menu_place(150.0, th, window).flex().flex_col();
-    for lang in Lang::ALL {
+    for lang in app.visible_languages(now.as_slice()) {
         let chosen = now == Some(lang);
         menu = menu.child(
             menu_row(

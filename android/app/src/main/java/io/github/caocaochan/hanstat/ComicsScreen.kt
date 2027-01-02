@@ -184,8 +184,13 @@ private class Chosen(val title: String, val comics: List<ComicEntry>, val next: 
 
 @Composable
 internal fun ComicsScreen(tab: ComicsTab, searching: Boolean, onSearch: (Boolean) -> Unit, actions: ComicActions) = Column(Modifier.fillMaxSize()) {
+    val showBilibili = visibleLanguageFlags(LocalVisibleLangCodes.current).hasZh
+    val sections = remember(showBilibili) {
+        if (showBilibili) ComicSection.entries else ComicSection.entries.filter { it != ComicSection.Bilibili }
+    }
+    val activeSection = if (tab.web.section in sections) tab.web.section else ComicSection.Mine
     YeduSegmentedControl(
-        ComicSection.entries, tab.web.section, ComicSection::label,
+        sections, activeSection, ComicSection::label,
         {
             if (it != tab.web.section) {
                 if (searching) tab.find("")
@@ -196,7 +201,7 @@ internal fun ComicsScreen(tab: ComicsTab, searching: Boolean, onSearch: (Boolean
         Modifier.padding(horizontal = 20.dp, vertical = 8.dp).widthIn(max = 420.dp).align(Alignment.CenterHorizontally),
     )
     Box(Modifier.weight(1f).fillMaxWidth()) {
-        when (tab.web.section) {
+        when (activeSection) {
             ComicSection.Mine -> Shelf(tab, searching, actions)
             ComicSection.Bilibili -> BiliSection(tab.bili, searching, onSearch, actions.bilibili, actions.website)
             ComicSection.Web -> ComicWebStart(tab.web, actions.website)
@@ -622,7 +627,11 @@ internal fun ComicDetailsScreen(tab: ComicsTab, id: String, authors: () -> List<
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             )
         }
-        Choices("Language", BookLanguage.languageGroups.map { it.dictCode to it.groupLabel }, language) { language = it }
+        val visCodes = LocalVisibleLangCodes.current
+        val comicLangChoices = remember(visCodes, language) {
+            visibleBookLanguages(visCodes, listOfNotNull(language), BookLanguage.languageGroups)
+        }
+        Choices("Language", comicLangChoices.map { it.dictCode to it.groupLabel }, language) { language = it }
         Choices("Pages run", listOf(false to "Left to right", true to "Right to left"), rightToLeft) { rightToLeft = it }
         tab.error?.let { Text(it, color = p.red) }
         Button(

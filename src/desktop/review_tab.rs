@@ -84,7 +84,6 @@ pub struct ReviewTab {
     pub memory_busy: bool,
     pub list: Option<SharedString>,
     /// Extra languages shown in Settings > Review > + in the popup via "Add language…".
-    pub plus_deck_langs: Vec<Lang>,
     /// Inline "New deck…" input inside Settings > Review > + in the popup.
     pub plus_new_deck: Option<(Lang, Entity<TextInput>)>,
     pub page: Page,

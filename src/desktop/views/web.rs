@@ -23,11 +23,15 @@ const BAR: f32 = 48.0;
 /// The parts of the tab, in the header of each.
 pub fn sections(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
     let mut track = segmented_track(th).flex_none();
+    let show_bilibili = app.has_visible_lang(Lang::Zh);
     for (id, label, part) in [
         ("comics-mine", "My comics", Section::Mine),
         ("comics-bilibili", "Bilibili", Section::Bilibili),
         ("comics-web", "Web", Section::Web),
     ] {
+        if part == Section::Bilibili && !show_bilibili {
+            continue;
+        }
         let chosen = app.web.section == part;
         track =
             track.child(segmented_item(id, label, chosen, th).on_click(
@@ -424,7 +428,7 @@ fn render_menu(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Opti
     let surface = match menu {
         WebMenu::Language => {
             let mut list = surface.right(th.sz(150.0));
-            for lang in Lang::ALL {
+            for lang in app.visible_languages(&[page.lang]) {
                 let chosen = page.lang == lang;
                 list = list.child(
                     menu_row(
@@ -695,7 +699,7 @@ fn render_start(
                 ),
             )
         })
-        .child(bilibili);
+        .when(app.has_visible_lang(Lang::Zh), |d| d.child(bilibili));
     if !app.web.bookmarks.is_empty() {
         page = page.child(heading("Bookmarks", th));
         for (n, place) in app.web.bookmarks.iter().enumerate() {

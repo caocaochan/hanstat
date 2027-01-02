@@ -367,43 +367,49 @@ internal fun PopupDictionarySettingsSection(
         ) { on -> onUpdate { it.copy(harmonicFreq = on) } }
     }
 
-    AnalysisCheckRow(
-        "Pitch accent downstep line (Japanese)",
-        "Draw high/low mora contour lines over Japanese readings",
-        settings.pitchLine,
-    ) { on -> onUpdate { it.copy(pitchLine = on, showPitchAccent = on || it.pitchColors || it.pitchColorsWord) } }
+    val visFlags = visibleLanguageFlags(LocalVisibleLangCodes.current)
 
-    if (!BuildConfig.EREADER_BUILD) {
+    if (visFlags.hasJa) {
         AnalysisCheckRow(
-            "Colour reading by pitch accent (Japanese)",
-            "Tint Japanese reading kana by accent pattern (平板, 頭高, 中高, 尾高)",
-            settings.pitchColors,
-        ) { on -> onUpdate { it.copy(pitchColors = on, showPitchAccent = it.pitchLine || on || it.pitchColorsWord) } }
+            "Pitch accent downstep line (Japanese)",
+            "Draw high/low mora contour lines over Japanese readings",
+            settings.pitchLine,
+        ) { on -> onUpdate { it.copy(pitchLine = on, showPitchAccent = on || it.pitchColors || it.pitchColorsWord) } }
 
-        AnalysisCheckRow(
-            "Colour headword by pitch accent (Japanese)",
-            "Tint the Japanese headword itself by its primary accent pattern",
-            settings.pitchColorsWord,
-        ) { on -> onUpdate { it.copy(pitchColorsWord = on, showPitchAccent = it.pitchLine || it.pitchColors || on) } }
+        if (!BuildConfig.EREADER_BUILD) {
+            AnalysisCheckRow(
+                "Colour reading by pitch accent (Japanese)",
+                "Tint Japanese reading kana by accent pattern (平板, 頭高, 中高, 尾高)",
+                settings.pitchColors,
+            ) { on -> onUpdate { it.copy(pitchColors = on, showPitchAccent = it.pitchLine || on || it.pitchColorsWord) } }
 
-        if (settings.pitchColors || settings.pitchColorsWord) {
-            val pitchPalLabels = listOf("Theme", "Bright", "Pastel")
-            AnalysisChoices(
-                "Pitch accent palette",
-                pitchPalLabels,
-                pitchPalLabels.getOrElse(settings.pitchPalette) { "Theme" },
-            ) { chosen ->
-                val idx = pitchPalLabels.indexOf(chosen).coerceAtLeast(0)
-                onUpdate { it.copy(pitchPalette = idx) }
+            AnalysisCheckRow(
+                "Colour headword by pitch accent (Japanese)",
+                "Tint the Japanese headword itself by its primary accent pattern",
+                settings.pitchColorsWord,
+            ) { on -> onUpdate { it.copy(pitchColorsWord = on, showPitchAccent = it.pitchLine || it.pitchColors || on) } }
+
+            if (settings.pitchColors || settings.pitchColorsWord) {
+                val pitchPalLabels = listOf("Theme", "Bright", "Pastel")
+                AnalysisChoices(
+                    "Pitch accent palette",
+                    pitchPalLabels,
+                    pitchPalLabels.getOrElse(settings.pitchPalette) { "Theme" },
+                ) { chosen ->
+                    val idx = pitchPalLabels.indexOf(chosen).coerceAtLeast(0)
+                    onUpdate { it.copy(pitchPalette = idx) }
+                }
             }
         }
     }
 
-    AnalysisCheckRow(
-        "Show kanji info",
-        "Show character readings, meanings and stats from installed kanji dictionaries",
-        settings.showKanji,
-    ) { on -> onUpdate { it.copy(showKanji = on) } }
+    if (visFlags.hasZhOrJa) {
+        AnalysisCheckRow(
+            "Show kanji info",
+            "Show character readings, meanings and stats from installed kanji dictionaries",
+            settings.showKanji,
+        ) { on -> onUpdate { it.copy(showKanji = on) } }
+    }
 
     AnalysisCheckRow(
         "Show words your dictionaries don't have",
@@ -412,43 +418,48 @@ internal fun PopupDictionarySettingsSection(
     ) { on -> onUpdate { it.copy(showUnlisted = on) } }
 
     if (!BuildConfig.EREADER_BUILD) {
-        AnalysisCheckRow(
-            "Colour pinyin by tone",
-            "The headword's reading in the colours for tones 1–4 below",
-            settings.toneColors,
-        ) { on -> onUpdate { it.copy(toneColors = on) } }
+        if (visFlags.hasZh) {
+            AnalysisCheckRow(
+                "Colour pinyin by tone",
+                "The headword's reading in the colours for tones 1–4 below",
+                settings.toneColors,
+            ) { on -> onUpdate { it.copy(toneColors = on) } }
 
-        AnalysisCheckRow(
-            "Colour the word by tone",
-            "Each character of the headword in its syllable's tone colour",
-            settings.toneColorsWord,
-        ) { on -> onUpdate { it.copy(toneColorsWord = on) } }
-
-        AnalysisCheckRow(
-            "Colour noun gender badge (DE/FR)",
-            "Optional colours for der / die / das, le / la & el / la badges",
-            settings.genderColors,
-        ) { on -> onUpdate { it.copy(genderColors = on) } }
-
-        AnalysisCheckRow(
-            "Colour headword by gender (DE/FR)",
-            "Colour German, French, and Spanish noun headwords by grammatical gender",
-            settings.genderColorsWord,
-        ) { on -> onUpdate { it.copy(genderColorsWord = on) } }
-
-        if (settings.genderColors || settings.genderColorsWord) {
-            val paletteNames = listOf("Theme", "Pastel", "Bright")
-            YeduDropdown(
-                label = "Noun gender colour palette",
-                options = paletteNames,
-                selected = paletteNames.getOrElse(settings.genderPalette) { "Theme" },
-                onSelect = { chosen ->
-                    val idx = paletteNames.indexOf(chosen).coerceAtLeast(0)
-                    onUpdate { it.copy(genderPalette = idx) }
-                },
-            )
+            AnalysisCheckRow(
+                "Colour the word by tone",
+                "Each character of the headword in its syllable's tone colour",
+                settings.toneColorsWord,
+            ) { on -> onUpdate { it.copy(toneColorsWord = on) } }
         }
 
+        if (visFlags.hasGenderLang) {
+            AnalysisCheckRow(
+                "Colour noun gender badge (DE/FR/ES)",
+                "Optional colours for der / die / das, le / la & el / la badges",
+                settings.genderColors,
+            ) { on -> onUpdate { it.copy(genderColors = on) } }
+
+            AnalysisCheckRow(
+                "Colour headword by gender (DE/FR/ES)",
+                "Colour German, French, and Spanish noun headwords by grammatical gender",
+                settings.genderColorsWord,
+            ) { on -> onUpdate { it.copy(genderColorsWord = on) } }
+
+            if (settings.genderColors || settings.genderColorsWord) {
+                val paletteNames = listOf("Theme", "Pastel", "Bright")
+                YeduDropdown(
+                    label = "Noun gender colour palette",
+                    options = paletteNames,
+                    selected = paletteNames.getOrElse(settings.genderPalette) { "Theme" },
+                    onSelect = { chosen ->
+                        val idx = paletteNames.indexOf(chosen).coerceAtLeast(0)
+                        onUpdate { it.copy(genderPalette = idx) }
+                    },
+                )
+            }
+        }
+
+        if (visFlags.hasZh) {
         // Tone colours 1–4 swatches + live preview + Reset to default
         Column(
             Modifier
@@ -523,6 +534,7 @@ internal fun PopupDictionarySettingsSection(
                 }
             }
         }
+        }
 
         // Popup theme
         val popupThemeName = remember(settings.popupThemeId) {
@@ -563,9 +575,19 @@ internal fun PopupDictionarySettingsSection(
     }
 
     SectionHeading("Popup header")
+    val levelExamples = buildList {
+        if (visFlags.hasZh) {
+            add("\"HSK 5\"")
+            add("\"TOCFL Level 1\"")
+        }
+        if (visFlags.hasJa) add("\"JLPT N3\"")
+        if (visFlags.hasKo) add("\"NIKL 2\"")
+        if (visFlags.hasLatin) add("\"CEFR B1\"")
+    }
     AnalysisCheckRow(
         "Show vocabulary levels",
-        "Level badges such as \"HSK 5\", \"TOCFL Level 1\" or \"NIKL 2\" under the headword",
+        if (levelExamples.isEmpty()) "Curriculum level badges under the headword"
+        else "Level badges such as ${levelExamples.joinToString(", ")} under the headword",
         settings.showLevels,
     ) { on -> onUpdate { it.copy(showLevels = on) } }
     AnalysisCheckRow(

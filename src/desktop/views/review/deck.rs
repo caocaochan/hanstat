@@ -74,7 +74,16 @@ fn options(w: &mut DeckWindow, th: &YeduTheme, window: &Window, cx: &mut Cx) -> 
     };
     // The language decides fonts, voices and dictionaries.
     let key = SharedString::from("deck-lang");
-    let langs: Vec<Option<Lang>> = [None].into_iter().chain(Lang::ALL.map(Some)).collect();
+    let mut visible = w.visible_langs.clone();
+    if let Some(cur) = d.lang
+        && !visible.contains(&cur)
+    {
+        visible.push(cur);
+    }
+    let langs: Vec<Option<Lang>> = [None]
+        .into_iter()
+        .chain(visible.into_iter().map(Some))
+        .collect();
     let name = |l: Option<Lang>| l.map_or("Not set", |l| l.spec().name);
     let all = langs.iter().map(|l| (name(*l).into(), *l == d.lang));
     let open = w.list.as_ref() == Some(&key);

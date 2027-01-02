@@ -948,7 +948,7 @@ fn render_languages(
 ) -> Stateful<Div> {
     let now = app.comic.as_ref().map(|c| c.lang);
     let mut menu = menu_place(150.0, th, window).flex().flex_col();
-    for lang in Lang::ALL {
+    for lang in app.visible_languages(now.as_slice()) {
         menu = menu.child(
             menu_row(
                 ("comic-lang", lang as usize),

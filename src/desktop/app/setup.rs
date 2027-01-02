@@ -3,6 +3,131 @@
 use super::*;
 
 impl YeduApp {
+    /// Languages visible across the Desktop UI: `studied_languages` unioned with
+    /// languages present in the Library and any scope-specific `extra` languages.
+    /// Falls back to `Lang::ALL` only when all sources are empty.
+    pub fn visible_languages(&self, extra: &[Lang]) -> Vec<Lang> {
+        let mut combined = self.store.book_langs();
+        for &l in extra {
+            if !combined.contains(&l) {
+                combined.push(l);
+            }
+        }
+        self.store.settings.visible_languages(&combined)
+    }
+
+    pub fn has_visible_lang(&self, lang: Lang) -> bool {
+        self.visible_languages(&[]).contains(&lang)
+    }
+
+    pub fn has_visible_cjk(&self) -> bool {
+        let v = self.visible_languages(&[]);
+        v.contains(&Lang::Zh) || v.contains(&Lang::Ja) || v.contains(&Lang::Ko)
+    }
+
+    pub fn has_visible_latin(&self) -> bool {
+        let v = self.visible_languages(&[]);
+        v.iter()
+            .any(|l| matches!(l, Lang::En | Lang::De | Lang::Fr | Lang::Es | Lang::Id))
+    }
+
+    pub fn has_visible_gender_lang(&self) -> bool {
+        let v = self.visible_languages(&[]);
+        v.iter()
+            .any(|l| matches!(l, Lang::De | Lang::Fr | Lang::Es))
+    }
+
+    pub fn has_visible_catalogues(&self) -> bool {
+        self.has_visible_lang(Lang::Zh) || self.has_visible_lang(Lang::Ko)
+    }
+
+    pub fn visible_voice_slots(&self) -> Vec<crate::tts_engine::VoiceLangSlot> {
+        let vis = self.visible_languages(&[]);
+        crate::tts_engine::VoiceLangSlot::ALL
+            .into_iter()
+            .filter(|s| vis.contains(&s.lang()))
+            .collect()
+    }
+
+    pub fn default_catalogue_tab(&self) -> CatalogueTab {
+        if self.has_visible_lang(Lang::Zh) {
+            if self.store.settings.duchinese.enabled {
+                CatalogueTab::DuChinese
+            } else {
+                CatalogueTab::Jjwxc
+            }
+        } else if self.has_visible_lang(Lang::Ko) {
+            CatalogueTab::Duru
+        } else if self.store.settings.duchinese.enabled {
+            CatalogueTab::DuChinese
+        } else {
+            CatalogueTab::Jjwxc
+        }
+    }
+
+    /// Clamp all active UI language selections after `studied_languages` changes
+    /// so removed languages never remain pinned in tabs, modals, or pickers.
+    pub fn clamp_language_selections(&mut self) -> bool {
+        let vis = self.visible_languages(&[]);
+        let fallback = vis.first().copied().unwrap_or(Lang::Zh);
+        let mut settings_dirty = false;
+        if !vis.contains(&self.library_lang) {
+            self.library_lang = fallback;
+            self.library_all_langs = false;
+            self.lib_selected_ids.clear();
+            self.store.settings.set_library_lang(fallback);
+            settings_dirty = true;
+        }
+        if !vis.contains(&self.vocab_lang) {
+            self.vocab_lang = fallback;
+        }
+        let anki = &self.dict_engine.config.anki;
+        if !vis.contains(&self.anki_card_lang)
+            && !(anki.enabled && anki.profile(self.anki_card_lang).configured())
+        {
+            self.anki_card_lang = fallback;
+        }
+        if !vis.contains(&self.tts.config.active_slot.lang()) {
+            let slot = crate::tts_engine::VoiceLangSlot::from_lang(fallback);
+            self.tts.config = crate::tts_engine::TtsConfig::load_for_slot(slot);
+        }
+        if !vis.contains(&self.vd_lang) {
+            self.vd_lang = fallback;
+        }
+        let cur_script_vis = match self.review.typo_ui.script {
+            hanstat_review::typography::ScriptKey::ZhHans
+            | hanstat_review::typography::ScriptKey::ZhHant => vis.contains(&Lang::Zh),
+            hanstat_review::typography::ScriptKey::Ja => vis.contains(&Lang::Ja),
+            hanstat_review::typography::ScriptKey::Ko => vis.contains(&Lang::Ko),
+            hanstat_review::typography::ScriptKey::Latin => vis
+                .iter()
+                .any(|l| matches!(l, Lang::En | Lang::De | Lang::Fr | Lang::Es | Lang::Id)),
+        };
+        if !cur_script_vis {
+            self.review.typo_ui.script =
+                hanstat_review::typography::ScriptKey::of(Some(fallback), false);
+        }
+        let cat_ok = match self.catalogue_tab {
+            CatalogueTab::DuChinese => {
+                self.has_visible_lang(Lang::Zh) && self.store.settings.duchinese.enabled
+            }
+            CatalogueTab::Jjwxc
+            | CatalogueTab::Gongzicp
+            | CatalogueTab::Myrics
+            | CatalogueTab::SlowChinese => self.has_visible_lang(Lang::Zh),
+            CatalogueTab::Duru => self.has_visible_lang(Lang::Ko),
+        };
+        if !cat_ok {
+            self.catalogue_tab = self.default_catalogue_tab();
+        }
+        if !self.has_visible_lang(Lang::Zh)
+            && self.web.section == crate::web_tab::Section::Bilibili
+        {
+            self.web.section = crate::web_tab::Section::Mine;
+        }
+        settings_dirty
+    }
+
     pub fn open_setup_wizard(
         &mut self,
         mode: crate::views::wizard::WizardMode,
@@ -92,6 +217,7 @@ impl YeduApp {
                 }
             }
         }
+        dirty |= self.clamp_language_selections();
         if dirty {
             let _ = self.store.settings.save();
         }
@@ -137,6 +263,7 @@ impl YeduApp {
                 crate::sync_backend::touch_sync_settings(&["studied_languages"]);
             }
         }
+        self.clamp_language_selections();
         let _ = self.store.settings.save();
         self.wizard.downloads = items;
         self.wizard.downloads_started = true;

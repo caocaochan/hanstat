@@ -14,9 +14,13 @@ pub(super) fn render_settings_audio(
     let src = cfg.source;
     let (_cache_bytes, _cache_files) = audio_cache_bytes();
 
-    // Language profile picker (compact dropdown instead of cramped 7-item segmented track)
+    // Language profile picker (scoped to visible languages + active slot)
+    let mut vis_slots = app.visible_voice_slots();
+    if !vis_slots.contains(&slot) {
+        vis_slots.insert(0, slot);
+    }
     let mut slot_list = div().flex().flex_wrap().gap(px(5.0)).pt(px(6.0));
-    for (i, &sl) in VoiceLangSlot::ALL.iter().enumerate() {
+    for (i, sl) in vis_slots.into_iter().enumerate() {
         slot_list = slot_list.child(
             button(
                 ("tts-slot", i),
@@ -339,8 +343,18 @@ pub(super) fn render_settings_audio(
         );
     }
 
+    let vis_langs_tts = app.visible_languages(&[]);
     for (i, &(sp_id, sp_name, sp_lang, sp_desc)) in LOCAL_SPEAKERS.iter().enumerate() {
         let is_sel = active_des.is_none() && active_sp == sp_id;
+        let speaker_lang = match sp_lang {
+            "English" => hanstat_reading_core::lang::Lang::En,
+            "Japanese" => hanstat_reading_core::lang::Lang::Ja,
+            "Korean" => hanstat_reading_core::lang::Lang::Ko,
+            _ => hanstat_reading_core::lang::Lang::Zh,
+        };
+        if !is_sel && !vis_langs_tts.contains(&speaker_lang) {
+            continue;
+        }
         let bg = if is_sel {
             with_alpha(th.mauve, if th.dark { 0.20 } else { 0.14 })
         } else {
@@ -513,27 +527,43 @@ pub(super) fn render_settings_audio(
                     ),
                     th,
                 ))
-                .child(setting_row(
-                    if app.store.settings.duchinese.enabled {
+                .child({
+                    let has_zh = app.has_visible_lang(hanstat_reading_core::lang::Lang::Zh);
+                    let has_ko = app.has_visible_lang(hanstat_reading_core::lang::Lang::Ko);
+                    let mut sources: Vec<&str> = Vec::new();
+                    if has_zh {
+                        if app.store.settings.duchinese.enabled {
+                            sources.push("DuChinese");
+                        }
+                        sources.push("Slow Chinese");
+                    }
+                    if has_ko {
+                        sources.push("두루책방");
+                    }
+                    sources.push("EPUB SMIL");
+                    let title = if has_zh && app.store.settings.duchinese.enabled {
                         "Prefer DuChinese / native chapter narration"
                     } else {
                         "Prefer native chapter narration"
-                    },
-                    if app.store.settings.duchinese.enabled {
-                        "Play recorded human narration (DuChinese, Slow Chinese, EPUB SMIL) when available"
-                    } else {
-                        "Play recorded human narration (Slow Chinese, 두루책방, EPUB SMIL) when available"
-                    },
-                    toggle_switch("set-tts-du-pref", cfg.prefer_duchinese_audio, th).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.tts.config.prefer_duchinese_audio =
-                                !this.tts.config.prefer_duchinese_audio;
-                            this.tts.config.save();
-                            cx.notify();
-                        }),
-                    ),
-                    th,
-                )),
+                    };
+                    let subtitle = format!(
+                        "Play recorded human narration ({}) when available",
+                        sources.join(", ")
+                    );
+                    setting_row(
+                        title,
+                        subtitle,
+                        toggle_switch("set-tts-du-pref", cfg.prefer_duchinese_audio, th).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.tts.config.prefer_duchinese_audio =
+                                    !this.tts.config.prefer_duchinese_audio;
+                                this.tts.config.save();
+                                cx.notify();
+                            }),
+                        ),
+                        th,
+                    )
+                }),
         )
         // Show only the active Read aloud provider card (Local Qwen3-TTS OR Azure Neural)
         .when(src == TtsSource::Local, |root| {

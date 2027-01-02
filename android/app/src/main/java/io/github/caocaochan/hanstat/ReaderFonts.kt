@@ -716,9 +716,47 @@ internal fun ReaderFontPanel(
     val p = LocalYedu.current
     val scope = rememberCoroutineScope()
     val store = remember(context) { ReaderFontStore(context) }
-    var selectedLang by rememberSaveable { mutableStateOf(language ?: BookLanguage.Simplified) }
-    val korean = selectedLang == BookLanguage.Korean
-    val latin = selectedLang.isLatin
+    val visCodes = LocalVisibleLangCodes.current
+    val visFlags = remember(visCodes) { visibleLanguageFlags(visCodes) }
+    val fontLangSlots = remember(language, visFlags) {
+        if (language != null) {
+            when {
+                language.isChinese -> listOf(
+                    BookLanguage.Simplified to "Simplified Chinese",
+                    BookLanguage.Traditional to "Traditional Chinese",
+                )
+                language == BookLanguage.Korean -> listOf(BookLanguage.Korean to "Korean")
+                language == BookLanguage.Japanese -> listOf(BookLanguage.Japanese to "Japanese")
+                else -> listOf(BookLanguage.English to "Latin")
+            }
+        } else {
+            buildList {
+                if (visFlags.hasZh) {
+                    add(BookLanguage.Simplified to "Simplified Chinese")
+                    add(BookLanguage.Traditional to "Traditional Chinese")
+                }
+                if (visFlags.hasKo) add(BookLanguage.Korean to "Korean")
+                if (visFlags.hasJa) add(BookLanguage.Japanese to "Japanese")
+                if (visFlags.hasLatin) add(BookLanguage.English to "Latin")
+            }.ifEmpty {
+                listOf(
+                    BookLanguage.Simplified to "Simplified Chinese",
+                    BookLanguage.Traditional to "Traditional Chinese",
+                    BookLanguage.Korean to "Korean",
+                    BookLanguage.Japanese to "Japanese",
+                    BookLanguage.English to "Latin",
+                )
+            }
+        }
+    }
+    val initialFontLang = remember(language, fontLangSlots) {
+        language ?: fontLangSlots.first().first
+    }
+    var selectedLang by rememberSaveable(language) { mutableStateOf(initialFontLang) }
+    val activeFontLang = if (selectedLang.isLatin) BookLanguage.English else selectedLang
+    val effectiveSelectedLang = if (fontLangSlots.any { it.first == activeFontLang }) selectedLang else fontLangSlots.first().first
+    val korean = effectiveSelectedLang == BookLanguage.Korean
+    val latin = effectiveSelectedLang.isLatin
     var selectedSlot by rememberSaveable {
         mutableStateOf(if (layout.font == ReaderFont.Serif) ReaderFontSlot.Serif else ReaderFontSlot.Sans)
     }
@@ -730,9 +768,9 @@ internal fun ReaderFontPanel(
     LaunchedEffect(rescan, FontDownloads.finished) {
         families = withContext(Dispatchers.IO) { store.scan() }
     }
-    val chosen = ReaderTypefaces.chosen(selectedSlot, selectedLang)
+    val chosen = ReaderTypefaces.chosen(selectedSlot, effectiveSelectedLang)
     fun choose(info: FontFamilyInfo?) {
-        ReaderTypefaces.choose(context, selectedSlot, selectedLang, info?.let { ChosenFont(it.name, it.faces) })
+        ReaderTypefaces.choose(context, selectedSlot, effectiveSelectedLang, info?.let { ChosenFont(it.name, it.faces) })
         SyncHooks.touchSettingTs(context, "reader_prefs")
     }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -740,7 +778,7 @@ internal fun ReaderFontPanel(
         scope.launch {
             val result = withContext(Dispatchers.IO) { runCatching { store.import(uri) } }
             result.onSuccess { found ->
-                val matches: (FontFamilyInfo) -> Boolean = { fitsLanguage(it, selectedLang) }
+                val matches: (FontFamilyInfo) -> Boolean = { fitsLanguage(it, effectiveSelectedLang) }
                 val fit = found.firstOrNull(matches) ?: found.first()
                 if (matches(fit)) choose(fit)
                 message = "Added ${fit.name}." to false
@@ -767,29 +805,24 @@ internal fun ReaderFontPanel(
         )
     }
     val sample = when {
-        selectedLang == BookLanguage.Korean -> SAMPLE_KO
-        selectedLang == BookLanguage.Japanese -> SAMPLE_JA
-        selectedLang == BookLanguage.Traditional -> SAMPLE_ZH_TC
-        selectedLang == BookLanguage.Simplified -> SAMPLE_ZH
-        selectedLang.isLatin -> SAMPLE_LATIN
+        effectiveSelectedLang == BookLanguage.Korean -> SAMPLE_KO
+        effectiveSelectedLang == BookLanguage.Japanese -> SAMPLE_JA
+        effectiveSelectedLang == BookLanguage.Traditional -> SAMPLE_ZH_TC
+        effectiveSelectedLang == BookLanguage.Simplified -> SAMPLE_ZH
+        effectiveSelectedLang.isLatin -> SAMPLE_LATIN
         else -> SAMPLE_ZH
     }
 
     SectionHeading("Fonts", "Back", onBack)
-    val fontLangSlots = listOf(
-        BookLanguage.Simplified to "Simplified Chinese",
-        BookLanguage.Traditional to "Traditional Chinese",
-        BookLanguage.Korean to "Korean",
-        BookLanguage.Japanese to "Japanese",
-        BookLanguage.English to "EN / DE / FR / ES / ID",
-    )
-    val activeFontLang = if (selectedLang.isLatin) BookLanguage.English else selectedLang
-    YeduKeyedDropdown(
-        label = "Language",
-        items = fontLangSlots,
-        selectedKey = activeFontLang,
-        onSelect = { selectedLang = it },
-    )
+    if (fontLangSlots.size > 1) {
+        val dropdownKey = if (effectiveSelectedLang.isLatin) BookLanguage.English else effectiveSelectedLang
+        YeduKeyedDropdown(
+            label = "Language",
+            items = fontLangSlots,
+            selectedKey = dropdownKey,
+            onSelect = { selectedLang = it },
+        )
+    }
     Text("Font slot", style = MaterialTheme.typography.labelLarge)
     val slots = if (korean || latin) listOf(ReaderFontSlot.Serif, ReaderFontSlot.Sans) else ReaderFontSlot.entries
     YeduSegmentedControl(
@@ -806,11 +839,11 @@ internal fun ReaderFontPanel(
         },
     )
     val langLabel = when {
-        selectedLang == BookLanguage.Simplified -> "Simplified Chinese"
-        selectedLang == BookLanguage.Traditional -> "Traditional Chinese"
-        selectedLang == BookLanguage.Korean -> "Korean"
-        selectedLang == BookLanguage.Japanese -> "Japanese"
-        selectedLang.isLatin -> "English, German, French, Spanish & Indonesian"
+        effectiveSelectedLang == BookLanguage.Simplified -> "Simplified Chinese"
+        effectiveSelectedLang == BookLanguage.Traditional -> "Traditional Chinese"
+        effectiveSelectedLang == BookLanguage.Korean -> "Korean"
+        effectiveSelectedLang == BookLanguage.Japanese -> "Japanese"
+        effectiveSelectedLang.isLatin -> "Latin-script"
         else -> "Simplified Chinese"
     }
     val slotDesc = if (selectedSlot == ReaderFontSlot.Kai) {
@@ -867,7 +900,7 @@ internal fun ReaderFontPanel(
 
     // Order (user, 2026-12-07): your own fonts, then downloads, then the device's.
     val list = families
-    val fitting = list.orEmpty().filter { fitsLanguage(it.info, selectedLang) }
+    val fitting = list.orEmpty().filter { fitsLanguage(it.info, effectiveSelectedLang) }
     val installedRow: @Composable (InstalledFont) -> Unit = { f ->
         val cachedTf = remember(f.name, f.info.faces, ReaderTypefaces.version) { ReaderTypefaces.cachedPreview(f.info) }
         val asyncTf by produceState(cachedTf, f.name, f.info.faces, ReaderTypefaces.version) {
@@ -903,9 +936,9 @@ internal fun ReaderFontPanel(
     }
 
     val selectedLangCode = when {
-        selectedLang == BookLanguage.Korean -> "ko"
-        selectedLang == BookLanguage.Japanese -> "ja"
-        selectedLang.isLatin -> "en"
+        effectiveSelectedLang == BookLanguage.Korean -> "ko"
+        effectiveSelectedLang == BookLanguage.Japanese -> "ja"
+        effectiveSelectedLang.isLatin -> "en"
         else -> "zh"
     }
     val installedNames = list.orEmpty().map { it.name.lowercase() }.toSet()
@@ -919,7 +952,7 @@ internal fun ReaderFontPanel(
                 FontDownloads.start(context, d) { info ->
                     if (info != null) {
                         ReaderTypefaces.choose(
-                            context, selectedSlot, selectedLang, ChosenFont(info.name, info.faces),
+                            context, selectedSlot, effectiveSelectedLang, ChosenFont(info.name, info.faces),
                         )
                         SyncHooks.touchSettingTs(context, "reader_prefs")
                     }

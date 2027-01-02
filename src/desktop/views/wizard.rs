@@ -295,10 +295,8 @@ pub struct WizardState {
     pub selected_model_ids: Vec<&'static str>,
     pub dicts_consent: DownloadConsent,
     pub selected_dict_ids: Vec<&'static str>,
-    pub show_all_dicts: bool,
     pub fonts_consent: DownloadConsent,
     pub selected_font_ids: Vec<&'static str>,
-    pub show_all_fonts: bool,
     pub ai_consent: DownloadConsent,
     pub selected_ai_features: Vec<AiFeature>,
     pub vocab_lang_tab: Option<Lang>,
@@ -349,10 +347,8 @@ impl WizardState {
             selected_model_ids: Vec::new(),
             dicts_consent: DownloadConsent::Undecided,
             selected_dict_ids: Vec::new(),
-            show_all_dicts: false,
             fonts_consent: DownloadConsent::Undecided,
             selected_font_ids: Vec::new(),
-            show_all_fonts: false,
             ai_consent: DownloadConsent::Undecided,
             selected_ai_features: Vec::new(),
             vocab_lang_tab: None,
@@ -451,10 +447,7 @@ impl WizardState {
         {
             self.vocab_lang_tab = self.selected_langs.first().copied();
         }
-        if self
-            .mascot_lang_tab
-            .is_none_or(|l| !self.selected_langs.contains(&l))
-        {
+        if self.mascot_lang_tab.is_none() {
             self.mascot_lang_tab = self.selected_langs.first().copied();
         }
     }
@@ -1653,10 +1646,6 @@ fn render_step_dictionaries(
         .iter()
         .filter(|d| langs.contains(&d.lang))
         .collect();
-    let other_specs: Vec<&hanstat_dict::defaults::DefaultDict> = hanstat_dict::defaults::ALL
-        .iter()
-        .filter(|d| !langs.contains(&d.lang))
-        .collect();
 
     let mut col = div().w_full().min_w_0().flex().flex_col().gap(px(14.0)).child(step_header(
         "POPUP DICTIONARIES",
@@ -1774,49 +1763,6 @@ fn render_step_dictionaries(
             ));
         }
 
-        if !other_specs.is_empty() && !matches!(app.wizard.mode, WizardMode::AddLanguages(_)) {
-            let show_all = app.wizard.show_all_dicts;
-            list = list.child(
-                button(
-                    "wiz-dict-toggle-other",
-                    if show_all {
-                        "Hide other languages"
-                    } else {
-                        "Show dictionaries for other languages"
-                    },
-                    None,
-                    ButtonVariant::Ghost,
-                    false,
-                    th,
-                )
-                .child(icon(
-                    if show_all {
-                        Icon::Collapse
-                    } else {
-                        Icon::Expand
-                    },
-                    11.5,
-                    false,
-                    th.subtext1,
-                ))
-                .h(th.sz(28.0))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.wizard.show_all_dicts = !this.wizard.show_all_dicts;
-                    cx.notify();
-                })),
-            );
-            if show_all {
-                for spec in other_specs {
-                    list = list.child(render_dict_choice_row(
-                        app,
-                        spec,
-                        installed_dict_titles,
-                        th,
-                        cx,
-                    ));
-                }
-            }
-        }
         col = col.child(list);
     }
 
@@ -1935,10 +1881,6 @@ fn render_step_fonts(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -
         .iter()
         .filter(|f| font_matches_langs(f, langs))
         .collect();
-    let others: Vec<&'static FontDownloadSpec> = FONT_DOWNLOADS
-        .iter()
-        .filter(|f| !font_matches_langs(f, langs))
-        .collect();
 
     let mut col = div().w_full().min_w_0().flex().flex_col().gap(px(14.0)).child(step_header(
         "READER TYPOGRAPHY",
@@ -2047,43 +1989,6 @@ fn render_step_fonts(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -
             list = list.child(render_font_choice_row(app, spec, th, cx));
         }
 
-        if !others.is_empty() && !matches!(app.wizard.mode, WizardMode::AddLanguages(_)) {
-            let show_all = app.wizard.show_all_fonts;
-            list = list.child(
-                button(
-                    "wiz-font-toggle-other",
-                    if show_all {
-                        "Hide other scripts"
-                    } else {
-                        "Show fonts for other scripts"
-                    },
-                    None,
-                    ButtonVariant::Ghost,
-                    false,
-                    th,
-                )
-                .child(icon(
-                    if show_all {
-                        Icon::Collapse
-                    } else {
-                        Icon::Expand
-                    },
-                    11.5,
-                    false,
-                    th.subtext1,
-                ))
-                .h(th.sz(28.0))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.wizard.show_all_fonts = !this.wizard.show_all_fonts;
-                    cx.notify();
-                })),
-            );
-            if show_all {
-                for spec in others {
-                    list = list.child(render_font_choice_row(app, spec, th, cx));
-                }
-            }
-        }
         col = col.child(list);
     }
 
@@ -2861,7 +2766,6 @@ fn render_step_personalize(
     let mascot_lang = app
         .wizard
         .mascot_lang_tab
-        .filter(|l| langs.contains(l))
         .or_else(|| langs.first().copied())
         .unwrap_or(Lang::Zh);
 
@@ -3020,19 +2924,24 @@ fn render_step_personalize(
         );
 
     if mascot_on {
-        if langs.len() > 1 {
-            let mut mtrack = segmented_track(th).max_w_full().flex_wrap();
-            for &l in langs {
-                mtrack = mtrack.child(
-                    segmented_item(("wiz-mlang", l as usize), l.name(), l == mascot_lang, th)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.wizard.mascot_lang_tab = Some(l);
-                            cx.notify();
-                        })),
-                );
+        // Mascots stay selectable across all languages, with selected languages shown first.
+        let mut all_mascot_langs: Vec<Lang> = langs.to_vec();
+        for l in Lang::ALL {
+            if !all_mascot_langs.contains(&l) {
+                all_mascot_langs.push(l);
             }
-            mascot_card = mascot_card.child(mtrack);
         }
+        let mut mtrack = segmented_track(th).max_w_full().flex_wrap();
+        for l in all_mascot_langs {
+            mtrack = mtrack.child(
+                segmented_item(("wiz-mlang", l as usize), l.name(), l == mascot_lang, th)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.wizard.mascot_lang_tab = Some(l);
+                        cx.notify();
+                    })),
+            );
+        }
+        mascot_card = mascot_card.child(mtrack);
         let picker = mascot::PickerLayout::new(window.scale_factor(), 62.0, th.sz(110.0));
         let mut designs = div().w_full().min_w_0().flex().flex_wrap().gap(px(8.0));
         for &d in MascotDesign::for_lang(mascot_lang) {

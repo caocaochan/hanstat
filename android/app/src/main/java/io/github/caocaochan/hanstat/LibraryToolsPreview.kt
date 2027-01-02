@@ -892,10 +892,19 @@ internal fun ReadingPathPreview(
     val p = LocalYedu.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val defaultLang = remember(offlineLibrary.books) {
-        BookLanguage.languageGroups.firstOrNull { g ->
-            offlineLibrary.books.any { it.language.dictCode == g.dictCode && !it.read }
-        } ?: BookLanguage.Simplified
+    val visibleLangCodes = remember(offlineLibrary.books, offlineLibrary.studiedLanguages) {
+        visibleLanguageCodes(
+            studiedLanguages = offlineLibrary.studiedLanguages,
+            extraExistingCodes = offlineLibrary.books.map { it.language.dictCode },
+        )
+    }
+    val activeLangCodes = remember(visibleLangCodes) { linkedSetOf<String>().apply { addAll(visibleLangCodes) } }
+    val defaultLang = remember(offlineLibrary.books, visibleLangCodes) {
+        visibleLangCodes.firstOrNull { code ->
+            offlineLibrary.books.any { it.language.dictCode == code && !it.read }
+        }?.let { BookLanguage.fromTag(it) }
+            ?: visibleLangCodes.firstOrNull()?.let { BookLanguage.fromTag(it) }
+            ?: BookLanguage.Simplified
     }
     var group by rememberSaveable { mutableStateOf(defaultLang.groupLabel) }
     var duChineseFilter by rememberSaveable { mutableStateOf(0) } // 0 = All, 1 = Hide DuChinese, 2 = Only DuChinese
@@ -907,7 +916,7 @@ internal fun ReadingPathPreview(
     var exportFailed by rememberSaveable { mutableStateOf(false) }
 
     val plan = offlineLibrary.readingPathPlan
-    val lang = BookLanguage.languageGroups.firstOrNull { it.groupLabel == group } ?: BookLanguage.Simplified
+    val lang = BookLanguage.languageGroups.firstOrNull { it.groupLabel == group && it.dictCode in activeLangCodes } ?: defaultLang
     val langCode = lang.dictCode
     val studyFirst = plan.studyBeforeBook
     val excludedIds = plan.excluded(lang)
@@ -1010,9 +1019,6 @@ internal fun ReadingPathPreview(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            val activeLangCodes = remember(offlineLibrary.books, offlineLibrary.vocabulary, offlineLibrary.vocabVersion) {
-                activeLanguageCodes(offlineLibrary.books, offlineLibrary.vocabulary, offlineLibrary.studiedLanguages)
-            }
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 YeduLanguageDropdown(
                     label = "Reading language",

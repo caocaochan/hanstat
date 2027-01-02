@@ -276,6 +276,13 @@ internal class MainActivity : ComponentActivity() {
                         isAppearanceLightNavigationBars = !dark
                     }
                 }
+                val rootVisibleLangCodes = remember(offlineLibrary.books, offlineLibrary.studiedLanguages) {
+                    visibleLanguageCodes(
+                        studiedLanguages = offlineLibrary.studiedLanguages,
+                        extraExistingCodes = offlineLibrary.books.map { it.language.dictCode },
+                    )
+                }
+                CompositionLocalProvider(LocalVisibleLangCodes provides rootVisibleLangCodes) {
                 YeduApp(
                     library = PreviewLibrary,
                     offlineLibrary = offlineLibrary,
@@ -333,6 +340,7 @@ internal class MainActivity : ComponentActivity() {
                         }
                     },
                 )
+                }
             }
         }
     }
@@ -585,17 +593,22 @@ private fun YeduApp(
     var largeShelf by rememberSaveable { mutableStateOf(false) }
     val progressPrefs = androidx.compose.ui.platform.LocalContext.current.getSharedPreferences("progress", 0)
     var statsPage by rememberSaveable { mutableStateOf(StatsPage.Overview) }
-    val activeLangCodes = remember(offlineLibrary.books, offlineLibrary.vocabulary, offlineLibrary.vocabVersion) {
-        activeLanguageCodes(offlineLibrary.books, offlineLibrary.vocabulary, offlineLibrary.studiedLanguages)
+    val visibleLangCodes = remember(offlineLibrary.books, offlineLibrary.studiedLanguages) {
+        visibleLanguageCodes(
+            studiedLanguages = offlineLibrary.studiedLanguages,
+            extraExistingCodes = offlineLibrary.books.map { it.language.dictCode },
+        )
     }
-    val defaultActiveLang = remember(activeLangCodes) {
-        BookLanguage.languageGroups.firstOrNull { it.dictCode in activeLangCodes } ?: BookLanguage.Simplified
+    val activeLangCodes = remember(visibleLangCodes) { linkedSetOf<String>().apply { addAll(visibleLangCodes) } }
+    val visibleLangFlags = remember(visibleLangCodes) { visibleLanguageFlags(visibleLangCodes) }
+    val defaultActiveLang = remember(visibleLangCodes) {
+        visibleLangCodes.firstOrNull()?.let { BookLanguage.fromTag(it) } ?: BookLanguage.Simplified
     }
     var vocabLangName by rememberSaveable { mutableStateOf<String?>(null) }
     var statsLangName by rememberSaveable { mutableStateOf(progressPrefs.getString("language", null)) }
     LaunchedEffect(statsLangName) { progressPrefs.edit().putString("language", statsLangName).apply() }
-    val vocabLang = BookLanguage.languageGroups.firstOrNull { it.name == vocabLangName } ?: defaultActiveLang
-    val statsLang = BookLanguage.languageGroups.firstOrNull { it.name == statsLangName } ?: defaultActiveLang
+    val vocabLang = BookLanguage.languageGroups.firstOrNull { it.name == vocabLangName && it.dictCode in activeLangCodes } ?: defaultActiveLang
+    val statsLang = BookLanguage.languageGroups.firstOrNull { it.name == statsLangName && it.dictCode in activeLangCodes } ?: defaultActiveLang
     var shelfFromSettings by rememberSaveable { mutableStateOf(false) }
     var settingsGroup by rememberSaveable { mutableStateOf(SettingsGroup.Reader) }
     /** Opens a settings page from elsewhere: at its beginning, not where it was left. */
@@ -619,8 +632,8 @@ private fun YeduApp(
     val allSeries = remember(offlineLibrary.books) {
         offlineLibrary.books.filter { it.series.isNotBlank() }.associate { it.id to it.series }
     }
-    val fixtureLibrary = remember(library, fixtureBooks) {
-        library.books + fixtureBooks
+    val fixtureLibrary = remember(library, fixtureBooks, activeLangCodes) {
+        (library.books + fixtureBooks).filter { it.language.dictCode in activeLangCodes }
     }
     val includeSamples = BuildConfig.SAMPLE_BOOKS && (showSampleBooks || importedBooks.isEmpty() || largeShelf)
     val visibleLibrary = remember(library, fixtureLibrary, importedBooks, includeSamples, recentBooks, offlineLibrary.places) {
@@ -633,6 +646,16 @@ private fun YeduApp(
         object : LibraryReader {
             override val books = recent + allBooks.filterNot { it.id in recentIds }
             override val continuingBook = recent.firstOrNull() ?: allBooks.firstOrNull() ?: library.continuingBook
+        }
+    }
+    LaunchedEffect(visibleLangFlags.hasCatalogues) {
+        if (!visibleLangFlags.hasCatalogues && librarySubTab == LibrarySubTab.Catalogues) {
+            librarySubTab = LibrarySubTab.Books
+        }
+    }
+    LaunchedEffect(visibleLangFlags.hasZh) {
+        if (!visibleLangFlags.hasZh && offlineLibrary.comics.web.section == ComicSection.Bilibili) {
+            offlineLibrary.comics.web.choose(ComicSection.Mine)
         }
     }
     val wordIds = remember(knownWords) { knownWords.toSet() }
@@ -1854,9 +1877,9 @@ private fun YeduApp(
                     onBulkResetStats = offlineLibrary::resetBooksReadingData,
                     onBulkDelete = offlineLibrary::deleteBooksWithUndo,
                     syncActive = offlineLibrary.isSyncActive,
-                    subTab = librarySubTab,
+                    subTab = if (!visibleLangFlags.hasCatalogues && librarySubTab == LibrarySubTab.Catalogues) LibrarySubTab.Books else librarySubTab,
                     onSubTab = { librarySubTab = it },
-                    onOpenJjwxc = if (offlineLibrary.ready) ({ jjwxcOpen = true }) else null,
+                    onOpenJjwxc = if (offlineLibrary.ready && visibleLangFlags.hasZh) ({ jjwxcOpen = true }) else null,
                     onImportAudio = {
                         shelfFromSettings = false
                         shelfTool = LibraryTool.Audio
@@ -1877,16 +1900,16 @@ private fun YeduApp(
                             onMarkRead = { imp -> marking = listOf(imp) },
                         )
                     },
-                    cataloguesContent = {
+                    cataloguesContent = if (visibleLangFlags.hasCatalogues) ({
                         CataloguesScreen(
                             offlineLibrary = offlineLibrary,
                             visibleBooks = visibleLibrary.books,
                             onOpenBook = openBook,
-                            onOpenJjwxc = if (offlineLibrary.ready) ({ jjwxcOpen = true }) else null,
-                            onOpenGongzicp = if (offlineLibrary.ready) ({ gongzicpOpen = true }) else null,
-                            onOpenMyrics = if (offlineLibrary.ready) ({ myricsOpen = true }) else null,
+                            onOpenJjwxc = if (offlineLibrary.ready && visibleLangFlags.hasZh) ({ jjwxcOpen = true }) else null,
+                            onOpenGongzicp = if (offlineLibrary.ready && visibleLangFlags.hasZh) ({ gongzicpOpen = true }) else null,
+                            onOpenMyrics = if (offlineLibrary.ready && visibleLangFlags.hasZh) ({ myricsOpen = true }) else null,
                         )
-                    },
+                    }) else null,
                     bookStyleRatings = remember(offlineLibrary.statsVersion) { offlineLibrary.loadBookStyleRatingInfos() },
                     batchReanalysing = offlineLibrary.batchReanalysing,
                     onReanalyzeBooks = offlineLibrary::reanalyzeBooks,
@@ -2327,14 +2350,16 @@ private fun YeduApp(
                                         onOpenReader = openReader,
                                         onMarkRead = { imp -> marking = listOf(imp) },
                                     )
-                                    LibraryTool.Catalogues -> CataloguesScreen(
-                                        offlineLibrary = offlineLibrary,
-                                        visibleBooks = visibleLibrary.books,
-                                        onOpenBook = openBook,
-                                        onOpenJjwxc = { jjwxcOpen = true },
-                                        onOpenGongzicp = { gongzicpOpen = true },
-                                        onOpenMyrics = { myricsOpen = true },
-                                    )
+                                    LibraryTool.Catalogues -> if (visibleLangFlags.hasCatalogues) {
+                                        CataloguesScreen(
+                                            offlineLibrary = offlineLibrary,
+                                            visibleBooks = visibleLibrary.books,
+                                            onOpenBook = openBook,
+                                            onOpenJjwxc = if (visibleLangFlags.hasZh) ({ jjwxcOpen = true }) else null,
+                                            onOpenGongzicp = if (visibleLangFlags.hasZh) ({ gongzicpOpen = true }) else null,
+                                            onOpenMyrics = if (visibleLangFlags.hasZh) ({ myricsOpen = true }) else null,
+                                        )
+                                    }
                                     LibraryTool.Audio -> BookAudioScreen(
                                         offlineLibrary = offlineLibrary,
                                         onOpenVoiceSettings = { openSettingsPage(SettingsGroup.Voices) },
@@ -2393,6 +2418,7 @@ private fun YeduApp(
                                             lastingTalesModal = LastingTalesModalTarget.Book(book, currentSpine = spine)
                                         },
                                         loadDailyTotalsForLang = offlineLibrary::loadDailyTotalsForLang,
+                                        defaultLanguage = defaultActiveLang,
                                         loadTodaySummaryForLang = offlineLibrary::loadTodaySummaryForLang,
                                         knownWordCount = wordIds.size,
                                         goalCard = { lang -> GoalHome(offlineLibrary, lang) },

@@ -865,6 +865,61 @@ impl Settings {
         changed
     }
 
+    /// Languages visible in the UI: `studied_languages` unioned with `extra_existing`
+    /// (languages that already have concrete data in the given scope, e.g. imported books,
+    /// decks, configured Anki profiles, or installed models). Falls back to `Lang::ALL`
+    /// only when both `studied_languages` and `extra_existing` are empty.
+    pub fn visible_languages(&self, extra_existing: &[Lang]) -> Vec<Lang> {
+        let mut out = Vec::new();
+        for &l in &self.studied_languages {
+            if !out.contains(&l) {
+                out.push(l);
+            }
+        }
+        for &l in extra_existing {
+            if !out.contains(&l) {
+                out.push(l);
+            }
+        }
+        if out.is_empty() {
+            Lang::ALL.to_vec()
+        } else {
+            out
+        }
+    }
+
+    /// Default language to select initially or when clamping a removed language.
+    pub fn default_visible_language(&self, extra_existing: &[Lang]) -> Lang {
+        self.visible_languages(extra_existing)
+            .first()
+            .copied()
+            .unwrap_or(Lang::Zh)
+    }
+
+    /// Whether `lang` is visible in the UI (studied or present in `extra_existing`,
+    /// or all languages when both are empty).
+    pub fn is_lang_visible(&self, lang: Lang, extra_existing: &[Lang]) -> bool {
+        self.visible_languages(extra_existing).contains(&lang)
+    }
+
+    /// Auto-seed `studied_languages` (and `language_setup_prompted`) from existing
+    /// library book languages for older profiles that have never set `studied_languages`.
+    /// Returns `true` if `studied_languages` changed.
+    pub fn seed_studied_languages_from_library(
+        &mut self,
+        library_langs: &[Lang],
+        studied_sync_ts: u64,
+    ) -> bool {
+        if !self.studied_languages.is_empty() || studied_sync_ts > 0 || library_langs.is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        for &l in library_langs {
+            changed |= self.add_studied_language(l);
+        }
+        changed
+    }
+
     /// Partition `Lang::ALL` into `(active, other)` where `active` contains
     /// `studied_languages` unioned with `extra_active` (e.g. languages that have
     /// books in the Library). When empty or all are active, `other` is empty.
@@ -956,8 +1011,13 @@ impl Settings {
 
     /// The language the Library shows.
     pub fn library_lang(&self) -> Lang {
-        self.library_lang
-            .unwrap_or(Lang::from_korean(self.library_korean))
+        self.library_lang.unwrap_or_else(|| {
+            if self.library_korean {
+                Lang::Ko
+            } else {
+                self.studied_languages.first().copied().unwrap_or(Lang::Zh)
+            }
+        })
     }
 
     pub fn set_library_lang(&mut self, lang: Lang) {
@@ -1312,5 +1372,37 @@ mod tests {
         let json = serde_json::to_string(&s).unwrap();
         let back: Settings = serde_json::from_str(&json).unwrap();
         assert_eq!(back, s);
+    }
+
+    #[test]
+    fn visible_languages_and_legacy_library_seeding() {
+        use hanstat_reading_core::lang::Lang;
+
+        // Fresh empty settings fall back to Lang::ALL when no extra languages exist.
+        let mut s = Settings::default();
+        assert_eq!(s.visible_languages(&[]), Lang::ALL.to_vec());
+        assert_eq!(s.default_visible_language(&[]), Lang::Zh);
+
+        // Legacy profile with existing library books and unset sync timestamp seeds studied_languages.
+        assert!(s.seed_studied_languages_from_library(&[Lang::Ja, Lang::De], 0));
+        assert_eq!(s.studied_languages, vec![Lang::Ja, Lang::De]);
+        assert!(s.language_setup_prompted.contains(&Lang::Ja));
+        assert!(s.language_setup_prompted.contains(&Lang::De));
+        assert_eq!(s.visible_languages(&[]), vec![Lang::Ja, Lang::De]);
+        assert_eq!(s.default_visible_language(&[]), Lang::Ja);
+        assert_eq!(s.library_lang(), Lang::Ja);
+        assert!(s.is_lang_visible(Lang::Ja, &[]));
+        assert!(!s.is_lang_visible(Lang::Zh, &[]));
+        // Existing extra language is included without leaking unrelated languages.
+        assert_eq!(s.visible_languages(&[Lang::Ko]), vec![Lang::Ja, Lang::De, Lang::Ko]);
+
+        // Re-running migration is a no-op once studied_languages is non-empty.
+        assert!(!s.seed_studied_languages_from_library(&[Lang::Zh], 0));
+        assert_eq!(s.studied_languages, vec![Lang::Ja, Lang::De]);
+
+        // Explicitly cleared studied_languages with a non-zero sync timestamp is NOT overwritten.
+        let mut cleared = Settings::default();
+        assert!(!cleared.seed_studied_languages_from_library(&[Lang::Zh], 1_700_000_000_000));
+        assert!(cleared.studied_languages.is_empty());
     }
 }

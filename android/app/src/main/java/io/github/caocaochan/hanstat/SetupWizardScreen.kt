@@ -165,7 +165,7 @@ internal fun SetupWizardScreen(
         selectedDictIds = SetupWizardLogic.recommendedDictIds(set, installedDictIds)
         selectedFontIds = SetupWizardLogic.recommendedFontIds(set, installedFontIds)
         if (vocabLangCode !in set && codes.isNotEmpty()) vocabLangCode = codes.first()
-        if (mascotLangTab !in set && codes.isNotEmpty()) mascotLangTab = codes.first()
+        if (mascotLangTab.isBlank() && codes.isNotEmpty()) mascotLangTab = codes.first()
     }
 
     fun buildQueue(): List<WizardDownloadItem> = buildList {
@@ -1197,16 +1197,6 @@ private fun WizardDictionariesBody(
         primary.forEach { spec ->
             WizardDictRow(spec, spec.id in installedDictIds, spec.id in selectedDictIds) { onToggle(spec.id) }
         }
-        if (others.isNotEmpty() && !isAddLang) {
-            TextButton(onClick = onToggleShowOther) {
-                Text(if (showOther) "Hide other languages" else "Show dictionaries for other languages")
-            }
-            if (showOther) {
-                others.forEach { spec ->
-                    WizardDictRow(spec, spec.id in installedDictIds, spec.id in selectedDictIds) { onToggle(spec.id) }
-                }
-            }
-        }
     }
 }
 
@@ -1295,16 +1285,6 @@ private fun WizardFontsBody(
                 Text(grp.uppercase(), style = kickerStyle(), color = p.muted, modifier = Modifier.padding(top = 4.dp))
             }
             WizardFontRow(font, font.id in installedFontIds, font.id in selectedFontIds) { onToggle(font.id) }
-        }
-        if (others.isNotEmpty() && !isAddLang) {
-            TextButton(onClick = onToggleShowOther) {
-                Text(if (showOther) "Hide other scripts" else "Show fonts for other scripts")
-            }
-            if (showOther) {
-                others.forEach { font ->
-                    WizardFontRow(font, font.id in installedFontIds, font.id in selectedFontIds) { onToggle(font.id) }
-                }
-            }
         }
     }
 }
@@ -1636,14 +1616,22 @@ private fun WizardPersonalizeBody(
             }
             if (mascotOn) {
                 Spacer(Modifier.height(10.dp))
-                val activeTab = if (mascotLangTab in selectedLangCodes) mascotLangTab else selectedLangCodes.first()
-                if (selectedLangCodes.size > 1) {
+                // Mascots remain selectable across all languages, with selected languages first.
+                val allMascotTabs = remember(selectedLangCodes) {
+                    val base = mascotLangTabs().map { it.tag }
+                    buildList {
+                        selectedLangCodes.forEach { if (it in base && it !in this) add(it) }
+                        base.forEach { if (it !in this) add(it) }
+                    }
+                }
+                val activeTab = if (mascotLangTab in allMascotTabs) mascotLangTab else (allMascotTabs.firstOrNull() ?: "zh")
+                if (allMascotTabs.size > 1) {
                     YeduTabRow(
-                        tabs = selectedLangCodes,
+                        tabs = allMascotTabs,
                         selectedTab = activeTab,
                         label = { BookLanguage.fromTag(it).groupLabel },
                         onSelect = onMascotLangTab,
-                        scrollable = selectedLangCodes.size > 3,
+                        scrollable = allMascotTabs.size > 3,
                         containerColor = p.mantle,
                     )
                     Spacer(Modifier.height(8.dp))

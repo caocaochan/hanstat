@@ -1163,12 +1163,25 @@ internal fun CardTypographyEditorOverlay(tab: ReviewTab) {
         about = "Per device",
         back = { tab.typographyEditor = null },
     ) {
-        // Language pills
+        // Language pills (filtered to scripts of visible languages + existing decks + active script)
+        val visCodes = LocalVisibleLangCodes.current
+        val visibleScripts = remember(visCodes, script, tab.summary) {
+            val extra = tab.summary?.decks?.mapNotNull { it.lang }.orEmpty()
+            val flags = visibleLanguageFlags(visibleLanguageCodes(visCodes, extra))
+            CardScriptKey.entries.filter { sk ->
+                sk == script || when (sk) {
+                    CardScriptKey.ZhHans, CardScriptKey.ZhHant -> flags.hasZh
+                    CardScriptKey.Ja -> flags.hasJa
+                    CardScriptKey.Ko -> flags.hasKo
+                    CardScriptKey.Latin -> flags.hasLatin
+                }
+            }
+        }
         ChipRow(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            for (sk in CardScriptKey.entries) {
+            for (sk in visibleScripts) {
                 val on = sk == script
                 val mod = prefs.isScriptModified(sk)
                 val shape = RoundedCornerShape(10.dp)

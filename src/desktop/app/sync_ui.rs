@@ -821,6 +821,7 @@ impl YeduApp {
         {
             self.store.settings.studied_languages = langs.clone();
             self.store.settings.mark_languages_prompted(langs);
+            self.clamp_language_selections();
             settings_dirty = true;
         }
         if let Some(rs_sync) = outcome.applied_reading_speeds {

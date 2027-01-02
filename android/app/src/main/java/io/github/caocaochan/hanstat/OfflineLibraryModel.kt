@@ -970,6 +970,18 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 edited = Edited("夜读 closed while analysing $what. It is left out for now; Reanalyse in the Library tries again.", null)
             }
             if (reviewKnownByLang.isNotEmpty()) viewModelScope.launch { refreshAnkiWords() }
+            // Older installs that have not set studiedLanguages yet: auto-seed from the
+            // distinct languages of books already in the Library.
+            if (studiedLanguages.isEmpty() && syncSettingsTs.getLong("studied_languages", 0L) == 0L && phase1.books.isNotEmpty()) {
+                val bookCodes = BookLanguage.languageGroups
+                    .map { it.dictCode }
+                    .filter { code -> phase1.books.any { it.language.dictCode == code } }
+                if (bookCodes.isNotEmpty()) {
+                    libraryMetaStore.saveStudiedLanguages(bookCodes)
+                    studiedLanguages = bookCodes
+                    markLanguagesPrompted(bookCodes)
+                }
+            }
             // On existing installs that predated the setup wizard, pre-seed promptedLanguages
             // with every language the user already has books or vocabulary in so only genuinely
             // new languages trigger the New-Language mini-wizard later.

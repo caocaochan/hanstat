@@ -204,7 +204,14 @@ private fun Options(tab: ReviewTab, d: DeckPages) {
     val o = d.deck
     if (o == null) return ReviewPageFrame("Deck", null, d::back) {}
     val language = o.opt("lang") as? String
-    val languages = remember { listOf<String?>(null) + BookLanguage.entries.filter { it != BookLanguage.Traditional }.map { it.dictCode } }
+    val visCodes = LocalVisibleLangCodes.current
+    val languages = remember(visCodes, language, tab.summary) {
+        val extra = buildList {
+            language?.let(::add)
+            tab.summary?.decks?.forEach { row -> row.lang?.let(::add) }
+        }
+        listOf<String?>(null) + visibleLanguageCodes(visCodes, extra)
+    }
     fun named(code: String?) = BookLanguage.entries.firstOrNull { it != BookLanguage.Traditional && it.dictCode == code }?.groupLabel ?: "Not set"
     val paused = o.yes("paused")
     var deleting by remember { mutableStateOf(false) }

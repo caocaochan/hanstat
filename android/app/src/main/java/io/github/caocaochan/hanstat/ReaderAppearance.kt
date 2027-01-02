@@ -1321,8 +1321,15 @@ internal fun ReadingAppearancePanel(
             { onLayout(layout.copy(forceSpread = it)) },
         )
     }
-    ReaderSwitch("Show pronunciation guides", layout.showRuby, { onLayout(layout.copy(showRuby = it)) })
-    if ((language == BookLanguage.Japanese || language == null) && layout.showRuby) {
+    val visFlags = visibleLanguageFlags(LocalVisibleLangCodes.current)
+    val showRubyToggle = when (language) {
+        null -> visFlags.hasZhOrJa
+        else -> language.isChinese || language == BookLanguage.Japanese
+    }
+    if (showRubyToggle) {
+        ReaderSwitch("Show pronunciation guides", layout.showRuby, { onLayout(layout.copy(showRuby = it)) })
+    }
+    if ((language == BookLanguage.Japanese || (language == null && visFlags.hasJa)) && layout.showRuby) {
         Text("Japanese furigana (generated)", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.labelLarge, color = LocalYedu.current.muted)
         YeduSegmentedControl(
             options = JapaneseFuriganaMode.entries,
@@ -1331,7 +1338,7 @@ internal fun ReadingAppearancePanel(
             onSelect = { onLayout(layout.copy(furiganaMode = it)) },
         )
     }
-    if (language?.isLatin == true || language == null) {
+    if (language?.isLatin == true || (language == null && visFlags.hasLatin)) {
         Text("Latin hyphenation", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.labelLarge, color = LocalYedu.current.muted)
         YeduSegmentedControl(
             options = LatinHyphenationMode.entries,
@@ -1345,19 +1352,25 @@ internal fun ReadingAppearancePanel(
             { onLayout(layout.copy(latinOpticalMargins = it)) },
         )
     }
-    ReaderSwitch(
-        if (language == BookLanguage.Korean) "Bracket and middle-dot spacing" else "Squeeze marks side by side",
-        layout.squeezePunct,
-        { onLayout(layout.copy(squeezePunct = it)) },
-    )
-    if (language != BookLanguage.Korean) {
+    if (language != null && !language.isLatin || (language == null && visFlags.hasCjk)) {
+        ReaderSwitch(
+            if (language == BookLanguage.Korean || (language == null && visFlags.hasKo && !visFlags.hasZhOrJa)) {
+                "Bracket and middle-dot spacing"
+            } else {
+                "Squeeze marks side by side"
+            },
+            layout.squeezePunct,
+            { onLayout(layout.copy(squeezePunct = it)) },
+        )
+    }
+    if ((language != null && !language.isLatin && language != BookLanguage.Korean) || (language == null && visFlags.hasZhOrJa)) {
         ReaderSwitch(
             "Space around Latin and digits",
             layout.latinGap,
             { onLayout(layout.copy(latinGap = it)) },
         )
     }
-    if (language == BookLanguage.Korean || language == null) {
+    if (language == BookLanguage.Korean || (language == null && visFlags.hasKo)) {
         Text("Korean line breaks", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.labelLarge, color = LocalYedu.current.muted)
         YeduSegmentedControl(
             options = KoreanLineBreaks.entries,

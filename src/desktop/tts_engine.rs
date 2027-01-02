@@ -140,6 +140,19 @@ impl VoiceLangSlot {
         }
     }
 
+    pub fn from_lang(lang: Lang) -> Self {
+        match lang {
+            Lang::Zh => Self::Simplified,
+            Lang::Ko => Self::Korean,
+            Lang::Ja => Self::Japanese,
+            Lang::En => Self::English,
+            Lang::De => Self::German,
+            Lang::Fr => Self::French,
+            Lang::Es => Self::Spanish,
+            Lang::Id => Self::Indonesian,
+        }
+    }
+
     /// True when the bundled Qwen3-TTS local engine speaks this language (§7.1).
     pub const fn supports_local(self) -> bool {
         !matches!(self, Self::Indonesian)

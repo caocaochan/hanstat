@@ -261,7 +261,7 @@ pub(super) fn render_settings_anki(
                                 .flex_wrap()
                                 .items_center()
                                 .gap(px(8.0))
-                                .child(anki_language_track(lang, th, cx))
+                                .child(anki_language_track(app, lang, th, cx))
                                 .child(
                                     button(
                                         "ac-fetch",
@@ -1140,11 +1140,20 @@ pub(super) fn render_anki_collection(
 
 /// The language whose Anki choices are shown, for cards and for counting.
 pub(super) fn anki_language_track(
+    app: &YeduApp,
     lang: hanstat_reading_core::lang::Lang,
     th: &YeduTheme,
     cx: &mut Context<YeduApp>,
 ) -> Div {
     use hanstat_reading_core::lang::Lang;
+    let anki = &app.dict_engine.config.anki;
+    let mut extra: Vec<Lang> = vec![lang];
+    for l in Lang::ALL {
+        if anki.profile(l).configured() && !extra.contains(&l) {
+            extra.push(l);
+        }
+    }
+    let vis = app.visible_languages(&extra);
     let mut track = segmented_track(th);
     for (id, label, l) in [
         ("ac-zh", "中文", Lang::Zh),
@@ -1156,6 +1165,9 @@ pub(super) fn anki_language_track(
         ("ac-es", "Español", Lang::Es),
         ("ac-id", "Indonesia", Lang::Id),
     ] {
+        if !vis.contains(&l) {
+            continue;
+        }
         track = track.child(
             segmented_item(id, label, lang == l, th).on_click(cx.listener(
                 move |this, _, _, cx| {
@@ -1509,7 +1521,7 @@ pub(super) fn render_anki_decks_and_fields(
                         .justify_between()
                         .gap(px(8.0))
                         .child(kicker("COUNTS AS KNOWN IN", th.mauve_ink))
-                        .child(anki_language_track(lang, th, cx)),
+                        .child(anki_language_track(app, lang, th, cx)),
                 )
                 .child(
                     div()

@@ -46,58 +46,86 @@ pub(super) fn render_settings_analysis(
     let rating_active = app.style_rater.is_some();
     let seg_cur = app.default_segmenter;
 
-    div().flex().flex_col().gap(px(16.0)).child(
-        card(th)
-            .flex()
-            .flex_col()
-            .child(setting_row(
-                "Chinese segmenter",
-                "Auto uses LTP when downloaded, else built-in Jieba; Korean uses Kiwi and Japanese uses Sudachi when downloaded",
-                segmented_track(th)
-                    .child(
-                        segmented_item(
-                            "set-seg-auto",
-                            "Auto",
-                            seg_cur == hanstat::segment::SegmenterKind::Auto,
-                            th,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.default_segmenter = hanstat::segment::SegmenterKind::Auto;
-                            this.store.settings.set_segmenter_kind(this.default_segmenter);
-                            let _ = this.store.settings.save();
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        segmented_item(
-                            "set-seg-ltp",
-                            "LTP",
-                            seg_cur == hanstat::segment::SegmenterKind::Ltp,
-                            th,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.default_segmenter = hanstat::segment::SegmenterKind::Ltp;
-                            this.store.settings.set_segmenter_kind(this.default_segmenter);
-                            let _ = this.store.settings.save();
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        segmented_item(
-                            "set-seg-jieba",
-                            "Jieba",
-                            seg_cur == hanstat::segment::SegmenterKind::Jieba,
-                            th,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.default_segmenter = hanstat::segment::SegmenterKind::Jieba;
-                            this.store.settings.set_segmenter_kind(this.default_segmenter);
-                            let _ = this.store.settings.save();
-                            cx.notify();
-                        })),
-                    ),
-                th,
-            ))
+    let has_zh = app.has_visible_lang(hanstat_reading_core::lang::Lang::Zh);
+    let analysis_langs: Vec<hanstat_reading_core::lang::Lang> = [
+        hanstat_reading_core::lang::Lang::Zh,
+        hanstat_reading_core::lang::Lang::Ko,
+        hanstat_reading_core::lang::Lang::Ja,
+    ]
+    .into_iter()
+    .filter(|&l| {
+        app.has_visible_lang(l)
+            || hanstat::models::analysis_model_for(l).is_some_and(|m| m.is_cached())
+    })
+    .collect();
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(16.0))
+        .child(
+            card(th)
+                .flex()
+                .flex_col()
+                .when(has_zh, |d| {
+                    d.child(setting_row(
+                        "Chinese segmenter",
+                        "Auto uses LTP when downloaded, else built-in Jieba",
+                        segmented_track(th)
+                            .child(
+                                segmented_item(
+                                    "set-seg-auto",
+                                    "Auto",
+                                    seg_cur == hanstat::segment::SegmenterKind::Auto,
+                                    th,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.default_segmenter =
+                                        hanstat::segment::SegmenterKind::Auto;
+                                    this.store
+                                        .settings
+                                        .set_segmenter_kind(this.default_segmenter);
+                                    let _ = this.store.settings.save();
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                segmented_item(
+                                    "set-seg-ltp",
+                                    "LTP",
+                                    seg_cur == hanstat::segment::SegmenterKind::Ltp,
+                                    th,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.default_segmenter =
+                                        hanstat::segment::SegmenterKind::Ltp;
+                                    this.store
+                                        .settings
+                                        .set_segmenter_kind(this.default_segmenter);
+                                    let _ = this.store.settings.save();
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                segmented_item(
+                                    "set-seg-jieba",
+                                    "Jieba",
+                                    seg_cur == hanstat::segment::SegmenterKind::Jieba,
+                                    th,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.default_segmenter =
+                                        hanstat::segment::SegmenterKind::Jieba;
+                                    this.store
+                                        .settings
+                                        .set_segmenter_kind(this.default_segmenter);
+                                    let _ = this.store.settings.save();
+                                    cx.notify();
+                                })),
+                            ),
+                        th,
+                    ))
+                })
             .child(setting_row(
                 "Leave out single-occurrence words",
                 "Exclude words that appear only once in a book from known-word coverage and reading path",
@@ -259,7 +287,7 @@ pub(super) fn render_settings_analysis(
                 th,
             )),
     )
-    .child({
+    .when(!analysis_langs.is_empty(), |d| {
         let mut models_card = card(th)
             .p(px(16.0))
             .flex()
@@ -270,9 +298,9 @@ pub(super) fn render_settings_analysis(
                 div()
                     .text_size(th.sz(12.0))
                     .text_color(th.muted)
-                    .child("Models are never downloaded automatically. Without a model, Chinese uses built-in Jieba and Korean/Japanese use fast built-in fallback analysis."),
+                    .child("Models are never downloaded automatically. Without a model, fast built-in analysis is used."),
             );
-        for (mi, lang) in [Lang::Zh, Lang::Ko, Lang::Ja].into_iter().enumerate() {
+        for (mi, lang) in analysis_langs.into_iter().enumerate() {
             if let Some(model) = hanstat::models::analysis_model_for(lang) {
                 let cached = model.is_cached();
                 let mb = model.total_bytes() as f64 / 1_000_000.0;
@@ -308,7 +336,7 @@ pub(super) fn render_settings_analysis(
                 ));
             }
         }
-        models_card
+        d.child(models_card)
     })
 }
 
@@ -498,7 +526,10 @@ pub(super) fn render_settings_path(
                 })),
                 th,
             ))
-            .when(app.store.settings.duchinese.enabled, |d| {
+            .when(
+                app.store.settings.duchinese.enabled
+                    && app.has_visible_lang(hanstat_reading_core::lang::Lang::Zh),
+                |d| {
                 d.child(setting_row(
                     "DuChinese imports on Reading Path",
                     "Choose whether imported DuChinese lessons appear on your reading path",
@@ -560,9 +591,31 @@ pub(super) fn render_book_analysis_options_modal(
         .on_click(cx.listener(|this, _, w, cx| this.close_active_modal(Some(w), cx)))
         .into_any_element();
 
+    let vis_langs = app.visible_languages(&[]);
+    let choice_lang = |c: hanstat::extract::LanguageChoice| -> Option<hanstat_reading_core::lang::Lang> {
+        use hanstat::extract::LanguageChoice as LC;
+        use hanstat_reading_core::lang::Lang;
+        match c {
+            LC::Auto => None,
+            LC::Chinese => Some(Lang::Zh),
+            LC::Korean => Some(Lang::Ko),
+            LC::Japanese => Some(Lang::Ja),
+            LC::English => Some(Lang::En),
+            LC::German => Some(Lang::De),
+            LC::French => Some(Lang::Fr),
+            LC::Spanish => Some(Lang::Es),
+            LC::Indonesian => Some(Lang::Id),
+        }
+    };
     let mut lang_row = div().flex().flex_wrap().gap(px(6.0));
     for (i, &choice) in hanstat::extract::LanguageChoice::ALL.iter().enumerate() {
         let active = app.book_opts_lang == choice;
+        if !active
+            && let Some(l) = choice_lang(choice)
+            && !vis_langs.contains(&l)
+        {
+            continue;
+        }
         lang_row = lang_row.child(
             button(
                 ("bao-lang", i),
@@ -648,6 +701,13 @@ pub(super) fn render_book_analysis_options_modal(
         );
     }
 
+    let show_zh_seg = match app.book_opts_lang {
+        hanstat::extract::LanguageChoice::Chinese => true,
+        hanstat::extract::LanguageChoice::Auto => {
+            app.has_visible_lang(hanstat_reading_core::lang::Lang::Zh)
+        }
+        _ => false,
+    };
     let body = div()
         .p(px(20.0))
         .flex()
@@ -661,14 +721,16 @@ pub(super) fn render_book_analysis_options_modal(
                 .child(kicker("BOOK LANGUAGE OVERRIDE", th.subtext1))
                 .child(lang_row),
         )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .child(kicker("CHINESE SEGMENTER", th.subtext1))
-                .child(seg_row),
-        )
+        .when(show_zh_seg, |d| {
+            d.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(kicker("CHINESE SEGMENTER", th.subtext1))
+                    .child(seg_row),
+            )
+        })
         .child(
             div()
                 .flex()

@@ -37,24 +37,40 @@ pub(super) fn render_settings_comics(
             }),
         ));
     }
+    let has_ko_ocr = app.has_visible_lang(hanstat_reading_core::lang::Lang::Ko);
+    let has_ja_ocr = app.has_visible_lang(hanstat_reading_core::lang::Lang::Ja);
     let mut rows = card(th).flex().flex_col().child(setting_row(
         "Text recognition",
-        "Automatic uses Screen AI for Korean and PP-OCRv6 for other languages. If only one is downloaded, it reads everything.",
+        if has_ko_ocr {
+            "Automatic uses Screen AI for Korean and PP-OCRv6 for other languages. If only one is downloaded, it reads everything."
+        } else {
+            "Automatic picks the best installed offline text recognition engine. If only one is downloaded, it reads everything."
+        },
         choice,
         th,
     ));
+    let pp_about = match (has_ja_ocr, has_ko_ocr) {
+        (true, true) => {
+            "Open source, fast on a graphics card. Has its own model for Japanese comics. Korean is less accurate."
+        }
+        (true, false) => {
+            "Open source, fast on a graphics card. Has its own model for Japanese comics."
+        }
+        (false, true) => "Open source, fast on a graphics card. Korean is less accurate.",
+        (false, false) => "Open source, fast on a graphics card. Runs offline.",
+    };
+    let screen_about = if has_ko_ocr {
+        "Best for Korean. Closed source, downloaded from Google. Runs offline and sends nothing."
+    } else {
+        "Closed source, downloaded from Google. Runs offline and sends nothing."
+    };
     for (id, engine, title, about) in [
-        (
-            "ocr-get-pp",
-            Engine::PpOcr,
-            "PP-OCRv6",
-            "Open source, fast on a graphics card. Has its own model for Japanese comics. Korean is less accurate.",
-        ),
+        ("ocr-get-pp", Engine::PpOcr, "PP-OCRv6", pp_about),
         (
             "ocr-get-screen",
             Engine::ScreenAi,
             "Chrome Screen AI",
-            "Best for Korean. Closed source, downloaded from Google. Runs offline and sends nothing.",
+            screen_about,
         ),
     ] {
         let control = if !hanstat::ocr::supported(engine) {
@@ -286,14 +302,41 @@ pub(super) fn render_settings_storage(
     let (audio_bytes, audio_files) = audio_cache_bytes();
 
     // Collapsible groups, in the order of `group_titles`.
+    // Keep models for visible languages + any already-cached item so users can inspect/delete downloads.
+    let vis_langs = app.visible_languages(&[]);
+    let has_latin = app.has_visible_latin();
     let mut grouped: [Vec<(usize, &'static hanstat::models::Model)>; 5] = Default::default();
     for (i, m) in models.into_iter().enumerate() {
-        let g = if hanstat::models::FONT_DOWNLOADS
+        let cached = m.is_cached();
+        let g = if let Some(font_spec) = hanstat::models::FONT_DOWNLOADS
             .iter()
-            .any(|f| f.model.id == m.id)
+            .find(|f| f.model.id == m.id)
         {
+            let font_vis = if matches!(
+                font_spec.lang,
+                hanstat_reading_core::lang::Lang::En
+                    | hanstat_reading_core::lang::Lang::De
+                    | hanstat_reading_core::lang::Lang::Fr
+                    | hanstat_reading_core::lang::Lang::Es
+                    | hanstat_reading_core::lang::Lang::Id
+            ) {
+                has_latin
+            } else {
+                vis_langs.contains(&font_spec.lang)
+            };
+            if !cached && !font_vis {
+                continue;
+            }
             3
         } else if hanstat::models::is_ocr(m) {
+            let ocr_vis = match m.id {
+                "pp-ocr-manga" => vis_langs.contains(&hanstat_reading_core::lang::Lang::Ja),
+                "pp-ocr-korean" => vis_langs.contains(&hanstat_reading_core::lang::Lang::Ko),
+                _ => true,
+            };
+            if !cached && !ocr_vis {
+                continue;
+            }
             4
         } else if m.id.contains("tts") || m.title.contains("TTS") {
             2
@@ -302,6 +345,18 @@ pub(super) fn render_settings_storage(
             || m.title.contains("Kiwi")
             || m.title.contains("Sudachi")
         {
+            let seg_lang = if m.id == "ltp" || m.title.contains("LTP") {
+                Some(hanstat_reading_core::lang::Lang::Zh)
+            } else if m.id == "kiwi" || m.title.contains("Kiwi") {
+                Some(hanstat_reading_core::lang::Lang::Ko)
+            } else if m.id == "sudachi" || m.title.contains("Sudachi") {
+                Some(hanstat_reading_core::lang::Lang::Ja)
+            } else {
+                None
+            };
+            if !cached && seg_lang.is_some_and(|l| !vis_langs.contains(&l)) {
+                continue;
+            }
             0
         } else {
             1
@@ -1169,8 +1224,12 @@ pub(super) fn render_settings_system(
                 } else {
                     this.store.settings.add_studied_language(l);
                 }
+                let lang_changed = this.clamp_language_selections();
                 let _ = this.store.settings.save();
                 crate::sync_backend::touch_sync_settings(&["studied_languages"]);
+                if lang_changed {
+                    this.trigger_library_recompute(cx);
+                }
                 cx.notify();
             })),
         );
@@ -1191,7 +1250,7 @@ pub(super) fn render_settings_system(
                     div()
                         .text_size(th.sz(12.0))
                         .text_color(th.muted)
-                        .child("Prioritized in Library, Vocabulary, Starter Dictionaries, and Fonts (synced across devices)."),
+                        .child("Controls which languages appear across the app (synced across devices)."),
                 )
                 .child(studied_pills)
                 .child(divider_h(th))
@@ -1266,17 +1325,22 @@ pub(super) fn render_settings_system(
                     })),
                     th,
                 ))
-                .child(setting_row(
-                    "Enable DuChinese integration",
-                    "Browse the DuChinese graded catalogue and import stories offline",
-                    toggle_switch("set-du-on", app.store.settings.duchinese.enabled, th).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            let next = !this.store.settings.duchinese.enabled;
-                            this.set_duchinese_enabled(next, cx);
-                        }),
-                    ),
-                    th,
-                )),
+                .when(
+                    app.has_visible_lang(hanstat_reading_core::lang::Lang::Zh)
+                        || app.store.settings.duchinese.enabled,
+                    |d| {
+                        d.child(setting_row(
+                            "Enable DuChinese integration",
+                            "Browse the DuChinese graded catalogue and import stories offline",
+                            toggle_switch("set-du-on", app.store.settings.duchinese.enabled, th)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let next = !this.store.settings.duchinese.enabled;
+                                    this.set_duchinese_enabled(next, cx);
+                                })),
+                            th,
+                        ))
+                    },
+                ),
         )
         .child(
             card(th).flex().flex_col().child(setting_row(

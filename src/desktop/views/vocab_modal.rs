@@ -268,8 +268,7 @@ pub fn render_vocab_modal(
                 )),
         )
         .when(app.vocab_lang_menu_open, |d| {
-            let extra_langs = app.store.book_langs();
-            let (primary_langs, other_langs) = app.store.settings.partition_languages(&extra_langs);
+            let visible_langs = app.visible_languages(&[lang]);
             let make_row = |l: Lang, cx: &mut Context<YeduApp>| {
                 let is_sel = l == lang;
                 menu_row(
@@ -290,25 +289,12 @@ pub fn render_vocab_modal(
                     cx.notify();
                 }))
             };
-            let mut pop = popover_surface(th)
+            let pop = popover_surface(th)
                 .w_full()
                 .flex()
                 .flex_col()
                 .gap(px(2.0))
-                .children(primary_langs.into_iter().map(|l| make_row(l, cx)));
-            if !other_langs.is_empty() {
-                pop = pop
-                    .child(
-                        div()
-                            .px(px(10.0))
-                            .pt(px(6.0))
-                            .pb(px(2.0))
-                            .border_t_1()
-                            .border_color(th.hairline)
-                            .child(kicker("OTHER LANGUAGES", th.muted)),
-                    )
-                    .children(other_langs.into_iter().map(|l| make_row(l, cx)));
-            }
+                .children(visible_langs.into_iter().map(|l| make_row(l, cx)));
             d.child(pop)
         });
 

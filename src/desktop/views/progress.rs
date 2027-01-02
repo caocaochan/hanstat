@@ -199,8 +199,11 @@ pub fn key(app: &mut YeduApp, key: &str, window: &mut Window, cx: &mut Context<Y
         "/" => json!({"patch":{"tab":"Explore","find":null}}),
         "h" => json!({"patch":{"tab":"Privacy"}}),
         "l" => {
-            let at = app.progress.lang.index();
-            set_language(app, Lang::ALL[(at + 1) % Lang::COUNT], cx);
+            let vis = app.visible_languages(&[app.progress.lang]);
+            if vis.len() > 1 {
+                let at = vis.iter().position(|&l| l == app.progress.lang).unwrap_or(0);
+                set_language(app, vis[(at + 1) % vis.len()], cx);
+            }
             return true;
         }
         "v" if overview => json!({"patch":{"tab":"Vocabulary"}}),

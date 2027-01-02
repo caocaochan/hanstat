@@ -1147,9 +1147,17 @@ private fun RealBookAnalysisScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 SectionHeading("Analysis options", "Done") { optionsOpen = false }
+                val visCodes = LocalVisibleLangCodes.current
+                val analysisLangs = remember(visCodes, book.language, override) {
+                    visibleBookLanguages(
+                        visCodes,
+                        listOfNotNull(book.language.dictCode, override?.dictCode),
+                        BookLanguage.entries,
+                    )
+                }
                 YeduKeyedDropdown(
                     label = "Language",
-                    items = listOf(null to "Auto") + BookLanguage.entries.map { it to it.label },
+                    items = listOf(null to "Auto") + analysisLangs.map { it to it.label },
                     selectedKey = override,
                     onSelect = {
                         override = it
@@ -1873,9 +1881,17 @@ private fun SampleBookAnalysisScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 SectionHeading("Analysis options", "Done") { optionsOpen = false }
+                val visCodes = LocalVisibleLangCodes.current
+                val analysisLangs = remember(visCodes, book.language, override) {
+                    visibleBookLanguages(
+                        visCodes,
+                        listOfNotNull(book.language.dictCode, override?.dictCode),
+                        BookLanguage.entries,
+                    )
+                }
                 YeduKeyedDropdown(
                     label = "Language",
-                    items = listOf(null to "Auto") + BookLanguage.entries.map { it to it.label },
+                    items = listOf(null to "Auto") + analysisLangs.map { it to it.label },
                     selectedKey = override,
                     onSelect = { override = it },
                 )

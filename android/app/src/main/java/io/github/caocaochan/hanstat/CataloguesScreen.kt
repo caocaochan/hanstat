@@ -73,13 +73,28 @@ internal fun CataloguesScreen(
     val p = LocalYedu.current
     val scope = rememberCoroutineScope()
     val uriHandler = LocalUriHandler.current
+    val visFlags = visibleLanguageFlags(LocalVisibleLangCodes.current)
+    val availableLiveSources = remember(visFlags.hasZh, visFlags.hasKo) {
+        buildList {
+            if (visFlags.hasZh) {
+                add(LiveCatalogueSource.DuChinese)
+                add(LiveCatalogueSource.SlowChinese)
+            }
+            if (visFlags.hasKo) {
+                add(LiveCatalogueSource.Duru)
+            }
+        }
+    }
     val initialPrefs = remember { offlineLibrary.loadCataloguePrefs() }
+    val defaultSource = availableLiveSources.firstOrNull() ?: LiveCatalogueSource.DuChinese
     var source by rememberSaveable {
         mutableStateOf(
-            LiveCatalogueSource.entries.firstOrNull { it.name == initialPrefs.source }
-                ?: LiveCatalogueSource.DuChinese,
+            LiveCatalogueSource.entries
+                .firstOrNull { it.name == initialPrefs.source && it in availableLiveSources }
+                ?: defaultSource,
         )
     }
+    val activeSource = if (source in availableLiveSources) source else defaultSource
     var query by rememberSaveable { mutableStateOf("") }
 
     // DuChinese options & state (multi-level filter + persistent prefs)
@@ -120,12 +135,12 @@ internal fun CataloguesScreen(
     val duruEntries = remember { offlineLibrary.duruEntries() }
 
     LaunchedEffect(
-        source, duSelectedLevels, duKindFilter, duSort, duHideImported, duTraditional,
+        activeSource, duSelectedLevels, duKindFilter, duSort, duHideImported, duTraditional,
         duTranslations, duIncludeAudio, duEstimateAll, slowIncludeAudio, duruTierFilter, duruHideImported,
     ) {
         offlineLibrary.saveCataloguePrefs(
             CataloguePrefs(
-                source = source.name,
+                source = activeSource.name,
                 duLevels = duSelectedLevels.toSet(),
                 duKind = duKindFilter,
                 duSort = duSort,
@@ -200,8 +215,9 @@ internal fun CataloguesScreen(
         }
     }
 
-    LaunchedEffect(source) {
-        when (source) {
+    LaunchedEffect(activeSource, availableLiveSources) {
+        if (activeSource !in availableLiveSources) return@LaunchedEffect
+        when (activeSource) {
             LiveCatalogueSource.DuChinese -> if (duCourses.isEmpty() && !duLoading) refreshDuChinese()
             LiveCatalogueSource.SlowChinese -> if (slowEpisodes.isEmpty() && !slowLoading) refreshSlowChinese()
             LiveCatalogueSource.Duru -> Unit
@@ -289,10 +305,10 @@ internal fun CataloguesScreen(
     }
 
     LaunchedEffect(
-        source, duCourses, duTraditional, duEstimateAll, duSelectedLevels, duKindFilter,
+        activeSource, duCourses, duTraditional, duEstimateAll, duSelectedLevels, duKindFilter,
         duSort, duAccount.signedIn, duEstimateResumeNonce,
     ) {
-        if (source != LiveCatalogueSource.DuChinese || duCourses.isEmpty()) {
+        if (activeSource != LiveCatalogueSource.DuChinese || duCourses.isEmpty()) {
             duEstimateRemaining = null
             return@LaunchedEffect
         }
@@ -422,17 +438,19 @@ internal fun CataloguesScreen(
     }
 
     val allSourceTabs: List<Pair<String, (() -> Unit)?>> = buildList {
-        LiveCatalogueSource.entries.forEach { option ->
+        availableLiveSources.forEach { option ->
             add(option.label to null)
         }
-        if (onOpenJjwxc != null) add("晋江 JJWXC" to onOpenJjwxc)
-        if (onOpenGongzicp != null) add("长佩 Gongzicp" to onOpenGongzicp)
-        if (onOpenMyrics != null) add("米國度 Myrics" to onOpenMyrics)
+        if (visFlags.hasZh && onOpenJjwxc != null) add("晋江 JJWXC" to onOpenJjwxc)
+        if (visFlags.hasZh && onOpenGongzicp != null) add("长佩 Gongzicp" to onOpenGongzicp)
+        if (visFlags.hasZh && onOpenMyrics != null) add("米國度 Myrics" to onOpenMyrics)
     }
+    val selectedTabItem = allSourceTabs.firstOrNull { it.first == activeSource.label } ?: allSourceTabs.firstOrNull()
     Column(Modifier.fillMaxSize()) {
+        if (allSourceTabs.isNotEmpty() && selectedTabItem != null) {
         YeduTabRow(
             tabs = allSourceTabs,
-            selectedTab = allSourceTabs[source.ordinal],
+            selectedTab = selectedTabItem,
             label = { it.first },
             onSelect = { (tabLabel, externalOpen) ->
                 if (externalOpen != null) {
@@ -452,6 +470,7 @@ internal fun CataloguesScreen(
                 }
             },
         )
+        }
         PagedLazyColumn(
             modifier = Modifier.weight(1f).fillMaxWidth(),
             contentPadding = PaddingValues(horizontal = 22.dp, vertical = 14.dp),
@@ -461,7 +480,7 @@ internal fun CataloguesScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
 
                 AnalysisSearch(
-                    label = when (source) {
+                    label = when (activeSource) {
                         LiveCatalogueSource.DuChinese -> "Search DuChinese (${duCourses.size})"
                         LiveCatalogueSource.SlowChinese -> "Search Slow Chinese (${slowEpisodes.size})"
                         LiveCatalogueSource.Duru -> "Search 두루책방 (${duruEntries.size})"
@@ -489,7 +508,7 @@ internal fun CataloguesScreen(
 
                 statusMessage?.let { OperationStatus(it, failed = statusFailed) }
 
-                when (source) {
+                when (activeSource) {
                     LiveCatalogueSource.DuChinese -> {
                         Row(
                             Modifier
@@ -818,7 +837,7 @@ internal fun CataloguesScreen(
             }
         }
 
-        when (source) {
+        when (activeSource) {
             LiveCatalogueSource.DuChinese -> {
                 if (filteredDu.isEmpty() && !duLoading) {
                     item(key = "du-empty") { Text("No matching DuChinese readings.", color = p.muted) }

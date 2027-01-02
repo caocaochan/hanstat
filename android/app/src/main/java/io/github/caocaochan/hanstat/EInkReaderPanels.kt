@@ -237,30 +237,37 @@ internal fun EInkAppearanceTabs(
             onLayout(layout.copy(maxLineWidthDp = if (it < 350f) 0 else it.roundToInt()))
         }
     }
+    val visFlags = visibleLanguageFlags(LocalVisibleLangCodes.current)
     val furigana = @Composable {
         EInkChoices("Japanese furigana", JapaneseFuriganaMode.entries.map { it to it.title }, layout.furiganaMode, enabled = layout.showRuby) { onLayout(layout.copy(furiganaMode = it)) }
     }
     val latin = @Composable {
         EInkChoices("Latin hyphenation", LatinHyphenationMode.entries.map { it to it.title }, layout.latinHyphenation) { onLayout(layout.copy(latinHyphenation = it)) }
-        EInkToggleRow("Hanging punctuation", "Marks stand in the margin of English, French, German, Spanish and Indonesian books", layout.latinOpticalMargins) { onLayout(layout.copy(latinOpticalMargins = it)) }
+        EInkToggleRow("Hanging punctuation", "Marks stand in the margin of Latin-script books", layout.latinOpticalMargins) { onLayout(layout.copy(latinOpticalMargins = it)) }
     }
     val korean = @Composable {
         EInkChoices("Korean line breaks", KoreanLineBreaks.entries.map { it to it.shortTitle }, layout.koBreaks) { onLayout(layout.copy(koBreaks = it)) }
         EInkChoices("Korean paragraph indent", KoreanParagraphIndent.entries.map { it to it.shortTitle }, layout.koIndent) { onLayout(layout.copy(koIndent = it)) }
     }
     PageSection("Words") {
-        EInkToggleRow("Pronunciation guides", null, layout.showRuby) { onLayout(layout.copy(showRuby = it)) }
+        if (language == null && visFlags.hasZhOrJa || language?.isChinese == true || language == BookLanguage.Japanese) {
+            EInkToggleRow("Pronunciation guides", null, layout.showRuby) { onLayout(layout.copy(showRuby = it)) }
+        }
         if (language == BookLanguage.Japanese) furigana()
         marking()
         if (language?.isLatin == true) latin()
-        EInkToggleRow(if (language == BookLanguage.Korean) "Bracket and middle-dot spacing" else "Squeeze marks side by side", null, layout.squeezePunct) { onLayout(layout.copy(squeezePunct = it)) }
-        if (language != BookLanguage.Korean) EInkToggleRow("Space around Latin and digits", null, layout.latinGap) { onLayout(layout.copy(latinGap = it)) }
+        if (language != null && !language.isLatin || (language == null && visFlags.hasCjk)) {
+            EInkToggleRow(if (language == BookLanguage.Korean) "Bracket and middle-dot spacing" else "Squeeze marks side by side", null, layout.squeezePunct) { onLayout(layout.copy(squeezePunct = it)) }
+        }
+        if ((language != null && !language.isLatin && language != BookLanguage.Korean) || (language == null && visFlags.hasZhOrJa)) {
+            EInkToggleRow("Space around Latin and digits", null, layout.latinGap) { onLayout(layout.copy(latinGap = it)) }
+        }
         if (language == BookLanguage.Korean) korean()
     }
-    if (language == null) PageSection("Languages") {
-        furigana()
-        latin()
-        korean()
+    if (language == null && (visFlags.hasJa || visFlags.hasLatin || visFlags.hasKo)) PageSection("Languages") {
+        if (visFlags.hasJa) furigana()
+        if (visFlags.hasLatin) latin()
+        if (visFlags.hasKo) korean()
     }
 }
 

@@ -4601,9 +4601,22 @@ mod imp {
             );
         }
 
-        // Language chips
+        // Language chips (filtered to visible languages + currently selected value)
+        let vis_langs = app.visible_languages(&[]);
+        let sug_lang_visible = |code: &str| -> bool {
+            let l = match code {
+                "zh-Hans" | "zh-Hant" => Some(hanstat_reading_core::lang::Lang::Zh),
+                "ko" => Some(hanstat_reading_core::lang::Lang::Ko),
+                "en" => Some(hanstat_reading_core::lang::Lang::En),
+                _ => hanstat_reading_core::lang::Lang::from_code(code),
+            };
+            l.is_none_or(|lang| vis_langs.contains(&lang)) || m.suggest_language == code
+        };
         let mut lang_row = div().flex().flex_wrap().gap(px(6.0));
         for (li, &(code, label)) in SUGGESTION_LANGUAGES.iter().enumerate() {
+            if !sug_lang_visible(code) {
+                continue;
+            }
             let active = m.suggest_language == code;
             let code_s = code.to_owned();
             lang_row = lang_row.child(choice_chip(("lt-lang", li), label, active, th).on_click(
@@ -4616,9 +4629,22 @@ mod imp {
             ));
         }
 
-        // Region chips
+        // Region chips (filtered to regions matching visible languages + currently selected value)
+        let sug_region_visible = |code: &str| -> bool {
+            let l = match code {
+                "" => return true,
+                "CN" | "TW" | "HK" => Some(hanstat_reading_core::lang::Lang::Zh),
+                "KR" => Some(hanstat_reading_core::lang::Lang::Ko),
+                "US" | "GB" => Some(hanstat_reading_core::lang::Lang::En),
+                _ => None,
+            };
+            l.is_none_or(|lang| vis_langs.contains(&lang)) || m.suggest_region == code
+        };
         let mut reg_row = div().flex().flex_wrap().gap(px(6.0));
         for (ri, &(code, label)) in SUGGESTION_REGIONS.iter().enumerate() {
+            if !sug_region_visible(code) {
+                continue;
+            }
             let active = m.suggest_region == code;
             let code_s = code.to_owned();
             let short = if code.is_empty() { "None" } else { code };

@@ -132,14 +132,16 @@ internal fun ComicWebStart(tab: ComicWebTab, onOpen: (String) -> Unit) {
             tab.visited.firstOrNull()?.let { last ->
                 Button({ onOpen(last.url) }) { Text("Go on reading at ${comicWebHost(last.url).orEmpty()}") }
             }
-            YeduCard(Modifier.fillMaxWidth().clip(RoundedCornerShape(LocalYeduSurface.current.cardRadius)).clickable(role = Role.Button) { tab.choose(ComicSection.Bilibili) }) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Symbol(Glyph.Comics, p.accent, 26)
-                    Column(Modifier.weight(1f)) {
-                        Text("Bilibili Manga", color = p.text, style = MaterialTheme.typography.titleSmall)
-                        Text("Chinese, in 夜读’s own design", color = p.muted, style = MaterialTheme.typography.bodySmall)
+            if (visibleLanguageFlags(LocalVisibleLangCodes.current).hasZh) {
+                YeduCard(Modifier.fillMaxWidth().clip(RoundedCornerShape(LocalYeduSurface.current.cardRadius)).clickable(role = Role.Button) { tab.choose(ComicSection.Bilibili) }) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Symbol(Glyph.Comics, p.accent, 26)
+                        Column(Modifier.weight(1f)) {
+                            Text("Bilibili Manga", color = p.text, style = MaterialTheme.typography.titleSmall)
+                            Text("Chinese, in 夜读’s own design", color = p.muted, style = MaterialTheme.typography.bodySmall)
+                        }
+                        Symbol(Glyph.Next, p.muted, 16)
                     }
-                    Symbol(Glyph.Next, p.muted, 16)
                 }
             }
             Places("Bookmarks", tab.bookmarks, onOpen) { tab.bookmark(it, null) }
@@ -429,9 +431,13 @@ private fun PageSheet(web: OpenWeb, time: ComicTime, onFull: () -> Unit, onStart
         inner = Modifier.padding(horizontal = 20.dp).padding(bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
+        val visCodes = LocalVisibleLangCodes.current
+        val pageLangChoices = remember(visCodes, web.language) {
+            visibleBookLanguages(visCodes, listOf(web.language.dictCode), BookLanguage.languageGroups)
+        }
         YeduKeyedDropdown(
             label = "Language of the page",
-            items = BookLanguage.languageGroups.map { it to it.groupLabel },
+            items = pageLangChoices.map { it to it.groupLabel },
             selectedKey = BookLanguage.languageGroups.firstOrNull { it.dictCode == web.language.dictCode } ?: web.language,
             onSelect = { web.choose(it); onDone() },
         )

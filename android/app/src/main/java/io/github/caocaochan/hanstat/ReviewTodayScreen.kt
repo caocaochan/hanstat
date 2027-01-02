@@ -474,9 +474,17 @@ private fun DeckMenu(tab: ReviewTab, r: DeckRow, close: () -> Unit, ask: (DeckAs
 @Composable
 private fun DeckPlusLang(tab: ReviewTab, r: DeckRow, close: () -> Unit) = YeduSheet(close) {
     val s = tab.summary
+    val visCodes = LocalVisibleLangCodes.current
+    val plusLangs = remember(visCodes, s, r.id) {
+        val extra = buildList {
+            s?.decks?.forEach { d -> d.lang?.let(::add) }
+            BookLanguage.languageGroups.forEach { l -> if (s?.plusDeck(l.dictCode) == r.id) add(l.dictCode) }
+        }
+        visibleBookLanguages(visCodes, extra, BookLanguage.languageGroups)
+    }
     SheetTitle("Use “${r.name}” for new cards (+)", Modifier.padding(horizontal = 24.dp, vertical = 6.dp), style = MaterialTheme.typography.titleMedium)
     Column(Modifier.padding(bottom = 16.dp)) {
-        for (lang in BookLanguage.entries.filter { it != BookLanguage.Traditional }) {
+        for (lang in plusLangs) {
             val on = s?.plusDeck(lang.dictCode) == r.id
             SheetRow(if (on) Glyph.Confirm else null, lang.groupLabel) {
                 close()

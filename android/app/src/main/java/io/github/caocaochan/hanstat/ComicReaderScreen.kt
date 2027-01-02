@@ -890,7 +890,11 @@ private fun ViewSheet(reading: ComicReading, eink: EInkSettings, time: ComicTime
                 onValueChangeFinished = { reading.set(reading.settings.copy(stripZoom = size)) },
             )
         }
-        Choice("Language", BookLanguage.entries.map { it to it.label }, reading.language, reading::readIn)
+        val visCodes = LocalVisibleLangCodes.current
+        val readerComicLangs = remember(visCodes, reading.language) {
+            visibleBookLanguages(visCodes, listOf(reading.language.dictCode), BookLanguage.entries)
+        }
+        Choice("Language", readerComicLangs.map { it to it.label }, reading.language, reading::readIn)
         if (eink.grayscaleImages) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 val contrast = reading.settings.contrast

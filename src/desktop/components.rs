@@ -372,11 +372,13 @@ pub fn sub_tab(
 }
 
 /// Recessed segmented control track (`Chinese | Korean`, `Year | Month | Week | Day`, etc.).
+/// Callers in full-width vertical blocks that need multi-row wrapping can opt in with `.flex_wrap()`;
+/// keeping the default unwrapped prevents Taffy from collapsing tracks inside `setting_row` to
+/// single-item width and overflowing vertically onto subsequent rows.
 pub fn segmented_track(th: &YeduTheme) -> Div {
     div()
         .max_w_full()
         .flex()
-        .flex_wrap()
         .items_center()
         .gap(px(2.0))
         .p(px(3.0))

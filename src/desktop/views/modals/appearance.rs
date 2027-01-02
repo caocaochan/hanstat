@@ -349,7 +349,8 @@ pub(super) fn render_settings_appearance(
                         }),
                     th,
                 ))
-                .child({
+                .when(app.has_visible_lang(hanstat_reading_core::lang::Lang::Zh), |d| {
+                    d.child({
                     let chosen_zh = app
                         .store
                         .settings
@@ -537,6 +538,7 @@ pub(super) fn render_settings_appearance(
                         section = section.child(menu);
                     }
                     section
+                    })
                 })
                 .child(setting_row(
                     "Reduced motion",

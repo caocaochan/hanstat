@@ -422,15 +422,21 @@ pub(super) fn render_aa_popover(
                                 this.set_reader_layout(ReaderLayoutMode::ContinuousScroll, cx);
                             })),
                         )
-                        .child(
-                            r_seg(
-                                "rlay-v",
-                                "Vert",
-                                app.reader_layout == ReaderLayoutMode::Vertical,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.set_reader_layout(ReaderLayoutMode::Vertical, cx);
-                            })),
+                        .when(
+                            matches!(book_lang, Lang::Zh | Lang::Ja)
+                                || app.reader_layout == ReaderLayoutMode::Vertical,
+                            |d| {
+                                d.child(
+                                    r_seg(
+                                        "rlay-v",
+                                        "Vert",
+                                        app.reader_layout == ReaderLayoutMode::Vertical,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.set_reader_layout(ReaderLayoutMode::Vertical, cx);
+                                    })),
+                                )
+                            },
                         )
                         .child(
                             r_seg(
@@ -1931,26 +1937,28 @@ pub(super) fn render_aa_popover(
                         )
                     },
                 )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_size(gpui::rems(12.5 / 16.0))
-                                .text_color(rth.text())
-                                .child("Show pronunciation guides (<ruby>)"),
-                        )
-                        .child(
-                            toggle_switch("aa-show-ruby", app.reader_prefs.show_ruby, app_th)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.reader_prefs.show_ruby = !this.reader_prefs.show_ruby;
-                                    this.save_reader_prefs();
-                                    cx.notify();
-                                })),
-                        ),
-                )
+                .when(matches!(book_lang, Lang::Zh | Lang::Ja), |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(gpui::rems(12.5 / 16.0))
+                                    .text_color(rth.text())
+                                    .child("Show pronunciation guides (<ruby>)"),
+                            )
+                            .child(
+                                toggle_switch("aa-show-ruby", app.reader_prefs.show_ruby, app_th)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.reader_prefs.show_ruby = !this.reader_prefs.show_ruby;
+                                        this.save_reader_prefs();
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                })
                 .child({
                     let default_trad = app.store.open_book.as_ref().is_some_and(|b| {
                         b.script_lang() == hanstat_reading_core::typeset::ScriptLang::ZhHant

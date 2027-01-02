@@ -120,6 +120,7 @@ internal fun HomeScreen(
     /** Among the books that were read last; [comicCard] shows one. */
     comics: List<io.github.caocaochan.hanstat.readerbridge.ComicGoing> = emptyList(),
     comicCard: @Composable (io.github.caocaochan.hanstat.readerbridge.ComicGoing, Modifier) -> Unit = { _, _ -> },
+    defaultLanguage: BookLanguage = BookLanguage.Simplified,
 ) {
     var confirmResetBook by remember { mutableStateOf<ImportedBook?>(null) }
     var confirmDeleteBook by remember { mutableStateOf<ImportedBook?>(null) }
@@ -132,7 +133,7 @@ internal fun HomeScreen(
         androidx.compose.runtime.withFrameNanos {}
         StartSteps.mark("home")
     }
-    val activeHomeLang = current?.language ?: library.books.firstOrNull()?.language ?: BookLanguage.Simplified
+    val activeHomeLang = current?.language ?: library.books.firstOrNull()?.language ?: defaultLanguage
     val activeHomeLangCode = activeHomeLang.dictCode
     // Rolling 36-week heatmap (252 days ending today, aligned to the configured week start day).
     val heatmapDays = remember(todayDate, trackerSettings.weekStartDay) {
@@ -1485,9 +1486,19 @@ internal fun LibraryScreen(
                 }
         }
         Column(Modifier.fillMaxSize()) {
-            val inTabs = onSubTab != null && (readingPathContent != null || cataloguesContent != null)
+            val availableSubTabs = remember(readingPathContent, cataloguesContent) {
+                buildList {
+                    add(LibrarySubTab.Books)
+                    if (readingPathContent != null) add(LibrarySubTab.Path)
+                    if (cataloguesContent != null) add(LibrarySubTab.Catalogues)
+                }
+            }
+            val effectiveSubTab = if (subTab in availableSubTabs) subTab else LibrarySubTab.Books
+            val inTabs = onSubTab != null && availableSubTabs.size > 1
             if (inTabs && BuildConfig.EREADER_BUILD) {
-                PageTabs(LibrarySubTab.entries.map { it.label }, subTab.ordinal) { onSubTab(LibrarySubTab.entries[it]) }
+                PageTabs(availableSubTabs.map { it.label }, availableSubTabs.indexOf(effectiveSubTab).coerceAtLeast(0)) {
+                    onSubTab(availableSubTabs[it])
+                }
             } else if (onSubTab != null && inTabs) {
                 Box(
                     Modifier
@@ -1498,15 +1509,15 @@ internal fun LibraryScreen(
                         ),
                 ) {
                     YeduSegmentedControl(
-                        options = LibrarySubTab.entries,
-                        selectedOption = subTab,
+                        options = availableSubTabs,
+                        selectedOption = effectiveSubTab,
                         label = { it.label },
                         onSelect = onSubTab,
                     )
                 }
             }
 
-            when (subTab) {
+            when (effectiveSubTab) {
                 LibrarySubTab.Path -> Box(Modifier.weight(1f).fillMaxWidth()) {
                     readingPathContent?.invoke()
                 }
@@ -1947,9 +1958,17 @@ internal fun LibraryScreen(
                     }
                 }
 
+                val visCodes = LocalVisibleLangCodes.current
+                val filterLangs = remember(visCodes, library.books, language) {
+                    val extra = buildList {
+                        library.books.forEach { add(it.language.dictCode) }
+                        language?.let { add(it.dictCode) }
+                    }
+                    visibleBookLanguages(visCodes, extra, BookLanguage.entries)
+                }
                 YeduKeyedDropdown(
                     label = "Language",
-                    items = listOf(null to "All languages") + BookLanguage.entries.map { it to it.label },
+                    items = listOf(null to "All languages") + filterLangs.map { it to it.label },
                     selectedKey = language,
                     onSelect = { language = it },
                 )
@@ -2150,10 +2169,18 @@ internal fun LibraryScreen(
                         )
                     }
                     if (onSubTab != null && cataloguesContent != null) {
+                        val catFlags = visibleLanguageFlags(LocalVisibleLangCodes.current)
+                        val catDetail = buildList {
+                            if (catFlags.hasZh) {
+                                add("DuChinese")
+                                add("Slow Chinese")
+                            }
+                            if (catFlags.hasKo) add("두루책방")
+                        }.joinToString(", ").ifEmpty { "Online graded reading catalogues" }
                         PreferenceDivider()
                         PreferenceRow(
                             title = "Browse online catalogues",
-                            detail = "DuChinese, Slow Chinese and 두루책방",
+                            detail = catDetail,
                             glyph = Glyph.Browse,
                             onClick = {
                                 addSheetOpen = false

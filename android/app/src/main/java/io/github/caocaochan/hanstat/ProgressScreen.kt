@@ -215,22 +215,28 @@ private fun whole(page: ProgressPage, x: ProgressPanel): JSONObject? {
 private fun Languages(x: ProgressPanel, active: Set<String>, bare: Boolean, globe: Boolean = true, modifier: Modifier = Modifier) {
     val p = LocalYedu.current
     var open by remember { mutableStateOf(false) }
-    val (first, rest) = remember(active) { partitionLanguages(BookLanguage.languageGroups, active) }
+    val visCodes = LocalVisibleLangCodes.current
+    val visible = remember(visCodes, active, x.language) {
+        val codes = if (active.isNotEmpty()) active.toList() else visCodes
+        visibleBookLanguages(codes, listOf(x.language.dictCode), BookLanguage.languageGroups)
+    }
     val name = x.language.groupLabel
     Box(modifier) {
-        val act = { open = true }
+        val act = { if (visible.size > 1) open = true }
         val langShape = if (p.isEInk) RoundedCornerShape(8.dp) else CircleShape
-        Row(Modifier.then(if (bare) Modifier else Modifier.background(if (p.isEInk) Color.Transparent else p.mantle, langShape).border(1.dp, p.border.soft(if (p.isEInk) 1f else 0.75f), langShape)).clip(langShape).clickable(role = Role.Button, onClick = act)
-            .clearAndSetSemantics { contentDescription = "Language: $name"; role = Role.Button; onClick { act(); true } }
+        Row(Modifier.then(if (bare) Modifier else Modifier.background(if (p.isEInk) Color.Transparent else p.mantle, langShape).border(1.dp, p.border.soft(if (p.isEInk) 1f else 0.75f), langShape)).clip(langShape).clickable(enabled = visible.size > 1, role = Role.Button, onClick = act)
+            .clearAndSetSemantics { contentDescription = "Language: $name"; role = Role.Button; if (visible.size > 1) onClick { act(); true } }
             .heightIn(min = if (bare) 44.dp else 38.dp).then(if (bare) Modifier else Modifier.widthIn(min = if (globe) 136.dp else 108.dp)).padding(horizontal = if (bare) 6.dp else 13.dp), if (bare) Arrangement.spacedBy(7.dp) else Arrangement.SpaceBetween, Alignment.CenterVertically) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             if (globe) Icon("globe", p.text, if (bare) 17 else 16)
             Say(name, if (bare) 15f else 14.5f, p.text, weight = FontWeight.Medium, lines = 1)
             }
-            if (!bare) Spacer(Modifier.width(7.dp))
-            Icon("down", p.muted, 13)
+            if (visible.size > 1) {
+                if (!bare) Spacer(Modifier.width(7.dp))
+                Icon("down", p.muted, 13)
+            }
         }
-        Choices((first + rest).map { json("label" to it.groupLabel, "on" to (it.dictCode == x.language.dictCode), "lang" to it.dictCode) }, open, x) { open = false }
+        Choices(visible.map { json("label" to it.groupLabel, "on" to (it.dictCode == x.language.dictCode), "lang" to it.dictCode) }, open && visible.size > 1, x) { open = false }
     }
 }
 

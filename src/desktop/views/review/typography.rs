@@ -1682,9 +1682,30 @@ pub fn render_modal(
         (th.mauve, th.mauve_ink)
     };
 
-    // Language selector pills
+    // Language selector pills (filtered to scripts of visible languages + existing decks + active script)
+    let deck_langs: Vec<Lang> = app
+        .review
+        .summary
+        .as_ref()
+        .map(|s| s.decks.iter().filter_map(|d| d.lang).collect())
+        .unwrap_or_default();
+    let vis_langs = app.visible_languages(&deck_langs);
+    let visible_scripts: Vec<ScriptKey> = ScriptKey::ALL
+        .into_iter()
+        .filter(|&sk| {
+            sk == script
+                || match sk {
+                    ScriptKey::ZhHans | ScriptKey::ZhHant => vis_langs.contains(&Lang::Zh),
+                    ScriptKey::Ja => vis_langs.contains(&Lang::Ja),
+                    ScriptKey::Ko => vis_langs.contains(&Lang::Ko),
+                    ScriptKey::Latin => vis_langs
+                        .iter()
+                        .any(|l| matches!(l, Lang::En | Lang::De | Lang::Fr | Lang::Es | Lang::Id)),
+                }
+        })
+        .collect();
     let mut lang_bar = div().flex().flex_wrap().items_center().gap(px(6.0));
-    for (i, sk) in ScriptKey::ALL.into_iter().enumerate() {
+    for (i, sk) in visible_scripts.into_iter().enumerate() {
         let on = sk == script;
         let mod_dot = app.review.typography.is_script_modified(sk);
         lang_bar = lang_bar.child(

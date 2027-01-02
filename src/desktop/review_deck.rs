@@ -58,6 +58,7 @@ pub struct DeckWindow {
     pub new_cards: Count<Self>,
     /// Number of local per-deck typography overrides currently set for this deck.
     pub typo_overrides: usize,
+    pub visible_langs: Vec<hanstat_reading_core::lang::Lang>,
     pub focus: FocusHandle,
     wants_focus: bool,
 }
@@ -77,6 +78,7 @@ impl DeckWindow {
         page: Page,
         rows: Vec<Row>,
         typo_overrides: usize,
+        visible_langs: Vec<hanstat_reading_core::lang::Lang>,
         cx: &mut Context<Self>,
     ) -> Self {
         let (changes, to_do) = async_channel::unbounded::<Change>();
@@ -106,6 +108,7 @@ impl DeckWindow {
             changes,
             new_cards,
             typo_overrides,
+            visible_langs,
             focus,
             wants_focus: true,
         };
@@ -173,6 +176,7 @@ impl DeckWindow {
             changes,
             new_cards,
             typo_overrides: 0,
+            visible_langs: Vec::new(),
             focus,
             wants_focus: true,
         };
@@ -351,8 +355,13 @@ impl YeduApp {
         };
         let (desk, rows) = (desk.clone(), summary.decks.clone());
         let typo_overrides = self.review.typography.deck_override_count(id);
+        let deck_langs: Vec<hanstat_reading_core::lang::Lang> =
+            rows.iter().filter_map(|r| r.lang).collect();
+        let visible_langs = self.visible_languages(&deck_langs);
         self.review.menu = None;
-        let window = cx.new(|cx| DeckWindow::new(desk, id, page, rows, typo_overrides, cx));
+        let window = cx.new(|cx| {
+            DeckWindow::new(desk, id, page, rows, typo_overrides, visible_langs, cx)
+        });
         cx.subscribe(&window, move |app, window, event, cx| match event {
             DeckEvent::Close => app.close_deck(cx),
             DeckEvent::Changed => {

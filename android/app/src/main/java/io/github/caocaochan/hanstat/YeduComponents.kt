@@ -605,10 +605,78 @@ internal fun partitionLanguages(
 }
 
 /**
+ * Languages visible in the UI: [studiedLanguages] (in user order) unioned with
+ * [extraExistingCodes] (concrete existing data for the given scope, e.g. library books,
+ * decks, configured Anki profiles, or installed models). Falls back to all supported
+ * languages only when both are empty.
+ */
+internal fun visibleLanguageCodes(
+    studiedLanguages: List<String>,
+    extraExistingCodes: Collection<String> = emptyList(),
+): List<String> {
+    val allowed = BookLanguage.supportedCodeSet
+    val out = ArrayList<String>()
+    for (raw in studiedLanguages) {
+        val code = raw.trim().lowercase()
+        if (code in allowed && code !in out) out.add(code)
+    }
+    for (raw in extraExistingCodes) {
+        val code = raw.trim().lowercase()
+        if (code in allowed && code !in out) out.add(code)
+    }
+    if (out.isEmpty()) {
+        return BookLanguage.languageGroups.map { it.dictCode }
+    }
+    return out
+}
+
+internal fun visibleBookLanguages(
+    studiedLanguages: List<String>,
+    extraExistingCodes: Collection<String> = emptyList(),
+    languages: List<BookLanguage> = BookLanguage.languageGroups,
+): List<BookLanguage> {
+    val codes = visibleLanguageCodes(studiedLanguages, extraExistingCodes)
+    val byCode = languages.groupBy { it.dictCode }
+    val ordered = ArrayList<BookLanguage>()
+    for (code in codes) {
+        byCode[code]?.forEach { if (it !in ordered) ordered.add(it) }
+    }
+    return ordered.ifEmpty { languages }
+}
+
+internal fun defaultVisibleLanguage(
+    studiedLanguages: List<String>,
+    extraExistingCodes: Collection<String> = emptyList(),
+): BookLanguage = visibleBookLanguages(studiedLanguages, extraExistingCodes).firstOrNull() ?: BookLanguage.Simplified
+
+internal data class VisibleLanguageFlags(val codes: Set<String>) {
+    val hasZh: Boolean get() = "zh" in codes
+    val hasJa: Boolean get() = "ja" in codes
+    val hasKo: Boolean get() = "ko" in codes
+    val hasEs: Boolean get() = "es" in codes
+    val hasCjk: Boolean get() = hasZh || hasJa || hasKo
+    val hasZhOrJa: Boolean get() = hasZh || hasJa
+    val hasLatin: Boolean get() = "en" in codes || "de" in codes || "fr" in codes || "es" in codes || "id" in codes
+    val hasGenderLang: Boolean get() = "de" in codes || "fr" in codes || "es" in codes
+    val hasCatalogues: Boolean get() = hasZh || hasKo
+}
+
+internal val LocalVisibleLangCodes = androidx.compose.runtime.staticCompositionLocalOf<List<String>> {
+    BookLanguage.languageGroups.map { it.dictCode }
+}
+
+internal fun visibleLanguageFlags(codes: Collection<String>): VisibleLanguageFlags =
+    VisibleLanguageFlags(codes.mapTo(LinkedHashSet()) { it.trim().lowercase() })
+
+internal fun visibleLanguageFlags(
+    studiedLanguages: List<String>,
+    extraExistingCodes: Collection<String> = emptyList(),
+): VisibleLanguageFlags = VisibleLanguageFlags(visibleLanguageCodes(studiedLanguages, extraExistingCodes).toSet())
+
+/**
  * Compact Material 3 dropdown filter chip for selecting a reading language.
- * Uses a single chip trigger plus a bounded scrollable [DropdownMenu] so the bar
- * stays clean no matter how many languages are supported, with the user's active
- * languages surfaced first above a divider.
+ * Shows only the user's visible languages (`activeLangCodes`, or all `languages`
+ * when `activeLangCodes` is empty).
  */
 @Composable
 internal fun YeduLanguageChip(
@@ -621,13 +689,23 @@ internal fun YeduLanguageChip(
     val p = LocalYedu.current
     val surface = LocalYeduSurface.current
     var expanded by remember { mutableStateOf(false) }
-    val (primary, secondary) = remember(languages, activeLangCodes) {
-        partitionLanguages(languages, activeLangCodes)
+    val visible = remember(languages, activeLangCodes, selected) {
+        val filtered = if (activeLangCodes.isEmpty()) {
+            languages
+        } else {
+            val ordered = ArrayList<BookLanguage>()
+            val byCode = languages.groupBy { it.dictCode }
+            for (code in activeLangCodes) {
+                byCode[code]?.forEach { if (it !in ordered) ordered.add(it) }
+            }
+            ordered.ifEmpty { languages }
+        }
+        if (filtered.any { it.dictCode == selected.dictCode }) filtered else listOf(selected) + filtered
     }
     Box(modifier) {
         FilterChip(
             selected = true,
-            onClick = { expanded = true },
+            onClick = { if (visible.size > 1) expanded = true },
             label = {
                 Text(
                     selected.groupLabel,
@@ -636,12 +714,16 @@ internal fun YeduLanguageChip(
                     overflow = TextOverflow.Ellipsis,
                 )
             },
-            trailingIcon = {
-                Symbol(
-                    if (expanded) Glyph.Collapse else Glyph.Expand,
-                    if (surface.eink) p.onAccent else p.accentText,
-                    14,
-                )
+            trailingIcon = if (visible.size > 1) {
+                {
+                    Symbol(
+                        if (expanded) Glyph.Collapse else Glyph.Expand,
+                        if (surface.eink) p.onAccent else p.accentText,
+                        14,
+                    )
+                }
+            } else {
+                null
             },
             shape = CircleShape,
             colors = FilterChipDefaults.filterChipColors(
@@ -657,19 +739,21 @@ internal fun YeduLanguageChip(
             ),
             modifier = Modifier.semantics {
                 contentDescription = "Language: ${selected.groupLabel}"
-                stateDescription = if (expanded) "Expanded" else "Collapsed"
+                if (visible.size > 1) {
+                    stateDescription = if (expanded) "Expanded" else "Collapsed"
+                }
             },
         )
         val scaledDensity = LocalDensity.current
         DropdownMenu(
-            expanded = expanded,
+            expanded = expanded && visible.size > 1,
             onDismissRequest = { expanded = false },
             containerColor = p.mantle,
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier.heightIn(max = 360.dp),
         ) {
             CompositionLocalProvider(LocalDensity provides scaledDensity) {
-            primary.forEach { lang ->
+            visible.forEach { lang ->
                 val isSelected = lang.dictCode == selected.dictCode
                 DropdownMenuItem(
                     text = {
@@ -691,34 +775,6 @@ internal fun YeduLanguageChip(
                     },
                 )
             }
-            if (secondary.isNotEmpty()) {
-                HorizontalDivider(
-                    color = p.border.soft(0.55f),
-                    modifier = Modifier.padding(vertical = 4.dp),
-                )
-                secondary.forEach { lang ->
-                    val isSelected = lang.dictCode == selected.dictCode
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                lang.groupLabel,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                color = if (isSelected) p.accentText else p.text,
-                            )
-                        },
-                        trailingIcon = if (isSelected) {
-                            { Symbol(Glyph.Confirm, p.accentText, 18) }
-                        } else {
-                            null
-                        },
-                        onClick = {
-                            expanded = false
-                            onSelect(lang)
-                        },
-                    )
-                }
-            }
             }
         }
     }
@@ -727,6 +783,7 @@ internal fun YeduLanguageChip(
 /**
  * Full-width Material 3 exposed dropdown menu for choosing a reading language inside
  * forms, bottom sheets, and tool panels (Reading Path, Anki card destination, etc.).
+ * Shows only the user's visible languages (`activeLangCodes`).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -741,12 +798,22 @@ internal fun YeduLanguageDropdown(
 ) {
     val p = LocalYedu.current
     var expanded by remember { mutableStateOf(false) }
-    val (primary, secondary) = remember(languages, activeLangCodes) {
-        partitionLanguages(languages, activeLangCodes)
+    val visible = remember(languages, activeLangCodes, selected) {
+        val filtered = if (activeLangCodes.isEmpty()) {
+            languages
+        } else {
+            val ordered = ArrayList<BookLanguage>()
+            val byCode = languages.groupBy { it.dictCode }
+            for (code in activeLangCodes) {
+                byCode[code]?.forEach { if (it !in ordered) ordered.add(it) }
+            }
+            ordered.ifEmpty { languages }
+        }
+        if (filtered.any { it.dictCode == selected.dictCode }) filtered else listOf(selected) + filtered
     }
     ExposedDropdownMenuBox(
-        expanded = expanded && enabled,
-        onExpandedChange = { if (enabled) expanded = it },
+        expanded = expanded && enabled && visible.size > 1,
+        onExpandedChange = { if (enabled && visible.size > 1) expanded = it },
         modifier = modifier.fillMaxWidth(),
     ) {
         OutlinedTextField(
@@ -756,21 +823,25 @@ internal fun YeduLanguageDropdown(
             enabled = enabled,
             singleLine = true,
             label = { Text(label) },
-            trailingIcon = { Symbol(if (expanded && enabled) Glyph.Collapse else Glyph.Expand, if (enabled) p.muted else p.muted.copy(alpha = 0.45f), 16) },
+            trailingIcon = if (visible.size > 1) {
+                { Symbol(if (expanded && enabled) Glyph.Collapse else Glyph.Expand, if (enabled) p.muted else p.muted.copy(alpha = 0.45f), 16) }
+            } else {
+                null
+            },
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable, enabled),
+                .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable, enabled && visible.size > 1),
         )
         val scaledDensity = LocalDensity.current
         ExposedDropdownMenu(
-            expanded = expanded && enabled,
+            expanded = expanded && enabled && visible.size > 1,
             onDismissRequest = { expanded = false },
             containerColor = p.mantle,
             modifier = Modifier.heightIn(max = 360.dp),
         ) {
             CompositionLocalProvider(LocalDensity provides scaledDensity) {
-            primary.forEach { lang ->
+            visible.forEach { lang ->
                 val isSelected = lang.dictCode == selected.dictCode
                 DropdownMenuItem(
                     text = {
@@ -791,34 +862,6 @@ internal fun YeduLanguageDropdown(
                         onSelect(lang)
                     },
                 )
-            }
-            if (secondary.isNotEmpty()) {
-                HorizontalDivider(
-                    color = p.border.soft(0.55f),
-                    modifier = Modifier.padding(vertical = 4.dp),
-                )
-                secondary.forEach { lang ->
-                    val isSelected = lang.dictCode == selected.dictCode
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                lang.groupLabel,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                color = if (isSelected) p.accentText else p.text,
-                            )
-                        },
-                        trailingIcon = if (isSelected) {
-                            { Symbol(Glyph.Confirm, p.accentText, 18) }
-                        } else {
-                            null
-                        },
-                        onClick = {
-                            expanded = false
-                            onSelect(lang)
-                        },
-                    )
-                }
             }
             }
         }

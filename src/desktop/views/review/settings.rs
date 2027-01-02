@@ -589,8 +589,7 @@ fn popup(app: &YeduApp, rules: &Rules, th: &YeduTheme, window: &Window, cx: &mut
         .unwrap_or_default();
     let anki = &app.dict_engine.config.anki;
 
-    // Show only studied languages + languages with existing decks / configured target decks / Anki profiles
-    // + any language added via "Add language…".
+    // Show only studied languages + languages with existing decks / configured target decks / Anki profiles.
     let studied = &app.store.settings.studied_languages;
     let langs: Vec<Lang> = Lang::ALL
         .into_iter()
@@ -600,12 +599,7 @@ fn popup(app: &YeduApp, rules: &Rules, th: &YeduTheme, window: &Window, cx: &mut
                 || rules.plus_deck(l).is_some()
                 || decks.iter().any(|d| d.lang == Some(l))
                 || (anki.enabled && anki.profile(l).configured())
-                || app.review.plus_deck_langs.contains(&l)
         })
-        .collect();
-    let remaining: Vec<Lang> = Lang::ALL
-        .into_iter()
-        .filter(|l| !langs.contains(l))
         .collect();
 
     for (i, lang) in langs.into_iter().enumerate() {
@@ -647,56 +641,6 @@ fn popup(app: &YeduApp, rules: &Rules, th: &YeduTheme, window: &Window, cx: &mut
             "New cards go to Anki."
         };
         popup = popup.child(setting_row(lang.spec().name, about, controls, th));
-    }
-
-    if !remaining.is_empty() {
-        let add_key = SharedString::from("set-plus-add-lang");
-        let add_open = app.review.list.as_ref() == Some(&add_key);
-        let add_btn = div()
-            .relative()
-            .child(
-                button(
-                    "set-plus-add-lang-btn",
-                    "Add language…",
-                    Some(Icon::Add),
-                    ButtonVariant::Ghost,
-                    false,
-                    th,
-                )
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.review.plus_new_deck = None;
-                    this.review.list = (!add_open).then_some(add_key.clone());
-                    cx.notify();
-                })),
-            )
-            .when(add_open, |d| {
-                let mut m = popover_surface(th)
-                    .id("set-plus-add-lang-menu")
-                    .absolute()
-                    .bottom(th.sz(38.0))
-                    .left_0()
-                    .w(th.sz(210.0))
-                    .occlude()
-                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                        this.review.list = None;
-                        cx.notify();
-                    }));
-                for (i, lang) in remaining.into_iter().enumerate() {
-                    m = m.child(
-                        menu_row(("set-plus-lang-opt", i), lang.spec().name, None, None, th)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if !this.review.plus_deck_langs.contains(&lang) {
-                                    this.review.plus_deck_langs.push(lang);
-                                }
-                                this.review.list = None;
-                                cx.notify();
-                            })),
-                    );
-                }
-                d.child(deferred(m).with_priority(3))
-            });
-        popup = popup.child(div().px(px(16.0)).py(px(10.0)).child(add_btn));
     }
 
     popup

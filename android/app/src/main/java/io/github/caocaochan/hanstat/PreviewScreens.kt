@@ -189,10 +189,24 @@ internal fun SettingsPreview(
             onClick = { onDetail(SettingsGroup.Goals) },
         )
     }
+    val visFlags = visibleLanguageFlags(LocalVisibleLangCodes.current)
+    val analysisDetail = remember(visFlags) {
+        if (BuildConfig.EREADER_BUILD) {
+            "Coverage and word matching rules"
+        } else {
+            val models = buildList {
+                if (visFlags.hasZh) add("Chinese (LTP)")
+                if (visFlags.hasKo) add("Korean (Kiwi)")
+                if (visFlags.hasJa) add("Japanese (Sudachi)")
+            }
+            if (models.isEmpty()) "Coverage and word matching rules"
+            else "Coverage, matching rules, ${models.joinToString(" and ")}"
+        }
+    }
     val analysisRow = @Composable {
         PreferenceRow(
             title = SettingsGroup.Analysis.title,
-            detail = SettingsGroup.Analysis.detail,
+            detail = analysisDetail,
             glyph = Glyph.BookAnalysis,
             badge = badges.analysisBadge,
             badgeColor = p.green,
@@ -359,17 +373,19 @@ internal fun SettingsPreview(
             SettingsTab("Reading", readerRow, einkRow, dictionaryRow, voicesRow, shortcutsRow)
             SettingsTab("Learning", goalsRow, analysisRow, howRow, comicsRow, reviewRow)
             SettingsTab("Sync", dropboxRow, computerRow, ankiRow, lastingTalesRow)
-            SettingsTab(
-                "Display",
-                {
+            val displayRows = buildList<@Composable () -> Unit> {
+                add {
                     EInkStepper(
                         "Interface size", scalePct.toFloat(), 75f..200f, 5f, { "${it.roundToInt()}%" },
                         detail = if (scalePct != 100) "Tap here for 100%" else "75%–200%",
                         onTitle = if (scalePct != 100) ({ onUiScale(1f) }) else null,
                     ) { onUiScale(it / 100f) }
-                },
-                fontRow, iconRow, emblemsRow,
-            )
+                }
+                if (visFlags.hasZh) add(fontRow)
+                add(iconRow)
+                add(emblemsRow)
+            }
+            SettingsTab("Display", *displayRows.toTypedArray())
             SettingsTab("System", languagesRow, setupRow, storageRow, guideRow, aboutRow, systemRow)
         }
     } else PreviewPanel {
@@ -445,8 +461,10 @@ internal fun SettingsPreview(
                         }
                     }
                 }
-                PreferenceDivider()
-                fontRow()
+                if (visFlags.hasZh) {
+                    PreferenceDivider()
+                    fontRow()
+                }
                 PreferenceDivider()
                 iconRow()
                 PreferenceDivider()
@@ -576,7 +594,7 @@ internal fun SettingsPreview(
             ) {
                 SheetTitle("Studied languages", style = MaterialTheme.typography.titleMedium, color = p.text)
                 Text(
-                    "Prioritized in language pickers across Library, Vocabulary, Dictionaries, and Fonts (synced across devices).",
+                    "Controls which languages appear across the app (synced across devices).",
                     style = MaterialTheme.typography.bodySmall,
                     color = p.muted,
                 )

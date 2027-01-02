@@ -470,7 +470,7 @@ pub(super) fn render_settings_reading(
                     ),
                     th,
                 ))
-                .children(hanstat_reading_core::lang::Lang::ALL.into_iter().enumerate().map(|(li, lang)| {
+                .children(app.visible_languages(&[]).into_iter().enumerate().map(|(li, lang)| {
                     let sp = app.store.settings.speed(lang);
                     let measured = rs::with(|st| {
                         let today = rs::local_day(rs::now(), st.settings.day_start_hour);
@@ -1307,16 +1307,23 @@ pub(super) fn render_settings_reader(
                                 this.set_reader_layout(ReaderLayoutMode::ContinuousScroll, cx);
                             })),
                         )
-                        .child(
-                            segmented_item(
-                                "sr-v",
-                                "Vertical",
-                                app.reader_layout == ReaderLayoutMode::Vertical,
-                                th,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.set_reader_layout(ReaderLayoutMode::Vertical, cx);
-                            })),
+                        .when(
+                            app.has_visible_lang(hanstat_reading_core::lang::Lang::Zh)
+                                || app.has_visible_lang(hanstat_reading_core::lang::Lang::Ja)
+                                || app.reader_layout == ReaderLayoutMode::Vertical,
+                            |d| {
+                                d.child(
+                                    segmented_item(
+                                        "sr-v",
+                                        "Vertical",
+                                        app.reader_layout == ReaderLayoutMode::Vertical,
+                                        th,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.set_reader_layout(ReaderLayoutMode::Vertical, cx);
+                                    })),
+                                )
+                            },
                         )
                         .child(
                             segmented_item(
@@ -1381,138 +1388,155 @@ pub(super) fn render_settings_reader(
                         })),
                     th,
                 ))
-                .child(
-                    div()
-                        .px(px(16.0))
-                        .pt(px(12.0))
-                        .pb(px(4.0))
-                        .border_t_1()
-                        .border_color(th.hairline)
-                        .child(kicker("EAST ASIAN", th.muted)),
-                )
-                .child(setting_row(
-                    "Squeeze adjacent punctuation",
-                    "Tighten CJK pairs like 。」 and ，「, or Korean brackets & middle dots",
-                    toggle_switch("sr-squeeze", app.reader_prefs.squeeze_punct, th).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.reader_prefs.squeeze_punct = !this.reader_prefs.squeeze_punct;
-                            this.reader_pages_cache_key = None;
-                            this.save_reader_prefs();
-                            cx.notify();
-                        }),
-                    ),
-                    th,
-                ))
-                .child(setting_row(
-                    "Space around Latin letters & digits",
-                    "Add subtle breathing room between Chinese/Japanese and Latin text",
-                    toggle_switch("sr-latin", app.reader_prefs.latin_gap, th).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.reader_prefs.latin_gap = !this.reader_prefs.latin_gap;
-                            this.reader_pages_cache_key = None;
-                            this.save_reader_prefs();
-                            cx.notify();
-                        }),
-                    ),
-                    th,
-                ))
-                .child(setting_row(
-                    "Korean line breaks",
-                    "Auto breaks between words, inside one only when that sets much better",
-                    hanstat_reading_core::typeset::KoBreaks::ALL
-                        .into_iter()
-                        .fold(segmented_track(th), |track, mode| {
-                            track.child(
-                                segmented_item(
-                                    gpui::SharedString::from(format!("sr-kob-{mode:?}")),
-                                    mode.title(),
-                                    app.reader_prefs.ko_breaks == mode,
-                                    th,
+                .when(app.has_visible_cjk(), |d| {
+                    let has_zh_or_ja = app.has_visible_lang(hanstat_reading_core::lang::Lang::Zh)
+                        || app.has_visible_lang(hanstat_reading_core::lang::Lang::Ja);
+                    let has_ko = app.has_visible_lang(hanstat_reading_core::lang::Lang::Ko);
+                    d.child(
+                        div()
+                            .px(px(16.0))
+                            .pt(px(12.0))
+                            .pb(px(4.0))
+                            .border_t_1()
+                            .border_color(th.hairline)
+                            .child(kicker("EAST ASIAN", th.muted)),
+                    )
+                    .child(setting_row(
+                        "Squeeze adjacent punctuation",
+                        if has_zh_or_ja && has_ko {
+                            "Tighten CJK pairs like 。」 and ，「, or Korean brackets & middle dots"
+                        } else if has_ko {
+                            "Tighten Korean brackets and middle dots"
+                        } else {
+                            "Tighten CJK pairs like 。」 and ，「"
+                        },
+                        toggle_switch("sr-squeeze", app.reader_prefs.squeeze_punct, th).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.reader_prefs.squeeze_punct = !this.reader_prefs.squeeze_punct;
+                                this.reader_pages_cache_key = None;
+                                this.save_reader_prefs();
+                                cx.notify();
+                            }),
+                        ),
+                        th,
+                    ))
+                    .when(has_zh_or_ja, |d| {
+                        d.child(setting_row(
+                            "Space around Latin letters & digits",
+                            "Add subtle breathing room between CJK and Latin text",
+                            toggle_switch("sr-latin", app.reader_prefs.latin_gap, th).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.reader_prefs.latin_gap = !this.reader_prefs.latin_gap;
+                                    this.reader_pages_cache_key = None;
+                                    this.save_reader_prefs();
+                                    cx.notify();
+                                }),
+                            ),
+                            th,
+                        ))
+                    })
+                    .when(has_ko, |d| {
+                        d.child(setting_row(
+                            "Korean line breaks",
+                            "Auto breaks between words, inside one only when that sets much better",
+                            hanstat_reading_core::typeset::KoBreaks::ALL
+                                .into_iter()
+                                .fold(segmented_track(th), |track, mode| {
+                                    track.child(
+                                        segmented_item(
+                                            gpui::SharedString::from(format!("sr-kob-{mode:?}")),
+                                            mode.title(),
+                                            app.reader_prefs.ko_breaks == mode,
+                                            th,
+                                        )
+                                        .on_click(cx.listener(
+                                            move |this, _, _, cx| {
+                                                this.reader_prefs.ko_breaks = mode;
+                                                this.reader_pages_cache_key = None;
+                                                this.save_reader_prefs();
+                                                cx.notify();
+                                            },
+                                        )),
+                                    )
+                                }),
+                            th,
+                        ))
+                        .child(setting_row(
+                            "Korean paragraph indent",
+                            "First-line 1 em indent for Korean body paragraphs when the book doesn't set one",
+                            hanstat_reading_core::typeset::KoIndent::ALL
+                                .into_iter()
+                                .fold(segmented_track(th), |track, mode| {
+                                    track.child(
+                                        segmented_item(
+                                            gpui::SharedString::from(format!("sr-koi-{mode:?}")),
+                                            mode.title(),
+                                            app.reader_prefs.ko_indent == mode,
+                                            th,
+                                        )
+                                        .on_click(cx.listener(
+                                            move |this, _, _, cx| {
+                                                this.reader_prefs.ko_indent = mode;
+                                                this.reader_pages_cache_key = None;
+                                                this.save_reader_prefs();
+                                                cx.notify();
+                                            },
+                                        )),
+                                    )
+                                }),
+                            th,
+                        ))
+                    })
+                })
+                .when(app.has_visible_latin(), |d| {
+                    d.child(
+                        div()
+                            .px(px(16.0))
+                            .pt(px(12.0))
+                            .pb(px(4.0))
+                            .border_t_1()
+                            .border_color(th.hairline)
+                            .child(kicker("LATIN", th.muted)),
+                    )
+                    .child(setting_row(
+                        "Latin hyphenation",
+                        "Language-aware hyphenation for Latin-script books",
+                        hanstat_reading_core::typeset::HyphenationMode::ALL
+                            .into_iter()
+                            .fold(segmented_track(th), |track, mode| {
+                                track.child(
+                                    segmented_item(
+                                        gpui::SharedString::from(format!("sr-lhyph-{mode:?}")),
+                                        mode.title(),
+                                        app.reader_prefs.latin_hyphenation == mode,
+                                        th,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.reader_prefs.latin_hyphenation = mode;
+                                            this.reader_pages_cache_key = None;
+                                            this.save_reader_prefs();
+                                            cx.notify();
+                                        },
+                                    )),
                                 )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.reader_prefs.ko_breaks = mode;
-                                        this.reader_pages_cache_key = None;
-                                        this.save_reader_prefs();
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                        }),
-                    th,
-                ))
-                .child(setting_row(
-                    "Korean paragraph indent",
-                    "First-line 1 em indent for Korean body paragraphs when the book doesn't set one",
-                    hanstat_reading_core::typeset::KoIndent::ALL
-                        .into_iter()
-                        .fold(segmented_track(th), |track, mode| {
-                            track.child(
-                                segmented_item(
-                                    gpui::SharedString::from(format!("sr-koi-{mode:?}")),
-                                    mode.title(),
-                                    app.reader_prefs.ko_indent == mode,
-                                    th,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.reader_prefs.ko_indent = mode;
-                                        this.reader_pages_cache_key = None;
-                                        this.save_reader_prefs();
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                        }),
-                    th,
-                ))
-                .child(
-                    div()
-                        .px(px(16.0))
-                        .pt(px(12.0))
-                        .pb(px(4.0))
-                        .border_t_1()
-                        .border_color(th.hairline)
-                        .child(kicker("LATIN", th.muted)),
-                )
-                .child(setting_row(
-                    "Latin hyphenation",
-                    "Language-aware hyphenation for English, German, French, Spanish, and Indonesian books",
-                    hanstat_reading_core::typeset::HyphenationMode::ALL
-                        .into_iter()
-                        .fold(segmented_track(th), |track, mode| {
-                            track.child(
-                                segmented_item(
-                                    gpui::SharedString::from(format!("sr-lhyph-{mode:?}")),
-                                    mode.title(),
-                                    app.reader_prefs.latin_hyphenation == mode,
-                                    th,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.reader_prefs.latin_hyphenation = mode;
-                                        this.reader_pages_cache_key = None;
-                                        this.save_reader_prefs();
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                        }),
-                    th,
-                ))
-                .child(setting_row(
-                    "Optical margin alignment",
-                    "Hang opening/closing quotes, periods, commas, and hyphens slightly past the margin",
-                    toggle_switch("sr-opt-margins", app.reader_prefs.latin_optical_margins, th)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.reader_prefs.latin_optical_margins =
-                                !this.reader_prefs.latin_optical_margins;
-                            this.reader_pages_cache_key = None;
-                            this.save_reader_prefs();
-                            cx.notify();
-                        })),
-                    th,
-                ))
+                            }),
+                        th,
+                    ))
+                    .child(setting_row(
+                        "Optical margin alignment",
+                        "Hang opening/closing quotes, periods, commas, and hyphens slightly past the margin",
+                        toggle_switch("sr-opt-margins", app.reader_prefs.latin_optical_margins, th)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.reader_prefs.latin_optical_margins =
+                                    !this.reader_prefs.latin_optical_margins;
+                                this.reader_pages_cache_key = None;
+                                this.save_reader_prefs();
+                                cx.notify();
+                            })),
+                        th,
+                    ))
+                })
                 .child(
                     div()
                         .px(px(16.0))
@@ -1608,51 +1632,53 @@ pub(super) fn render_settings_reader(
                         ),
                     th,
                 ))
-                .child(setting_row(
-                    "Japanese furigana",
-                    "Generated readings above kanji in Japanese books (book ruby always wins)",
-                    segmented_track(th)
-                        .child(
-                            segmented_item(
-                                "sfuri-unk",
-                                FuriganaMode::UnknownOnly.label(),
-                                app.reader_furigana == FuriganaMode::UnknownOnly,
-                                th,
+                .when(app.has_visible_lang(hanstat_reading_core::lang::Lang::Ja), |d| {
+                    d.child(setting_row(
+                        "Japanese furigana",
+                        "Generated readings above kanji in Japanese books (book ruby always wins)",
+                        segmented_track(th)
+                            .child(
+                                segmented_item(
+                                    "sfuri-unk",
+                                    FuriganaMode::UnknownOnly.label(),
+                                    app.reader_furigana == FuriganaMode::UnknownOnly,
+                                    th,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.reader_furigana = FuriganaMode::UnknownOnly;
+                                    this.save_reader_prefs();
+                                    cx.notify();
+                                })),
                             )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.reader_furigana = FuriganaMode::UnknownOnly;
-                                this.save_reader_prefs();
-                                cx.notify();
-                            })),
-                        )
-                        .child(
-                            segmented_item(
-                                "sfuri-all",
-                                FuriganaMode::AllKanji.label(),
-                                app.reader_furigana == FuriganaMode::AllKanji,
-                                th,
+                            .child(
+                                segmented_item(
+                                    "sfuri-all",
+                                    FuriganaMode::AllKanji.label(),
+                                    app.reader_furigana == FuriganaMode::AllKanji,
+                                    th,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.reader_furigana = FuriganaMode::AllKanji;
+                                    this.save_reader_prefs();
+                                    cx.notify();
+                                })),
                             )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.reader_furigana = FuriganaMode::AllKanji;
-                                this.save_reader_prefs();
-                                cx.notify();
-                            })),
-                        )
-                        .child(
-                            segmented_item(
-                                "sfuri-off",
-                                FuriganaMode::Off.label(),
-                                app.reader_furigana == FuriganaMode::Off,
-                                th,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.reader_furigana = FuriganaMode::Off;
-                                this.save_reader_prefs();
-                                cx.notify();
-                            })),
-                        ),
-                    th,
-                )),
+                            .child(
+                                segmented_item(
+                                    "sfuri-off",
+                                    FuriganaMode::Off.label(),
+                                    app.reader_furigana == FuriganaMode::Off,
+                                    th,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.reader_furigana = FuriganaMode::Off;
+                                    this.save_reader_prefs();
+                                    cx.notify();
+                                })),
+                            ),
+                        th,
+                    ))
+                }),
         )
         .child(
             card(th)

@@ -935,10 +935,19 @@ fn deck_menu(app: &YeduApp, r: &Row, th: &YeduTheme, cx: &mut Context<YeduApp>) 
                     .px(px(10.0))
                     .py(px(6.0)),
             );
-            for (i, lang) in hanstat_reading_core::lang::Lang::ALL
-                .into_iter()
-                .enumerate()
-            {
+            let deck_langs: Vec<hanstat_reading_core::lang::Lang> = app
+                .review
+                .summary
+                .as_ref()
+                .map(|s| s.decks.iter().filter_map(|d| d.lang).collect())
+                .unwrap_or_default();
+            let mut extra = deck_langs;
+            for l in hanstat_reading_core::lang::Lang::ALL {
+                if rules.plus_deck(l) == Some(id) && !extra.contains(&l) {
+                    extra.push(l);
+                }
+            }
+            for (i, lang) in app.visible_languages(&extra).into_iter().enumerate() {
                 let on = rules.plus_deck(lang) == Some(id);
                 let dname = deck_name.clone();
                 m = m.child(

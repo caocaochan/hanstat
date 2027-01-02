@@ -1173,8 +1173,9 @@ pub fn render_details(
     let d = app.comics.details.as_ref()?;
     let busy = d.busy.is_some();
 
+    let cur_lang = comic.lang.as_deref().and_then(Lang::from_code);
     let mut languages = segmented_track(th).flex_wrap();
-    for lang in Lang::ALL {
+    for lang in app.visible_languages(cur_lang.as_slice()) {
         let chosen = comic.lang.as_deref() == Some(lang.tag());
         languages = languages.child(
             segmented_item(

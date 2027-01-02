@@ -564,7 +564,7 @@ pub(super) fn render_settings_dictionary(
                     .gap(px(5.0))
                     .pt(px(6.0));
                 if lang_open {
-                    for (li, &target_lang) in Lang::ALL.iter().enumerate() {
+                    for (li, target_lang) in app.visible_languages(&[lang]).into_iter().enumerate() {
                         let id_set = d.id.clone();
                         let is_cur = target_lang == lang;
                         lang_picker = lang_picker.child(
@@ -992,7 +992,14 @@ pub(super) fn render_settings_dictionary(
         .child(
             segmented_item(
                 "set-dict-tab-start",
-                format!("Starter ({})", hanstat_dict::defaults::ALL.len()),
+                {
+                    let vis_starter = app.visible_languages(&[]);
+                    let n = hanstat_dict::defaults::ALL
+                        .iter()
+                        .filter(|s| vis_starter.contains(&s.lang))
+                        .count();
+                    format!("Starter ({n})")
+                },
                 dict_tab == DictSettingsTab::Starter,
                 th,
             )
@@ -1194,65 +1201,67 @@ pub(super) fn render_settings_dictionary(
                         ),
                     th,
                 ))
-                .child(setting_row(
-                    "Tone-coloured pinyin & headword",
-                    "Colour Pinyin syllables and optionally headword characters by Mandarin tone",
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.0))
-                        .child(
-                            button(
-                                "dict-tone-py",
-                                "Pinyin",
-                                if cfg.tone_colors { Some(Icon::Confirm) } else { None },
-                                if cfg.tone_colors {
-                                    ButtonVariant::Primary
-                                } else {
-                                    ButtonVariant::Secondary
-                                },
-                                false,
-                                th,
+                .when(app.has_visible_lang(Lang::Zh), |d| {
+                    d.child(setting_row(
+                        "Tone-coloured pinyin & headword",
+                        "Colour Pinyin syllables and optionally headword characters by Mandarin tone",
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(
+                                button(
+                                    "dict-tone-py",
+                                    "Pinyin",
+                                    if cfg.tone_colors { Some(Icon::Confirm) } else { None },
+                                    if cfg.tone_colors {
+                                        ButtonVariant::Primary
+                                    } else {
+                                        ButtonVariant::Secondary
+                                    },
+                                    false,
+                                    th,
+                                )
+                                .h(th.sz(26.0))
+                                .px(px(9.0))
+                                .text_size(th.sz(11.5))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.dict_engine.config.tone_colors =
+                                        !this.dict_engine.config.tone_colors;
+                                    this.dict_engine.save_config();
+                                    cx.notify();
+                                })),
                             )
-                            .h(th.sz(26.0))
-                            .px(px(9.0))
-                            .text_size(th.sz(11.5))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.dict_engine.config.tone_colors =
-                                    !this.dict_engine.config.tone_colors;
-                                this.dict_engine.save_config();
-                                cx.notify();
-                            })),
-                        )
-                        .child(
-                            button(
-                                "dict-tone-word",
-                                "Characters",
-                                if cfg.tone_colors_word {
-                                    Some(Icon::Confirm)
-                                } else {
-                                    None
-                                },
-                                if cfg.tone_colors_word {
-                                    ButtonVariant::Primary
-                                } else {
-                                    ButtonVariant::Secondary
-                                },
-                                false,
-                                th,
-                            )
-                            .h(th.sz(26.0))
-                            .px(px(9.0))
-                            .text_size(th.sz(11.5))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.dict_engine.config.tone_colors_word =
-                                    !this.dict_engine.config.tone_colors_word;
-                                this.dict_engine.save_config();
-                                cx.notify();
-                            })),
-                        ),
-                    th,
-                ))
+                            .child(
+                                button(
+                                    "dict-tone-word",
+                                    "Characters",
+                                    if cfg.tone_colors_word {
+                                        Some(Icon::Confirm)
+                                    } else {
+                                        None
+                                    },
+                                    if cfg.tone_colors_word {
+                                        ButtonVariant::Primary
+                                    } else {
+                                        ButtonVariant::Secondary
+                                    },
+                                    false,
+                                    th,
+                                )
+                                .h(th.sz(26.0))
+                                .px(px(9.0))
+                                .text_size(th.sz(11.5))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.dict_engine.config.tone_colors_word =
+                                        !this.dict_engine.config.tone_colors_word;
+                                    this.dict_engine.save_config();
+                                    cx.notify();
+                                })),
+                            ),
+                        th,
+                    ))
+                })
                 .child(setting_row(
                     "Show words your dictionaries don’t have",
                     "Put the book’s word on top as an entry of its own, to mark it known or add it to Anki. When off, it only shows if nothing else is found",
@@ -1266,158 +1275,163 @@ pub(super) fn render_settings_dictionary(
                     ),
                     th,
                 ))
-                .child(setting_row(
-                    "Show kanji / character info cards",
-                    "Attach installed kanji dictionary entries (stroke count, readings, meanings) below headwords",
-                    toggle_switch("dict-show-kanji", cfg.show_kanji, th).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.dict_engine.config.show_kanji =
-                                !this.dict_engine.config.show_kanji;
-                            this.dict_engine.save_config();
-                            cx.notify();
-                        },
-                    )),
-                    th,
-                ))
-                .child(setting_row(
-                    "Pitch accent (Japanese)",
-                    "From installed pitch-accent dictionaries: the downstep line over the reading, and optional colours by pattern (平板 heiban, 頭高 atamadaka, 中高 nakadaka, 尾高 odaka)",
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.0))
-                        .child(
-                            button(
-                                "dict-pitch-line",
-                                "Line",
-                                if cfg.pitch_line { Some(Icon::Confirm) } else { None },
-                                if cfg.pitch_line {
-                                    ButtonVariant::Primary
-                                } else {
-                                    ButtonVariant::Secondary
-                                },
-                                false,
-                                th,
-                            )
-                            .h(th.sz(26.0))
-                            .px(px(9.0))
-                            .text_size(th.sz(11.5))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.dict_engine.config.pitch_line =
-                                    !this.dict_engine.config.pitch_line;
+                .when(app.has_visible_lang(Lang::Zh) || app.has_visible_lang(Lang::Ja), |d| {
+                    d.child(setting_row(
+                        "Show kanji / character info cards",
+                        "Attach installed kanji dictionary entries (stroke count, readings, meanings) below headwords",
+                        toggle_switch("dict-show-kanji", cfg.show_kanji, th).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.dict_engine.config.show_kanji =
+                                    !this.dict_engine.config.show_kanji;
                                 this.dict_engine.save_config();
                                 cx.notify();
-                            })),
-                        )
-                        .child(
-                            button(
-                                "dict-pitch-read",
-                                "Reading colour",
-                                if cfg.pitch_colors { Some(Icon::Confirm) } else { None },
-                                if cfg.pitch_colors {
-                                    ButtonVariant::Primary
-                                } else {
-                                    ButtonVariant::Secondary
-                                },
-                                false,
-                                th,
+                            },
+                        )),
+                        th,
+                    ))
+                })
+                .when(app.has_visible_lang(Lang::Ja), |d| {
+                    d.child(setting_row(
+                        "Pitch accent (Japanese)",
+                        "From installed pitch-accent dictionaries: the downstep line over the reading, and optional colours by pattern (平板 heiban, 頭高 atamadaka, 中高 nakadaka, 尾高 odaka)",
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(
+                                button(
+                                    "dict-pitch-line",
+                                    "Line",
+                                    if cfg.pitch_line { Some(Icon::Confirm) } else { None },
+                                    if cfg.pitch_line {
+                                        ButtonVariant::Primary
+                                    } else {
+                                        ButtonVariant::Secondary
+                                    },
+                                    false,
+                                    th,
+                                )
+                                .h(th.sz(26.0))
+                                .px(px(9.0))
+                                .text_size(th.sz(11.5))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.dict_engine.config.pitch_line =
+                                        !this.dict_engine.config.pitch_line;
+                                    this.dict_engine.save_config();
+                                    cx.notify();
+                                })),
                             )
-                            .h(th.sz(26.0))
-                            .px(px(9.0))
-                            .text_size(th.sz(11.5))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.dict_engine.config.pitch_colors =
-                                    !this.dict_engine.config.pitch_colors;
-                                this.dict_engine.save_config();
-                                cx.notify();
-                            })),
-                        )
-                        .child(
-                            button(
-                                "dict-pitch-word",
-                                "Headword colour",
-                                if cfg.pitch_colors_word { Some(Icon::Confirm) } else { None },
-                                if cfg.pitch_colors_word {
-                                    ButtonVariant::Primary
-                                } else {
-                                    ButtonVariant::Secondary
-                                },
-                                false,
-                                th,
+                            .child(
+                                button(
+                                    "dict-pitch-read",
+                                    "Reading colour",
+                                    if cfg.pitch_colors { Some(Icon::Confirm) } else { None },
+                                    if cfg.pitch_colors {
+                                        ButtonVariant::Primary
+                                    } else {
+                                        ButtonVariant::Secondary
+                                    },
+                                    false,
+                                    th,
+                                )
+                                .h(th.sz(26.0))
+                                .px(px(9.0))
+                                .text_size(th.sz(11.5))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.dict_engine.config.pitch_colors =
+                                        !this.dict_engine.config.pitch_colors;
+                                    this.dict_engine.save_config();
+                                    cx.notify();
+                                })),
                             )
-                            .h(th.sz(26.0))
-                            .px(px(9.0))
-                            .text_size(th.sz(11.5))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.dict_engine.config.pitch_colors_word =
-                                    !this.dict_engine.config.pitch_colors_word;
-                                this.dict_engine.save_config();
-                                cx.notify();
-                            })),
-                        )
-,
-                    th,
-                ))
-                .child(setting_row(
-                    "Noun gender colours (German / French / Spanish)",
-                    "Colour der/die/das, le/la & el/la badges or headwords by grammatical gender (masculine, feminine, neuter)",
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(
-                            button(
-                                "dict-gender-badge",
-                                "Badge colour",
-                                if cfg.gender_colors { Some(Icon::Confirm) } else { None },
-                                if cfg.gender_colors {
-                                    ButtonVariant::Primary
-                                } else {
-                                    ButtonVariant::Secondary
-                                },
-                                false,
-                                th,
+                            .child(
+                                button(
+                                    "dict-pitch-word",
+                                    "Headword colour",
+                                    if cfg.pitch_colors_word { Some(Icon::Confirm) } else { None },
+                                    if cfg.pitch_colors_word {
+                                        ButtonVariant::Primary
+                                    } else {
+                                        ButtonVariant::Secondary
+                                    },
+                                    false,
+                                    th,
+                                )
+                                .h(th.sz(26.0))
+                                .px(px(9.0))
+                                .text_size(th.sz(11.5))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.dict_engine.config.pitch_colors_word =
+                                        !this.dict_engine.config.pitch_colors_word;
+                                    this.dict_engine.save_config();
+                                    cx.notify();
+                                })),
+                            ),
+                        th,
+                    ))
+                })
+                .when(app.has_visible_gender_lang(), |d| {
+                    d.child(setting_row(
+                        "Noun gender colours (German / French / Spanish)",
+                        "Colour der/die/das, le/la & el/la badges or headwords by grammatical gender (masculine, feminine, neuter)",
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                button(
+                                    "dict-gender-badge",
+                                    "Badge colour",
+                                    if cfg.gender_colors { Some(Icon::Confirm) } else { None },
+                                    if cfg.gender_colors {
+                                        ButtonVariant::Primary
+                                    } else {
+                                        ButtonVariant::Secondary
+                                    },
+                                    false,
+                                    th,
+                                )
+                                .h(th.sz(26.0))
+                                .px(px(9.0))
+                                .text_size(th.sz(11.5))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.dict_engine.config.gender_colors =
+                                        !this.dict_engine.config.gender_colors;
+                                    this.dict_engine.save_config();
+                                    cx.notify();
+                                })),
                             )
-                            .h(th.sz(26.0))
-                            .px(px(9.0))
-                            .text_size(th.sz(11.5))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.dict_engine.config.gender_colors =
-                                    !this.dict_engine.config.gender_colors;
-                                this.dict_engine.save_config();
-                                cx.notify();
-                            })),
-                        )
-                        .child(
-                            button(
-                                "dict-gender-word",
-                                "Headword colour",
-                                if cfg.gender_colors_word {
-                                    Some(Icon::Confirm)
-                                } else {
-                                    None
-                                },
-                                if cfg.gender_colors_word {
-                                    ButtonVariant::Primary
-                                } else {
-                                    ButtonVariant::Secondary
-                                },
-                                false,
-                                th,
-                            )
-                            .h(th.sz(26.0))
-                            .px(px(9.0))
-                            .text_size(th.sz(11.5))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.dict_engine.config.gender_colors_word =
-                                    !this.dict_engine.config.gender_colors_word;
-                                this.dict_engine.save_config();
-                                cx.notify();
-                            })),
-                        ),
-                    th,
-                ))
-                .when(cfg.gender_colors || cfg.gender_colors_word, |d| {
+                            .child(
+                                button(
+                                    "dict-gender-word",
+                                    "Headword colour",
+                                    if cfg.gender_colors_word {
+                                        Some(Icon::Confirm)
+                                    } else {
+                                        None
+                                    },
+                                    if cfg.gender_colors_word {
+                                        ButtonVariant::Primary
+                                    } else {
+                                        ButtonVariant::Secondary
+                                    },
+                                    false,
+                                    th,
+                                )
+                                .h(th.sz(26.0))
+                                .px(px(9.0))
+                                .text_size(th.sz(11.5))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.dict_engine.config.gender_colors_word =
+                                        !this.dict_engine.config.gender_colors_word;
+                                    this.dict_engine.save_config();
+                                    cx.notify();
+                                })),
+                            ),
+                        th,
+                    ))
+                })
+                .when(app.has_visible_gender_lang() && (cfg.gender_colors || cfg.gender_colors_word), |d| {
                     d.child(setting_row(
                         "Noun gender colour palette",
                         "Palette for masculine, feminine, and neuter nouns",
@@ -1570,7 +1584,30 @@ pub(super) fn render_settings_dictionary(
                 ))
                 .child(setting_row(
                     "Show vocabulary levels",
-                    "Show level pills such as “HSK 5”, “TOCFL Level 1” or “NIKL 2” under the headword",
+                    {
+                        let mut ex: Vec<&str> = Vec::new();
+                        if app.has_visible_lang(Lang::Zh) {
+                            ex.push("“HSK 5”");
+                            ex.push("“TOCFL Level 1”");
+                        }
+                        if app.has_visible_lang(Lang::Ja) {
+                            ex.push("“JLPT N3”");
+                        }
+                        if app.has_visible_lang(Lang::Ko) {
+                            ex.push("“NIKL 2”");
+                        }
+                        if app.has_visible_latin() {
+                            ex.push("“CEFR B1”");
+                        }
+                        if ex.is_empty() {
+                            "Show curriculum level pills under the headword".to_owned()
+                        } else {
+                            format!(
+                                "Show level pills such as {} under the headword",
+                                ex.join(", ")
+                            )
+                        }
+                    },
                     toggle_switch("dict-show-lvl", cfg.show_levels, th).on_click(cx.listener(
                         |this, _, _, cx| {
                             this.dict_engine.config.show_levels =
@@ -1836,7 +1873,7 @@ pub(super) fn render_settings_dictionary(
                     },
                     th,
                 ))
-                .when(cfg.tone_colors || cfg.tone_colors_word, |c| {
+                .when(app.has_visible_lang(Lang::Zh) && (cfg.tone_colors || cfg.tone_colors_word), |c| {
                     c.child(setting_block(
                     "Custom tone colours (Tones 1–4)",
                     "Override the theme's default 1st–4th tone colours in the dictionary popup",
@@ -2104,7 +2141,7 @@ pub(super) fn render_settings_dictionary(
                     th,
                     ))
                 })
-                .when(cfg.pitch_colors || cfg.pitch_colors_word, |c| {
+                .when(app.has_visible_lang(Lang::Ja) && (cfg.pitch_colors || cfg.pitch_colors_word), |c| {
                     c.child(setting_block(
                     "Pitch-accent colours (平板, 頭高, 中高, 尾高)",
                     "Colours for the Japanese accent patterns when pitch colouring is on",
@@ -2396,29 +2433,14 @@ pub(super) fn render_settings_dictionary(
                     .text_color(th.muted)
                     .child("Install recommended open-source dictionaries with one click."),
             );
-        let extra_langs = app.store.book_langs();
-        let (active_langs, other_langs) = app.store.settings.partition_languages(&extra_langs);
-        let ordered_specs: Vec<(usize, &'static hanstat_dict::defaults::DefaultDict, bool)> =
+        let active_langs = app.visible_languages(&[]);
+        let ordered_specs: Vec<(usize, &'static hanstat_dict::defaults::DefaultDict)> =
             hanstat_dict::defaults::ALL
                 .iter()
                 .enumerate()
                 .filter(|(_, s)| active_langs.contains(&s.lang))
-                .map(|(i, s)| (i, s, true))
-                .chain(
-                    hanstat_dict::defaults::ALL
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, s)| other_langs.contains(&s.lang))
-                        .map(|(i, s)| (i, s, false)),
-                )
                 .collect();
-        let mut shown_other_hdr = false;
-        for (si, spec, is_primary) in ordered_specs {
-            if !is_primary && !shown_other_hdr {
-                shown_other_hdr = true;
-                starter_card = starter_card
-                    .child(div().pt(px(6.0)).child(kicker("OTHER LANGUAGES", th.muted)));
-            }
+        for (si, spec) in ordered_specs {
             let installed = installed_titles
                 .iter()
                 .any(|t| spec.match_tokens.iter().any(|tok| t.contains(tok)));
@@ -2605,8 +2627,18 @@ fn popup_controls(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> D
             }
             save_popup_controls(this, cx);
         }));
+        let has_zh_ctrl = app.has_visible_lang(Lang::Zh);
+        let has_gender_ctrl = app.has_visible_gender_lang();
         let mut grid = div().flex().flex_wrap().gap(th.sz(8.0));
-        for &(key, label, glyph) in options {
+        for &(key, raw_label, glyph) in options {
+            if key == "article" && !has_gender_ctrl {
+                continue;
+            }
+            let label = if key == "reading" && !has_zh_ctrl {
+                "Readings"
+            } else {
+                raw_label
+            };
             let on = cfg.shows(key);
             let hover = th.surface0;
             grid = grid.child(

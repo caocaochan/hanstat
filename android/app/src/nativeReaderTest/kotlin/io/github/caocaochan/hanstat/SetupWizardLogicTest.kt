@@ -65,4 +65,49 @@ class SetupWizardLogicTest {
         assertTrue(SetupWizardLogic.fontMatchesLanguages("en", setOf("de")))
         assertFalse(SetupWizardLogic.fontMatchesLanguages("ja", setOf("de")))
     }
+
+    @Test
+    fun visibleLanguageHelpersScopeToStudiedAndExistingOnly() {
+        // Empty studied + empty existing falls back to all supported language groups.
+        assertEquals(
+            BookLanguage.languageGroups.map { it.dictCode },
+            visibleLanguageCodes(emptyList(), emptyList()),
+        )
+
+        // Studied languages keep user order and union with concrete existing languages only.
+        assertEquals(
+            listOf("ja", "de", "ko"),
+            visibleLanguageCodes(listOf("ja", "de"), listOf("ko", "ja")),
+        )
+        assertEquals(
+            BookLanguage.Japanese,
+            defaultVisibleLanguage(listOf("ja", "de")),
+        )
+        assertEquals(
+            listOf(BookLanguage.Japanese, BookLanguage.German),
+            visibleBookLanguages(listOf("ja", "de"), emptyList(), BookLanguage.entries),
+        )
+        // Chinese expands to both Simplified & Traditional when filtering BookLanguage.entries.
+        assertEquals(
+            listOf(BookLanguage.Simplified, BookLanguage.Traditional),
+            visibleBookLanguages(listOf("zh"), emptyList(), BookLanguage.entries),
+        )
+
+        val jaOnly = visibleLanguageFlags(listOf("ja"))
+        assertTrue(jaOnly.hasJa)
+        assertTrue(jaOnly.hasCjk)
+        assertTrue(jaOnly.hasZhOrJa)
+        assertFalse(jaOnly.hasZh)
+        assertFalse(jaOnly.hasKo)
+        assertFalse(jaOnly.hasLatin)
+        assertFalse(jaOnly.hasGenderLang)
+        assertFalse(jaOnly.hasCatalogues)
+
+        val deOnly = visibleLanguageFlags(listOf("de"))
+        assertTrue(deOnly.hasLatin)
+        assertTrue(deOnly.hasGenderLang)
+        assertFalse(deOnly.hasCjk)
+        assertFalse(deOnly.hasEs)
+        assertFalse(deOnly.hasCatalogues)
+    }
 }

@@ -213,8 +213,30 @@ internal fun AnkiSourcesAndDestination(
     val p = LocalYedu.current
     var pickDecks by remember { mutableStateOf(false) }
     var pickTypes by remember { mutableStateOf(false) }
-    var editingLang by rememberSaveable { mutableStateOf("zh") }
-    val editingBookLang = when (editingLang) {
+    val config = anki.config
+    val configuredAnkiLangs = remember(config) {
+        BookLanguage.languageGroups
+            .filter { lang ->
+                val s = config.source(lang.dictCode)
+                s.decks.isNotEmpty() || s.noteTypes.isNotEmpty() || !config.profile(lang).isEmpty
+            }
+            .map { it.dictCode }
+    }
+    val ankiVisibleCodes = remember(activeLangCodes, offlineLibrary.studiedLanguages, offlineLibrary.books, configuredAnkiLangs) {
+        visibleLanguageCodes(
+            studiedLanguages = offlineLibrary.studiedLanguages,
+            extraExistingCodes = buildList {
+                addAll(activeLangCodes)
+                addAll(offlineLibrary.books.map { it.language.dictCode })
+                addAll(configuredAnkiLangs)
+            },
+        )
+    }
+    val ankiVisibleSet = remember(ankiVisibleCodes) { linkedSetOf<String>().apply { addAll(ankiVisibleCodes) } }
+    val defaultAnkiLang = ankiVisibleCodes.firstOrNull() ?: "zh"
+    var editingLang by rememberSaveable { mutableStateOf(defaultAnkiLang) }
+    val effectiveEditingLang = if (editingLang in ankiVisibleSet) editingLang else defaultAnkiLang
+    val editingBookLang = when (effectiveEditingLang) {
         "ko" -> BookLanguage.Korean
         "ja" -> BookLanguage.Japanese
         "en" -> BookLanguage.English
@@ -229,8 +251,7 @@ internal fun AnkiSourcesAndDestination(
     var pickDestDeck by rememberSaveable { mutableStateOf(false) }
     var pickDestModel by rememberSaveable { mutableStateOf(false) }
     var pickerQuery by remember { mutableStateOf("") }
-    val config = anki.config
-    val source = config.source(editingLang)
+    val source = config.source(effectiveEditingLang)
     val langName = editingBookLang.groupLabel
 
     SectionHeading("All languages")
@@ -260,7 +281,7 @@ internal fun AnkiSourcesAndDestination(
         label = "Language",
         selected = editingBookLang,
         onSelect = { editingLang = it.dictCode },
-        activeLangCodes = activeLangCodes,
+        activeLangCodes = ankiVisibleSet,
     )
 
     SectionHeading("Words to count")
@@ -303,7 +324,7 @@ internal fun AnkiSourcesAndDestination(
                         val on = field in sel.fields
                         FilterChip(on, {
                             offlineLibrary.updateAnkiConfig { c ->
-                                c.withSource(editingLang) { src ->
+                                c.withSource(effectiveEditingLang) { src ->
                                     src.copy(noteTypes = src.noteTypes.map { s ->
                                         if (s.name != sel.name) s
                                         else {
@@ -666,7 +687,7 @@ internal fun AnkiSourcesAndDestination(
             onConfirm = { ids ->
                 pickDecks = false
                 offlineLibrary.updateAnkiConfig { c ->
-                    c.withSource(editingLang) { it.copy(decks = anki.decks.filter { d -> d.id in ids }) }
+                    c.withSource(effectiveEditingLang) { it.copy(decks = anki.decks.filter { d -> d.id in ids }) }
                 }
             },
         )
@@ -681,7 +702,7 @@ internal fun AnkiSourcesAndDestination(
             onConfirm = { ids ->
                 pickTypes = false
                 offlineLibrary.updateAnkiConfig { c ->
-                    c.withSource(editingLang) { src ->
+                    c.withSource(effectiveEditingLang) { src ->
                         src.copy(noteTypes = anki.models.filter { it.id in ids }.map { m ->
                             // Keep fields already chosen; a newly ticked type starts with its first field.
                             val kept = src.noteTypes.firstOrNull { it.name == m.name }?.fields?.filter { it in m.fields }.orEmpty()

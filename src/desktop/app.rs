@@ -759,12 +759,33 @@ impl YeduApp {
         let focus_handle = cx.focus_handle();
         let is_fresh_install = hanstat::settings::Settings::is_fresh_install();
         let mut store = YeduStore::load();
+        let existing_langs = store.book_langs();
+        let mut init_settings_dirty = false;
         if !is_fresh_install && !store.settings.first_run_completed {
             // Existing profile created before the Setup Wizard existed: never interrupt,
             // and pre-seed prompted languages so only genuinely new languages prompt later.
             store.settings.first_run_completed = true;
-            let existing_langs = store.book_langs();
-            store.settings.mark_languages_prompted(existing_langs);
+            store.settings.mark_languages_prompted(existing_langs.iter().copied());
+            init_settings_dirty = true;
+        }
+        // Older profiles that have not set studied_languages yet: seed from existing library books.
+        let studied_sync_ts = crate::sync_backend::SettingsSyncTimestamps::load()
+            .get("studied_languages");
+        if store
+            .settings
+            .seed_studied_languages_from_library(&existing_langs, studied_sync_ts)
+        {
+            init_settings_dirty = true;
+        }
+        let default_lang = store.settings.default_visible_language(&existing_langs);
+        let init_visible_langs = store.settings.visible_languages(&existing_langs);
+        let mut library_lang = store.settings.library_lang();
+        if !init_visible_langs.contains(&library_lang) {
+            library_lang = default_lang;
+            store.settings.set_library_lang(library_lang);
+            init_settings_dirty = true;
+        }
+        if init_settings_dirty {
             let _ = store.settings.save();
         }
         if store.settings.mascot && store.settings.mascot_shuffle {
@@ -776,7 +797,6 @@ impl YeduApp {
         let dark_mode = store.settings.theme.is_dark(true);
         let init_reduce_motion = store.settings.reduce_motion;
         let init_default_segmenter = store.settings.segmenter_kind();
-        let library_lang = store.settings.library_lang();
         let library_sort =
             LibrarySort::from_saved(store.settings.library_sort.as_deref(), &store.columns);
         let library_sort_asc =
@@ -1426,12 +1446,13 @@ impl YeduApp {
 
         // Load TTS config (Azure DPAPI key + Qwen model check) and saved bookmarks/passages
         // asynchronously off the UI thread so startup never blocks on Credential Manager or disk.
+        let init_tts_slot = crate::tts_engine::VoiceLangSlot::from_lang(default_lang);
         cx.spawn(async move |this, cx| {
             let (tts_cfg, bookmarks, saved_words) = cx
                 .background_executor()
                 .spawn(async move {
                     (
-                        crate::tts_engine::TtsConfig::load(),
+                        crate::tts_engine::TtsConfig::load_for_slot(init_tts_slot),
                         crate::reader_state::BookmarksStore::load(),
                         crate::saved_words::words(),
                     )
@@ -2190,7 +2211,7 @@ impl YeduApp {
             popup_anki_adding: HashSet::new(),
             popup_anki_added: HashSet::new(),
             popup_anki_dup_seq: 0,
-            anki_card_lang: Lang::Zh,
+            anki_card_lang: default_lang,
             anki_schema: AnkiSchema::Empty,
             anki_picker: None,
             anki_pending_model: PerLang::default(),
@@ -2285,7 +2306,7 @@ impl YeduApp {
             vd_name_input,
             vd_desc_input,
             vd_text_input,
-            vd_lang: hanstat_reading_core::lang::Lang::Zh,
+            vd_lang: default_lang,
             vd_busy: false,
             vd_sample: None,
             voice_preview_stop: None,
@@ -2340,7 +2361,15 @@ impl YeduApp {
             lt_last_reader_pos: None,
             sync_conflicts: Vec::new(),
             left_places: crate::sync_backend::left_places().0,
-            catalogue_tab: if du_enabled {
+            catalogue_tab: if init_visible_langs.contains(&Lang::Zh) {
+                if du_enabled {
+                    CatalogueTab::DuChinese
+                } else {
+                    CatalogueTab::Jjwxc
+                }
+            } else if init_visible_langs.contains(&Lang::Ko) {
+                CatalogueTab::Duru
+            } else if du_enabled {
                 CatalogueTab::DuChinese
             } else {
                 CatalogueTab::Jjwxc

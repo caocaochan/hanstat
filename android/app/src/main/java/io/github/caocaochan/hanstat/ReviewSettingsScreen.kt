@@ -294,14 +294,11 @@ private fun InPopup(review: ReviewTab, rules: JSONObject) {
             (studied.isEmpty() && code == (review.model.books.firstOrNull()?.language?.dictCode ?: "zh")) ||
             review.summary?.plusDeck(code) != null ||
             decks.any { it.lang == code } ||
-            review.maker.ankiIsSetUp(lang) ||
-            code in review.plusDeckLangs
+            review.maker.ankiIsSetUp(lang)
     }
-    val remaining = allLangs.filter { it !in langs }
 
     var pickingDeckFor by remember { mutableStateOf<BookLanguage?>(null) }
     var creatingDeckFor by remember { mutableStateOf<BookLanguage?>(null) }
-    var pickingLang by remember { mutableStateOf(false) }
 
     PartTitle("+ in the popup")
     Column {
@@ -383,12 +380,6 @@ private fun InPopup(review: ReviewTab, rules: JSONObject) {
                 }
             }
         }
-
-        if (remaining.isNotEmpty()) {
-            OptionRow("Add language…", "configure a deck for another language", Modifier.clickable(role = Role.Button) { pickingLang = true }) {
-                Symbol(Glyph.Add, p.accentText, 18)
-            }
-        }
     }
 
     pickingDeckFor?.let { lang ->
@@ -436,19 +427,5 @@ private fun InPopup(review: ReviewTab, rules: JSONObject) {
             },
             dismissButton = { TextButton({ creatingDeckFor = null }) { Text("Cancel") } },
         )
-    }
-
-    if (pickingLang) {
-        YeduSheet({ pickingLang = false }) {
-            SheetTitle("Add language", Modifier.padding(horizontal = 24.dp, vertical = 6.dp), style = MaterialTheme.typography.titleMedium)
-            Column(Modifier.padding(bottom = 16.dp)) {
-                for (lang in remaining) {
-                    SheetRow(null, lang.groupLabel) {
-                        pickingLang = false
-                        if (lang.dictCode !in review.plusDeckLangs) review.plusDeckLangs.add(lang.dictCode)
-                    }
-                }
-            }
-        }
     }
 }

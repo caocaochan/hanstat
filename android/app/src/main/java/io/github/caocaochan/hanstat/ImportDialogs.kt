@@ -15,6 +15,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.dp
@@ -46,8 +47,14 @@ internal fun SharedTextSheet(input: IncomingRead.Text, model: OfflineLibraryMode
                 title, { title = it.take(100) }, label = { Text("Title") },
                 singleLine = true, modifier = Modifier.fillMaxWidth(),
             )
+            val visCodes = LocalVisibleLangCodes.current
+            val importLangOptions = remember(visCodes, language) {
+                ImportLanguage.entries.filter { opt ->
+                    opt == ImportLanguage.Auto || opt == language || opt.language?.dictCode in visCodes
+                }
+            }
             YeduDropdown(
-                label = "Language", options = ImportLanguage.entries.map { it.label }, selected = language.label,
+                label = "Language", options = importLangOptions.map { it.label }, selected = language.label,
                 onSelect = { label -> language = ImportLanguage.entries.first { it.label == label } },
             )
             Button(
@@ -83,9 +90,15 @@ internal fun BookOptionsDialog(
                     Text("This EPUB is made of pictures. As a comic, 夜读 can read the text in them.")
                     FilledTonalButton(onClick = onComic, modifier = Modifier.fillMaxWidth()) { Text("Open as comic") }
                 }
+                val visCodes = LocalVisibleLangCodes.current
+                val importLangOptions = remember(visCodes, language) {
+                    ImportLanguage.entries.filter { opt ->
+                        opt == ImportLanguage.Auto || opt == language || opt.language?.dictCode in visCodes
+                    }
+                }
                 YeduDropdown(
                     label = "Language",
-                    options = ImportLanguage.entries.map { it.label },
+                    options = importLangOptions.map { it.label },
                     selected = language.label,
                     onSelect = { label ->
                         language = ImportLanguage.entries.first { it.label == label }

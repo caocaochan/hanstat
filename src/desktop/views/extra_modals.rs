@@ -1351,11 +1351,21 @@ pub fn render_catalogues_modal(
     window: &Window,
     cx: &mut Context<YeduApp>,
 ) -> Div {
-    let du_enabled = app.store.settings.duchinese.enabled;
-    let tab = if !du_enabled && app.catalogue_tab == CatalogueTab::DuChinese {
+    let has_zh = app.has_visible_lang(hanstat_reading_core::lang::Lang::Zh);
+    let has_ko = app.has_visible_lang(hanstat_reading_core::lang::Lang::Ko);
+    let du_enabled = has_zh && app.store.settings.duchinese.enabled;
+    let tab_ok = match app.catalogue_tab {
+        CatalogueTab::DuChinese => du_enabled,
         CatalogueTab::Jjwxc
-    } else {
+        | CatalogueTab::Gongzicp
+        | CatalogueTab::Myrics
+        | CatalogueTab::SlowChinese => has_zh,
+        CatalogueTab::Duru => has_ko,
+    };
+    let tab = if tab_ok {
         app.catalogue_tab
+    } else {
+        app.default_catalogue_tab()
     };
 
     let live_body: Div = match tab {
@@ -5565,8 +5575,14 @@ pub fn render_catalogues_modal(
                                     )),
                                 )
                             })
-                            .child(
-                                segmented_item("ct-jj", "JJWXC", tab == CatalogueTab::Jjwxc, th)
+                            .when(has_zh, |d| {
+                                d.child(
+                                    segmented_item(
+                                        "ct-jj",
+                                        "JJWXC",
+                                        tab == CatalogueTab::Jjwxc,
+                                        th,
+                                    )
                                     .flex_1()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.catalogue_tab = CatalogueTab::Jjwxc;
@@ -5575,27 +5591,30 @@ pub fn render_catalogues_modal(
                                         }
                                         cx.notify();
                                     })),
-                            )
-                            .child(
-                                segmented_item(
-                                    "ct-cp",
-                                    "Gongzicp",
-                                    tab == CatalogueTab::Gongzicp,
-                                    th,
                                 )
-                                .flex_1()
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
+                                .child(
+                                    segmented_item(
+                                        "ct-cp",
+                                        "Gongzicp",
+                                        tab == CatalogueTab::Gongzicp,
+                                        th,
+                                    )
+                                    .flex_1()
+                                    .on_click(cx.listener(|this, _, _, cx| {
                                         this.catalogue_tab = CatalogueTab::Gongzicp;
                                         if !this.cp_session_checked {
                                             this.check_gongzicp_session_status(cx);
                                         }
                                         cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(
-                                segmented_item("ct-my", "Myrics", tab == CatalogueTab::Myrics, th)
+                                    })),
+                                )
+                                .child(
+                                    segmented_item(
+                                        "ct-my",
+                                        "Myrics",
+                                        tab == CatalogueTab::Myrics,
+                                        th,
+                                    )
                                     .flex_1()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.catalogue_tab = CatalogueTab::Myrics;
@@ -5604,33 +5623,39 @@ pub fn render_catalogues_modal(
                                         }
                                         cx.notify();
                                     })),
-                            )
-                            .child(
-                                segmented_item(
-                                    "ct-sc",
-                                    "Slow Chinese",
-                                    tab == CatalogueTab::SlowChinese,
-                                    th,
                                 )
-                                .flex_1()
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
+                                .child(
+                                    segmented_item(
+                                        "ct-sc",
+                                        "Slow Chinese",
+                                        tab == CatalogueTab::SlowChinese,
+                                        th,
+                                    )
+                                    .flex_1()
+                                    .on_click(cx.listener(|this, _, _, cx| {
                                         this.catalogue_tab = CatalogueTab::SlowChinese;
                                         if this.slow_episodes.is_empty() {
                                             this.load_slow_chinese_catalogue(cx);
                                         }
                                         cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(
-                                segmented_item("ct-kr", "두루책방", tab == CatalogueTab::Duru, th)
+                                    })),
+                                )
+                            })
+                            .when(has_ko, |d| {
+                                d.child(
+                                    segmented_item(
+                                        "ct-kr",
+                                        "두루책방",
+                                        tab == CatalogueTab::Duru,
+                                        th,
+                                    )
                                     .flex_1()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.catalogue_tab = CatalogueTab::Duru;
                                         cx.notify();
                                     })),
-                            ),
+                                )
+                            }),
                     ),
             )
             .child(
@@ -6482,10 +6507,14 @@ pub fn render_voice_designer_modal(
                                 .flex_wrap()
                                 .items_center()
                                 .gap(px(6.0));
+                            let vis_vd_langs = app.visible_languages(&[]);
                             for (pi, &preset) in crate::tts_engine::VOICE_DESIGN_PRESETS
                                 .iter()
                                 .enumerate()
                             {
+                                if !vis_vd_langs.contains(&preset.lang) {
+                                    continue;
+                                }
                                 let active = app.vd_lang == preset.lang;
                                 preset_row = preset_row.child(
                                     button(

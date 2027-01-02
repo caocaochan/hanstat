@@ -648,9 +648,11 @@ impl<'a> Page<'a> {
     }
     pub fn language(&self, cx: &mut Context<YeduApp>) -> Div {
         let here = self.p.lang;
-        let v = Lang::ALL
-            .iter()
-            .map(|l| json!({"label":l.name(),"on":*l==here,"lang":l.tag()}))
+        let v = self
+            .app
+            .visible_languages(&[here])
+            .into_iter()
+            .map(|l| json!({"label":l.name(),"on":l==here,"lang":l.tag()}))
             .collect();
         self.menu(
             "language",

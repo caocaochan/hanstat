@@ -105,7 +105,7 @@ internal enum class SettingsGroup(val title: String, val detail: String) {
     Analysis(
         "Analysis options",
         if (BuildConfig.EREADER_BUILD) "Coverage and word matching rules"
-        else "Coverage, matching rules, Chinese (LTP) and Korean (Kiwi)",
+        else "Coverage, matching rules and language models",
     ),
     Anki("Anki", "AnkiDroid status sync, decks and card templates"),
     Comics("Comics (Experimental)", "Read comics and look up words in the pictures"),
@@ -405,8 +405,18 @@ private fun ReaderDefaultSettings(
                 inner = Modifier.padding(22.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                val themePreviewSample = when (defaultVisibleLanguage(LocalVisibleLangCodes.current)) {
+                    BookLanguage.Korean -> "밤이 깊었는데도 한 페이지만 더 읽고 싶었다."
+                    BookLanguage.Japanese -> "夜が更けても、もう一頁だけ読みたかった。"
+                    BookLanguage.German -> "Die Nacht war tief, doch sie wollte noch eine Seite lesen."
+                    BookLanguage.French -> "La nuit était avancée, mais elle voulait lire encore une page."
+                    BookLanguage.Spanish -> "La noche era profunda, pero quería leer una página más."
+                    BookLanguage.Indonesian -> "Malam sudah larut, namun ia ingin membaca satu halaman lagi."
+                    BookLanguage.English -> "The night was late, yet she wanted to read one more page."
+                    else -> "夜深了，還想再讀一頁。"
+                }
                 ReaderThemePanel(
-                    display.theme, display.paper, display.ink, "夜深了，還想再讀一頁。",
+                    display.theme, display.paper, display.ink, themePreviewSample,
                     onTheme = {
                         display = display.copy(theme = it)
                         store.saveTheme(display)
@@ -455,9 +465,13 @@ private fun ReadingGoalAndSpeedSettings(
     var idWpmText by rememberSaveable(settings.manualIndonesianWpm) { mutableStateOf(if (settings.manualIndonesianWpm > 0) settings.manualIndonesianWpm.toString() else "") }
     var confirmReset by rememberSaveable { mutableStateOf(false) }
 
+    val visCodes = LocalVisibleLangCodes.current
+    val visibleSpeedLangs = remember(visCodes) {
+        visibleBookLanguages(visCodes, emptyList(), BookLanguage.languageGroups)
+    }
     var measuredByLang by remember { mutableStateOf<Map<String, Int?>>(emptyMap()) }
-    LaunchedEffect(settings.speedAudio, settings.dayStartHour) {
-        measuredByLang = BookLanguage.languageGroups.associate { lang ->
+    LaunchedEffect(settings.speedAudio, settings.dayStartHour, visibleSpeedLangs) {
+        measuredByLang = visibleSpeedLangs.associate { lang ->
             lang.dictCode to loadLanguageTotals(lang).measuredCpm30d
         }
     }
@@ -539,7 +553,7 @@ private fun ReadingGoalAndSpeedSettings(
         settings.goalListening,
     ) { on -> onUpdate { it.copy(goalListening = on) } }
 
-    val measuredSummary = BookLanguage.languageGroups.mapNotNull { lang ->
+    val measuredSummary = visibleSpeedLangs.mapNotNull { lang ->
         val speed = measuredByLang[lang.dictCode]
         if (speed != null) "${lang.groupLabel}: ${nf.format(speed)} ${lang.speedUnitShort}" else null
     }.ifEmpty { listOf("not enough data yet") }.joinToString(" · ")
@@ -548,101 +562,53 @@ private fun ReadingGoalAndSpeedSettings(
         style = MaterialTheme.typography.bodySmall,
         color = p.muted,
     )
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(
-            value = zhCpmText,
-            onValueChange = { raw ->
-                zhCpmText = raw.filter(Char::isDigit).take(4)
-                val parsed = zhCpmText.toIntOrNull()?.coerceIn(0, 5_000) ?: 0
-                onUpdate { it.copy(manualChineseCpm = parsed) }
-            },
-            label = { Text("Chinese ch/min (auto)") },
-            singleLine = true,
-            modifier = Modifier.weight(1f),
-        )
-        OutlinedTextField(
-            value = koCpmText,
-            onValueChange = { raw ->
-                koCpmText = raw.filter(Char::isDigit).take(4)
-                val parsed = koCpmText.toIntOrNull()?.coerceIn(0, 5_000) ?: 0
-                onUpdate { it.copy(manualKoreanCpm = parsed) }
-            },
-            label = { Text("Korean syl/min (auto)") },
-            singleLine = true,
-            modifier = Modifier.weight(1f),
-        )
-    }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(
-            value = jaCpmText,
-            onValueChange = { raw ->
-                jaCpmText = raw.filter(Char::isDigit).take(4)
-                val parsed = jaCpmText.toIntOrNull()?.coerceIn(0, 5_000) ?: 0
-                onUpdate { it.copy(manualJapaneseCpm = parsed) }
-            },
-            label = { Text("Japanese ch/min (auto)") },
-            singleLine = true,
-            modifier = Modifier.weight(1f),
-        )
-        OutlinedTextField(
-            value = enWpmText,
-            onValueChange = { raw ->
-                enWpmText = raw.filter(Char::isDigit).take(4)
-                val parsed = enWpmText.toIntOrNull()?.coerceIn(0, 5_000) ?: 0
-                onUpdate { it.copy(manualEnglishWpm = parsed) }
-            },
-            label = { Text("English wpm (auto)") },
-            singleLine = true,
-            modifier = Modifier.weight(1f),
-        )
-    }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(
-            value = deWpmText,
-            onValueChange = { raw ->
-                deWpmText = raw.filter(Char::isDigit).take(4)
-                val parsed = deWpmText.toIntOrNull()?.coerceIn(0, 5_000) ?: 0
-                onUpdate { it.copy(manualGermanWpm = parsed) }
-            },
-            label = { Text("German wpm (auto)") },
-            singleLine = true,
-            modifier = Modifier.weight(1f),
-        )
-        OutlinedTextField(
-            value = frWpmText,
-            onValueChange = { raw ->
-                frWpmText = raw.filter(Char::isDigit).take(4)
-                val parsed = frWpmText.toIntOrNull()?.coerceIn(0, 5_000) ?: 0
-                onUpdate { it.copy(manualFrenchWpm = parsed) }
-            },
-            label = { Text("French wpm (auto)") },
-            singleLine = true,
-            modifier = Modifier.weight(1f),
-        )
-    }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(
-            value = esWpmText,
-            onValueChange = { raw ->
-                esWpmText = raw.filter(Char::isDigit).take(4)
-                val parsed = esWpmText.toIntOrNull()?.coerceIn(0, 5_000) ?: 0
-                onUpdate { it.copy(manualSpanishWpm = parsed) }
-            },
-            label = { Text("Spanish wpm (auto)") },
-            singleLine = true,
-            modifier = Modifier.weight(1f),
-        )
-        OutlinedTextField(
-            value = idWpmText,
-            onValueChange = { raw ->
-                idWpmText = raw.filter(Char::isDigit).take(4)
-                val parsed = idWpmText.toIntOrNull()?.coerceIn(0, 5_000) ?: 0
-                onUpdate { it.copy(manualIndonesianWpm = parsed) }
-            },
-            label = { Text("Indonesian wpm (auto)") },
-            singleLine = true,
-            modifier = Modifier.weight(1f),
-        )
+    visibleSpeedLangs.chunked(2).forEach { pair ->
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            pair.forEach { lang ->
+                val (labelText, curVal, setVal) = when (lang.dictCode) {
+                    "zh" -> Triple("Chinese ch/min (auto)", zhCpmText) { raw: String ->
+                        zhCpmText = raw
+                        onUpdate { it.copy(manualChineseCpm = raw.toIntOrNull()?.coerceIn(0, 5_000) ?: 0) }
+                    }
+                    "ko" -> Triple("Korean syl/min (auto)", koCpmText) { raw: String ->
+                        koCpmText = raw
+                        onUpdate { it.copy(manualKoreanCpm = raw.toIntOrNull()?.coerceIn(0, 5_000) ?: 0) }
+                    }
+                    "ja" -> Triple("Japanese ch/min (auto)", jaCpmText) { raw: String ->
+                        jaCpmText = raw
+                        onUpdate { it.copy(manualJapaneseCpm = raw.toIntOrNull()?.coerceIn(0, 5_000) ?: 0) }
+                    }
+                    "en" -> Triple("English wpm (auto)", enWpmText) { raw: String ->
+                        enWpmText = raw
+                        onUpdate { it.copy(manualEnglishWpm = raw.toIntOrNull()?.coerceIn(0, 5_000) ?: 0) }
+                    }
+                    "de" -> Triple("German wpm (auto)", deWpmText) { raw: String ->
+                        deWpmText = raw
+                        onUpdate { it.copy(manualGermanWpm = raw.toIntOrNull()?.coerceIn(0, 5_000) ?: 0) }
+                    }
+                    "fr" -> Triple("French wpm (auto)", frWpmText) { raw: String ->
+                        frWpmText = raw
+                        onUpdate { it.copy(manualFrenchWpm = raw.toIntOrNull()?.coerceIn(0, 5_000) ?: 0) }
+                    }
+                    "es" -> Triple("Spanish wpm (auto)", esWpmText) { raw: String ->
+                        esWpmText = raw
+                        onUpdate { it.copy(manualSpanishWpm = raw.toIntOrNull()?.coerceIn(0, 5_000) ?: 0) }
+                    }
+                    else -> Triple("Indonesian wpm (auto)", idWpmText) { raw: String ->
+                        idWpmText = raw
+                        onUpdate { it.copy(manualIndonesianWpm = raw.toIntOrNull()?.coerceIn(0, 5_000) ?: 0) }
+                    }
+                }
+                OutlinedTextField(
+                    value = curVal,
+                    onValueChange = { raw -> setVal(raw.filter(Char::isDigit).take(4)) },
+                    label = { Text(labelText) },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            if (pair.size == 1) Spacer(Modifier.weight(1f))
+        }
     }
 
     SectionHeading("Timer & day boundary")
@@ -1245,25 +1211,15 @@ private fun DictionarySettings(
         OperationStatus(err, failed = true)
     }
     val starterShape = RoundedCornerShape(14.dp)
-    val orderedStarters = remember(activeLangCodes) {
-        if (activeLangCodes.isEmpty()) {
-            DefaultDictionaries.map { it to true }
-        } else {
-            val primary = DefaultDictionaries.filter { SetupWizardLogic.dictCodeForLabel(it.languageLabel) in activeLangCodes }
-            val secondary = DefaultDictionaries.filter { SetupWizardLogic.dictCodeForLabel(it.languageLabel) !in activeLangCodes }
-            if (primary.isNotEmpty() && secondary.isNotEmpty()) {
-                primary.map { it to true } + secondary.map { it to false }
-            } else {
-                DefaultDictionaries.map { it to true }
-            }
-        }
+    val visDictCodes = LocalVisibleLangCodes.current
+    val effectiveDictCodes = remember(visDictCodes, activeLangCodes) {
+        if (activeLangCodes.isNotEmpty()) activeLangCodes else visDictCodes.toSet()
     }
-    var shownOtherDivider = false
-    orderedStarters.forEach { (spec, isPrimary) ->
-        if (!isPrimary && !shownOtherDivider) {
-            shownOtherDivider = true
-            Text("OTHER LANGUAGES", style = kickerStyle(), color = p.muted, modifier = Modifier.padding(top = 6.dp))
-        }
+    val orderedStarters = remember(effectiveDictCodes) {
+        DefaultDictionaries.filter { SetupWizardLogic.dictCodeForLabel(it.languageLabel) in effectiveDictCodes }
+            .ifEmpty { DefaultDictionaries }
+    }
+    orderedStarters.forEach { spec ->
         val installed = isDefaultDictionaryInstalled(spec, dictionaries)
         val busyThis = installingDefaultDictId == spec.id
         val busyAny = installingDefaultDictId != null
@@ -1369,7 +1325,10 @@ private fun DictionarySettings(
                         color = p.muted,
                         modifier = Modifier.padding(bottom = 6.dp),
                     )
-                    DictionaryLanguageOptions.forEach { (code, name, display) ->
+                    val dictLangChoices = DictionaryLanguageOptions.filter { (code, name, _) ->
+                        code in effectiveDictCodes || target.languageLabel.equals(name, ignoreCase = true)
+                    }.ifEmpty { DictionaryLanguageOptions }
+                    dictLangChoices.forEach { (code, name, display) ->
                         val selected = target.languageLabel.equals(name, ignoreCase = true)
                         Row(
                             Modifier
@@ -1454,6 +1413,11 @@ private fun AnalysisSettings(
     matchWordForms: Boolean = true,
     onSetMatchingRules: (Boolean, Boolean) -> Unit = { _, _ -> },
 ) {
+    val visFlags = visibleLanguageFlags(LocalVisibleLangCodes.current)
+    val showZhAnalysis = visFlags.hasZh || state != LtpModelState.Missing
+    val showKoAnalysis = visFlags.hasKo || kiwiState != LtpModelState.Missing
+    val showJaAnalysis = visFlags.hasJa || sudachiState != LtpModelState.Missing
+
     SectionHeading("Coverage rules")
     AnalysisCheckRow(
         "Leave out words that occur only once",
@@ -1463,36 +1427,44 @@ private fun AnalysisSettings(
     )
     HorizontalDivider(color = LocalYedu.current.border.soft(0.6f))
     SectionHeading("Matching rules")
-    AnalysisCheckRow(
-        "Match Chinese script variants",
-        "Treat Simplified and Traditional spellings as equivalent",
-        matchScriptVariants,
-    ) { enabled ->
-        onSetMatchingRules(enabled, matchWordForms)
+    if (showZhAnalysis) {
+        AnalysisCheckRow(
+            "Match Chinese script variants",
+            "Treat Simplified and Traditional spellings as equivalent",
+            matchScriptVariants,
+        ) { enabled ->
+            onSetMatchingRules(enabled, matchWordForms)
+        }
     }
     AnalysisCheckRow(
         "Count every form of a known word as known",
-        "Conjugations and other forms of a word you know are not underlined (먹었다 with 먹다, went with go). " +
+        "Conjugations and other forms of a word you know are not underlined. " +
             "Turn off to mark each form on its own. Library counts always go by dictionary forms.",
         matchWordForms,
     ) { enabled ->
         onSetMatchingRules(matchScriptVariants, enabled)
     }
     if (!BuildConfig.EREADER_BUILD) {
-        HorizontalDivider(color = LocalYedu.current.border.soft(0.6f))
-        SectionHeading("Chinese segmenter")
-        AnalysisChoices(
-            "Default Chinese segmenter",
-            listOf("Auto (LTP)", "Jieba"),
-            if (preferJieba) "Jieba" else "Auto (LTP)",
-        ) { chosen -> onPreferJieba(chosen == "Jieba") }
-        LtpModelPanel(state, sizeBytes, onDownload)
-        HorizontalDivider(color = LocalYedu.current.border.soft(0.6f))
-        SectionHeading("Korean morphology")
-        KiwiModelPanel(kiwiState, kiwiSizeBytes, kiwiUnpackedBytes, onDownloadKiwi)
-        HorizontalDivider(color = LocalYedu.current.border.soft(0.6f))
-        SectionHeading("Japanese morphology")
-        SudachiModelPanel(sudachiState, sudachiSizeBytes, sudachiUnpackedBytes, onDownloadSudachi)
+        if (showZhAnalysis) {
+            HorizontalDivider(color = LocalYedu.current.border.soft(0.6f))
+            SectionHeading("Chinese segmenter")
+            AnalysisChoices(
+                "Default Chinese segmenter",
+                listOf("Auto (LTP)", "Jieba"),
+                if (preferJieba) "Jieba" else "Auto (LTP)",
+            ) { chosen -> onPreferJieba(chosen == "Jieba") }
+            LtpModelPanel(state, sizeBytes, onDownload)
+        }
+        if (showKoAnalysis) {
+            HorizontalDivider(color = LocalYedu.current.border.soft(0.6f))
+            SectionHeading("Korean morphology")
+            KiwiModelPanel(kiwiState, kiwiSizeBytes, kiwiUnpackedBytes, onDownloadKiwi)
+        }
+        if (showJaAnalysis) {
+            HorizontalDivider(color = LocalYedu.current.border.soft(0.6f))
+            SectionHeading("Japanese morphology")
+            SudachiModelPanel(sudachiState, sudachiSizeBytes, sudachiUnpackedBytes, onDownloadSudachi)
+        }
     }
 }
 
@@ -1658,9 +1630,14 @@ private fun VoiceSettingsScreen(
         )
     }
 
-    var selectedLangSlot by rememberSaveable { mutableStateOf(BookLanguage.Simplified.name) }
-    val activeLang = remember(selectedLangSlot) {
-        BookLanguage.entries.firstOrNull { it.name == selectedLangSlot } ?: BookLanguage.Simplified
+    val visVoiceCodes = LocalVisibleLangCodes.current
+    val visVoiceFlags = remember(visVoiceCodes) { visibleLanguageFlags(visVoiceCodes) }
+    val visibleVoiceLangs = remember(visVoiceCodes) {
+        visibleBookLanguages(visVoiceCodes, emptyList(), BookLanguage.entries)
+    }
+    var selectedLangSlot by rememberSaveable { mutableStateOf(visibleVoiceLangs.first().name) }
+    val activeLang = remember(selectedLangSlot, visibleVoiceLangs) {
+        visibleVoiceLangs.firstOrNull { it.name == selectedLangSlot } ?: visibleVoiceLangs.first()
     }
     var previewBusy by remember { mutableStateOf(false) }
     var previewStatus by remember { mutableStateOf<String?>(null) }
@@ -1723,12 +1700,14 @@ private fun VoiceSettingsScreen(
     }
 
     SectionHeading("Playback (per language)")
-    YeduKeyedDropdown(
-        label = "Language",
-        items = BookLanguage.entries.map { it to it.label },
-        selectedKey = activeLang,
-        onSelect = { lang -> selectedLangSlot = lang.name },
-    )
+    if (visibleVoiceLangs.size > 1) {
+        YeduKeyedDropdown(
+            label = "Language",
+            items = visibleVoiceLangs.map { it to it.label },
+            selectedKey = activeLang,
+            onSelect = { lang -> selectedLangSlot = lang.name },
+        )
+    }
     val slotSpeed = config.speedFor(activeLang)
     if (BuildConfig.EREADER_BUILD) {
         EInkStepper(
@@ -1768,9 +1747,17 @@ private fun VoiceSettingsScreen(
         ) { Text(if (previewBusy) "Preparing…" else "Preview ${activeLang.label} voice") }
         previewStatus?.let { Text(it, color = p.muted, style = MaterialTheme.typography.bodySmall) }
     }
+    val nativeAudioSources = buildList {
+        if (visVoiceFlags.hasZh) {
+            add("DuChinese")
+            add("Slow Chinese")
+        }
+        if (visVoiceFlags.hasKo) add("두루책방")
+        add("SMIL")
+    }.joinToString(", ")
     AnalysisCheckRow(
-        "Prefer DuChinese / EPUB chapter audio",
-        "Use native synced recordings (DuChinese, Slow Chinese, SMIL) before TTS",
+        if (visVoiceFlags.hasZh) "Prefer DuChinese / EPUB chapter audio" else "Prefer native EPUB chapter audio",
+        "Use native synced recordings ($nativeAudioSources) before TTS",
         config.preferNativeAudio,
     ) { enabled -> onUpdate { it.copy(preferNativeAudio = enabled) } }
     AnalysisCheckRow(
@@ -1799,25 +1786,27 @@ private fun VoiceSettingsScreen(
         selectedKey = config.systemTtsEngine.trim(),
         onSelect = { pkg -> onUpdate { it.copy(systemTtsEngine = pkg) } },
     )
-    val esDeviceLocales = listOf(
-        "" to "Auto (device default)",
-        "es-ES" to "Spain (es-ES)",
-        "es-MX" to "Mexico (es-MX)",
-        "es-AR" to "Argentina (es-AR)",
-        "es-CO" to "Colombia (es-CO)",
-        "es-US" to "United States (es-US)",
-    )
-    YeduDropdown(
-        label = "Spanish device TTS accent",
-        options = esDeviceLocales.map { it.second },
-        selected = esDeviceLocales.firstOrNull { it.first == config.systemTtsLocaleEs }?.second
-            ?: "Auto (device default)",
-        onSelect = { label ->
-            esDeviceLocales.firstOrNull { it.second == label }?.let { (tag, _) ->
-                onUpdate { it.copy(systemTtsLocaleEs = tag) }
-            }
-        },
-    )
+    if (visVoiceFlags.hasEs) {
+        val esDeviceLocales = listOf(
+            "" to "Auto (device default)",
+            "es-ES" to "Spain (es-ES)",
+            "es-MX" to "Mexico (es-MX)",
+            "es-AR" to "Argentina (es-AR)",
+            "es-CO" to "Colombia (es-CO)",
+            "es-US" to "United States (es-US)",
+        )
+        YeduDropdown(
+            label = "Spanish device TTS accent",
+            options = esDeviceLocales.map { it.second },
+            selected = esDeviceLocales.firstOrNull { it.first == config.systemTtsLocaleEs }?.second
+                ?: "Auto (device default)",
+            onSelect = { label ->
+                esDeviceLocales.firstOrNull { it.second == label }?.let { (tag, _) ->
+                    onUpdate { it.copy(systemTtsLocaleEs = tag) }
+                }
+            },
+        )
+    }
     TextButton(
         onClick = {
             val opened = runCatching {
@@ -1895,7 +1884,7 @@ private fun VoiceSettingsScreen(
                         res.fold(
                             onSuccess = { count ->
                                 statusFailed = false
-                                status = "Connected · Loaded $count Chinese and Korean Azure neural voices."
+                                status = "Connected · Loaded $count Azure neural voices."
                             },
                             onFailure = { err ->
                                 statusFailed = true
@@ -1918,9 +1907,9 @@ private fun VoiceSettingsScreen(
     }
     status?.let { OperationStatus(it, failed = statusFailed) }
 
-    val zhSimpVoices = voices.filter { it.locale == "zh-CN" || it.locale == "yue-CN" }.ifEmpty { voices }
-    val zhTradVoices = voices.filter { it.locale == "zh-TW" || it.locale == "zh-HK" }.ifEmpty { voices }
-    val koVoices = voices.filter { it.locale == "ko-KR" }.ifEmpty { voices }
+    val zhSimpVoices = voices.filter { it.locale == "zh-CN" || it.locale == "yue-CN" }
+    val zhTradVoices = voices.filter { it.locale == "zh-TW" || it.locale == "zh-HK" }
+    val koVoices = voices.filter { it.locale == "ko-KR" }
     val jaVoices = voices.filter { it.locale == "ja-JP" }
     val enVoices = voices.filter { it.locale.startsWith("en-") }
     val deVoices = voices.filter { it.locale.startsWith("de-") }
@@ -1928,7 +1917,7 @@ private fun VoiceSettingsScreen(
     val esVoices = voices.filter { it.locale.startsWith("es-") }
     val idVoices = voices.filter { it.locale.startsWith("id-") }
 
-    if (zhSimpVoices.isNotEmpty()) {
+    if (visVoiceFlags.hasZh && zhSimpVoices.isNotEmpty()) {
         val selected = zhSimpVoices.firstOrNull { it.shortName == config.voiceZhSimp }?.label ?: config.voiceZhSimp
         YeduDropdown(
             label = "Simplified Chinese voice",
@@ -1941,7 +1930,7 @@ private fun VoiceSettingsScreen(
             },
         )
     }
-    if (zhTradVoices.isNotEmpty()) {
+    if (visVoiceFlags.hasZh && zhTradVoices.isNotEmpty()) {
         val selected = zhTradVoices.firstOrNull { it.shortName == config.voiceZhTrad }?.label ?: config.voiceZhTrad
         YeduDropdown(
             label = "Traditional Chinese voice",
@@ -1954,7 +1943,7 @@ private fun VoiceSettingsScreen(
             },
         )
     }
-    if (koVoices.isNotEmpty()) {
+    if (visVoiceFlags.hasKo && koVoices.isNotEmpty()) {
         val selected = koVoices.firstOrNull { it.shortName == config.voiceKo }?.label ?: config.voiceKo
         YeduDropdown(
             label = "Korean voice",
@@ -1967,7 +1956,7 @@ private fun VoiceSettingsScreen(
             },
         )
     }
-    if (jaVoices.isNotEmpty()) {
+    if (visVoiceFlags.hasJa && jaVoices.isNotEmpty()) {
         val selected = jaVoices.firstOrNull { it.shortName == config.voiceJa }?.label ?: config.voiceJa
         YeduDropdown(
             label = "Japanese voice",
@@ -1980,7 +1969,7 @@ private fun VoiceSettingsScreen(
             },
         )
     }
-    if (enVoices.isNotEmpty()) {
+    if ("en" in visVoiceCodes && enVoices.isNotEmpty()) {
         val selected = enVoices.firstOrNull { it.shortName == config.voiceEn }?.label ?: config.voiceEn
         YeduDropdown(
             label = "English voice",
@@ -1993,7 +1982,7 @@ private fun VoiceSettingsScreen(
             },
         )
     }
-    if (deVoices.isNotEmpty()) {
+    if ("de" in visVoiceCodes && deVoices.isNotEmpty()) {
         val selected = deVoices.firstOrNull { it.shortName == config.voiceDe }?.label ?: config.voiceDe
         YeduDropdown(
             label = "German voice",
@@ -2006,7 +1995,7 @@ private fun VoiceSettingsScreen(
             },
         )
     }
-    if (frVoices.isNotEmpty()) {
+    if ("fr" in visVoiceCodes && frVoices.isNotEmpty()) {
         val selected = frVoices.firstOrNull { it.shortName == config.voiceFr }?.label ?: config.voiceFr
         YeduDropdown(
             label = "French voice",
@@ -2019,7 +2008,7 @@ private fun VoiceSettingsScreen(
             },
         )
     }
-    if (esVoices.isNotEmpty()) {
+    if (visVoiceFlags.hasEs && esVoices.isNotEmpty()) {
         val selected = esVoices.firstOrNull { it.shortName == config.voiceEs }?.label ?: config.voiceEs
         YeduDropdown(
             label = "Spanish voice",
@@ -2032,7 +2021,7 @@ private fun VoiceSettingsScreen(
             },
         )
     }
-    if (idVoices.isNotEmpty()) {
+    if ("id" in visVoiceCodes && idVoices.isNotEmpty()) {
         val selected = idVoices.firstOrNull { it.shortName == config.voiceId }?.label ?: config.voiceId
         YeduDropdown(
             label = "Indonesian voice",
@@ -2137,14 +2126,18 @@ private fun StorageAndModelsSettings(
     }
 
     BackupSettings(offlineLibrary)
+    val visStorageFlags = visibleLanguageFlags(LocalVisibleLangCodes.current)
+    val showLtpCard = visStorageFlags.hasZh || ltpState != LtpModelState.Missing || (usage?.ltpBytes ?: 0L) > 0L
+    val showKiwiCard = visStorageFlags.hasKo || kiwiState != LtpModelState.Missing || (usage?.kiwiBytes ?: 0L) > 0L
+    val showSudachiCard = visStorageFlags.hasJa || sudachiState != LtpModelState.Missing || (usage?.sudachiBytes ?: 0L) > 0L
     if (BuildConfig.EREADER_BUILD) {
         SectionHeading("Models (E-Ink build)")
         Text(
-            "Local neural models (LTP Chinese segmenter, Kiwi Korean morphology, and desktop AI models) are excluded from the E-Ink build to keep APK size, RAM usage, and battery draw low. Sync books and vocabulary from desktop 夜读 over LAN or Dropbox.",
+            "Local neural models are excluded from the E-Ink build to keep APK size, RAM usage, and battery draw low. Sync books and vocabulary from desktop 夜读 over LAN or Dropbox.",
             color = p.muted,
             style = MaterialTheme.typography.bodySmall,
         )
-    } else {
+    } else if (showLtpCard || showKiwiCard || showSudachiCard) {
         SectionHeading("Analysis models")
         Text(
             "Download only the language models you read. Models stay on this device and are verified by SHA-256.",
@@ -2152,38 +2145,41 @@ private fun StorageAndModelsSettings(
             style = MaterialTheme.typography.bodySmall,
         )
 
-        // Chinese segmenter (LTP)
-        StorageModelCard(
-            title = "Chinese segmenter (LTP)",
-            description = "Splits Chinese books into accurate words and discovers character names so your coverage, vocabulary counts, and highlights match desktop 夜读. Download if you read Chinese books.",
-            state = ltpState,
-            diskBytes = usage?.ltpBytes ?: 0L,
-            downloadLabel = "Download (${formatStorageBytes(ltpSizeBytes)})",
-            onDownload = onDownloadLtp,
-            onRemove = { confirmAction = "remove_ltp" },
-        )
+        if (showLtpCard) {
+            StorageModelCard(
+                title = "Chinese segmenter (LTP)",
+                description = "Splits Chinese books into accurate words and discovers character names so your coverage, vocabulary counts, and highlights match desktop 夜读. Download if you read Chinese books.",
+                state = ltpState,
+                diskBytes = usage?.ltpBytes ?: 0L,
+                downloadLabel = "Download (${formatStorageBytes(ltpSizeBytes)})",
+                onDownload = onDownloadLtp,
+                onRemove = { confirmAction = "remove_ltp" },
+            )
+        }
 
-        // Korean segmenter (Kiwi)
-        StorageModelCard(
-            title = "Korean segmenter (Kiwi)",
-            description = "Analyses Korean morphology, stems, particles, and grammar constructions so coverage and highlights match desktop 夜读. Download if you read Korean books.",
-            state = kiwiState,
-            diskBytes = usage?.kiwiBytes ?: 0L,
-            downloadLabel = "Download (${formatStorageBytes(kiwiSizeBytes)} → ${formatStorageBytes(kiwiUnpackedBytes)})",
-            onDownload = onDownloadKiwi,
-            onRemove = { confirmAction = "remove_kiwi" },
-        )
+        if (showKiwiCard) {
+            StorageModelCard(
+                title = "Korean segmenter (Kiwi)",
+                description = "Analyses Korean morphology, stems, particles, and grammar constructions so coverage and highlights match desktop 夜读. Download if you read Korean books.",
+                state = kiwiState,
+                diskBytes = usage?.kiwiBytes ?: 0L,
+                downloadLabel = "Download (${formatStorageBytes(kiwiSizeBytes)} → ${formatStorageBytes(kiwiUnpackedBytes)})",
+                onDownload = onDownloadKiwi,
+                onRemove = { confirmAction = "remove_kiwi" },
+            )
+        }
 
-        // Japanese dictionary (Sudachi)
-        StorageModelCard(
-            title = "Japanese dictionary (Sudachi)",
-            description = "Analyses Japanese morphology, lemmas, readings, and generated furigana so coverage, highlights, and popup lookups match desktop 夜读. Download if you read Japanese books.",
-            state = sudachiState,
-            diskBytes = usage?.sudachiBytes ?: 0L,
-            downloadLabel = "Download (${formatStorageBytes(sudachiSizeBytes)} → ${formatStorageBytes(sudachiUnpackedBytes)})",
-            onDownload = onDownloadSudachi,
-            onRemove = { confirmAction = "remove_sudachi" },
-        )
+        if (showSudachiCard) {
+            StorageModelCard(
+                title = "Japanese dictionary (Sudachi)",
+                description = "Analyses Japanese morphology, lemmas, readings, and generated furigana so coverage, highlights, and popup lookups match desktop 夜读. Download if you read Japanese books.",
+                state = sudachiState,
+                diskBytes = usage?.sudachiBytes ?: 0L,
+                downloadLabel = "Download (${formatStorageBytes(sudachiSizeBytes)} → ${formatStorageBytes(sudachiUnpackedBytes)})",
+                onDownload = onDownloadSudachi,
+                onRemove = { confirmAction = "remove_sudachi" },
+            )
+        }
 
         Text(
             "Heavy local AI models (translation, writing-style rating, Qwen3-TTS) remain desktop-only; sync analysis and export .hbook audiobooks from desktop.",
@@ -2210,9 +2206,15 @@ private fun StorageAndModelsSettings(
                 "${snap.dictsCount} dictionar${if (snap.dictsCount == 1) "y" else "ies"}",
                 formatStorageBytes(snap.dictsBytes),
             )
+            val modelNames = buildList {
+                if (showLtpCard) add("LTP")
+                if (showKiwiCard) add("Kiwi")
+                if (showSudachiCard) add("Sudachi")
+                add("PP-OCR")
+            }.joinToString(", ")
             StorageRow(
                 "Downloaded models",
-                "LTP, Kiwi, Sudachi, and PP-OCR",
+                modelNames,
                 formatStorageBytes(snap.modelsBytes),
             )
             StorageRow(
@@ -2235,7 +2237,7 @@ private fun StorageAndModelsSettings(
             )
             StorageRow(
                 title = "Book audio cache",
-                detail = "Offline .hbook, DuChinese, and Azure TTS clips",
+                detail = if (visStorageFlags.hasZh) "Offline .hbook, DuChinese, and Azure TTS clips" else "Offline .hbook and Azure TTS clips",
                 sizeText = formatStorageBytes(snap.audioCacheBytes),
                 actionLabel = if (snap.audioCacheBytes > 0L) "Clear" else null,
                 onAction = { confirmAction = "clear_audio" },
@@ -2740,7 +2742,16 @@ private fun MascotSettings(prefs: android.content.SharedPreferences, onChanged: 
         if (look) SyncHooks.touchSettingTs(context, "app_appearance")
         if (rest) onChanged()
     }
-    val langTabs = remember { mascotLangTabs() }
+    // Mascots stay selectable across all languages, ordered with studied/visible languages first.
+    val visMascotCodes = LocalVisibleLangCodes.current
+    val langTabs = remember(visMascotCodes) {
+        val base = mascotLangTabs()
+        val byTag = base.associateBy { it.tag }
+        buildList {
+            visMascotCodes.forEach { code -> byTag[code]?.let { if (it !in this) add(it) } }
+            base.forEach { if (it !in this) add(it) }
+        }
+    }
     var selectedLangTag by remember { mutableStateOf(mascotDesignLangTag(m.design)) }
     val activeTab = langTabs.firstOrNull { it.tag == selectedLangTag } ?: langTabs.first()
     val selectedLangTab = langTabs.firstOrNull { it.tag == mascotDesignLangTag(m.design) }
@@ -3110,17 +3121,18 @@ private fun SystemInfoScreen(
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        val rows = listOf(
-            "Flavor" to if (BuildConfig.EREADER_BUILD) "E-Ink (ereader)" else "Standard",
-            "Version" to "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
-            "Package" to BuildConfig.APPLICATION_ID,
-            "Android" to "${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT})",
-            "Device" to "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}",
-            "ABIs" to android.os.Build.SUPPORTED_ABIS.joinToString(", "),
-            "Chinese segmenter" to zhSeg,
-            "Korean analyser" to koSeg,
-            "Japanese analyser" to jaSeg,
-        )
+        val visSysFlags = visibleLanguageFlags(LocalVisibleLangCodes.current)
+        val rows = buildList {
+            add("Flavor" to if (BuildConfig.EREADER_BUILD) "E-Ink (ereader)" else "Standard")
+            add("Version" to "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+            add("Package" to BuildConfig.APPLICATION_ID)
+            add("Android" to "${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT})")
+            add("Device" to "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
+            add("ABIs" to android.os.Build.SUPPORTED_ABIS.joinToString(", "))
+            if (visSysFlags.hasZh || ltpState != LtpModelState.Missing) add("Chinese segmenter" to zhSeg)
+            if (visSysFlags.hasKo || kiwiState != LtpModelState.Missing) add("Korean analyser" to koSeg)
+            if (visSysFlags.hasJa || sudachiState != LtpModelState.Missing) add("Japanese analyser" to jaSeg)
+        }
         rows.forEach { (k, v) ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(k, color = p.muted, style = MaterialTheme.typography.bodySmall)
