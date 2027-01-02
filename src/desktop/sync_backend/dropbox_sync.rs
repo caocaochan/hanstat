@@ -651,7 +651,7 @@ pub(super) fn sync_dropbox_with(
         BTreeMap::new()
     };
     let mut tombstones = LocalSyncTombstones::load();
-    let mut accepted_places: Vec<(String, lan::Place, usize)> = Vec::new();
+    let mut accepted_places: Vec<(String, lan::Place, String)> = Vec::new();
     let mut forgotten_revs: Vec<String> = Vec::new();
     let mut acked_revs: Vec<(String, String)> = Vec::new();
     let mut same_revs: Vec<(String, String)> = Vec::new();
@@ -906,6 +906,10 @@ pub(super) fn sync_dropbox_with(
 
     // 4. Step B: Merge all remote device states (sessions, books, places, audio packs, settings, LastingTales, new v3 categories)
     let mut merged_catalogues = load_desktop_catalogue_registry(&local_books);
+    // Collect remote reading places per book across all remote devices first, then reduce
+    // in memory to a single winning place per book (zero redundant multi-device applies).
+    let mut remote_place_candidates: BTreeMap<String, Vec<(String, String, String, lan::Place)>> =
+        BTreeMap::new();
     for remote in &remotes {
         if prefs.sessions
             && !remote.sessions.is_empty()
@@ -1002,100 +1006,15 @@ pub(super) fn sync_dropbox_with(
                 && let Some(ref incoming) = bstate.place
                 && (reset_ts == 0 || incoming.updated_at > reset_ts)
             {
-                let expected_left = expected_places.get(bid).copied().flatten();
-                let current_left = reading_stats::left_at(bid);
-                let same_as_expected = match (expected_left, current_left) {
-                    (Some(a), Some(b)) => a.same_location(b),
-                    (None, None) => true,
-                    _ => false,
-                };
-                if !same_as_expected {
-                    outcome.warnings.push(format!(
-                        "Kept your newer local reading position for \"{}\" (moved while syncing).",
-                        bstate.title
+                remote_place_candidates
+                    .entry(bid.clone())
+                    .or_default()
+                    .push((
+                        remote.device_id.clone(),
+                        remote.device_name.clone(),
+                        bstate.title.clone(),
+                        incoming.clone(),
                     ));
-                } else {
-                    let local_place = resolve_desktop_place(&mut revisions, bid, local_path)
-                        .or_else(|| revisions.get(bid));
-                    let mut change = lan::compare_places(local_place.as_ref(), incoming);
-                    if local_place.is_none() && current_left.is_some() {
-                        change = PlaceChange::Conflict;
-                    }
-                    match change {
-                        PlaceChange::Apply => {
-                            match hanstat::android_lan_core::transport::read_position(
-                                local_path,
-                                bid,
-                                incoming,
-                                bstate.options,
-                            ) {
-                                Ok((offset, _)) => {
-                                    let left = lan::LeftPlace::of(
-                                        local_place.as_ref(),
-                                        incoming,
-                                        (bid, &bstate.title),
-                                        &remote.device_name,
-                                        now_unix_ms(),
-                                    );
-                                    if revisions.accept(bid, incoming.clone(), offset).is_ok() {
-                                        // A third device may have a later place still.
-                                        expected_places
-                                            .insert(bid.clone(), reading_stats::left_at(bid));
-                                        if let Some(left) = left {
-                                            update_left_places(|places| places.add(left));
-                                        }
-                                        accepted_places.push((
-                                            bid.clone(),
-                                            incoming.clone(),
-                                            offset,
-                                        ));
-                                        places_applied += 1;
-                                        conflicts_by_book
-                                            .remove(&(bid.clone(), remote.device_id.clone()));
-                                    }
-                                }
-                                Err(e) => {
-                                    outcome.warnings.push(format!(
-                                        "Could not apply remote position for \"{}\" (kept local position): {e}",
-                                        bstate.title
-                                    ));
-                                }
-                            }
-                        }
-                        PlaceChange::Same => {
-                            if let Some(ref lp) = local_place {
-                                revisions.acknowledge(bid, &lp.revision);
-                                acked_revs.push((bid.clone(), lp.revision.clone()));
-                                // What is read on from there is later than that too.
-                                if lp.revision != incoming.revision {
-                                    revisions.note_same(bid, &incoming.revision);
-                                    same_revs.push((bid.clone(), incoming.revision.clone()));
-                                }
-                            }
-                            conflicts_by_book.remove(&(bid.clone(), remote.device_id.clone()));
-                        }
-                        PlaceChange::Conflict => {
-                            let local_ch = local_place
-                                .as_ref()
-                                .map(|p| p.locator.spine as usize + 1)
-                                .or_else(|| current_left.map(|p| p.spine as usize + 1))
-                                .unwrap_or(1);
-                            conflicts_by_book.insert(
-                                (bid.clone(), remote.device_id.clone()),
-                                SyncConflict {
-                                    book_id: bid.clone(),
-                                    title: bstate.title.clone(),
-                                    source_device: remote.device_name.clone(),
-                                    local_chapter: local_ch,
-                                    remote_chapter: incoming.locator.spine as usize + 1,
-                                    remote_place: incoming.clone(),
-                                    dropbox: true,
-                                },
-                            );
-                        }
-                        PlaceChange::Older => {}
-                    }
-                }
             }
 
             if prefs.book_analysis
@@ -1673,6 +1592,110 @@ pub(super) fn sync_dropbox_with(
         }
     }
 
+    // Apply the winning remote reading position for each book (reduced across all remotes
+    // in memory, with deferred relocation so zero book files are opened during sync).
+    if prefs.places && !remote_place_candidates.is_empty() {
+        let mut new_left_places: Vec<lan::LeftPlace> = Vec::new();
+        for (bid, candidates) in &remote_place_candidates {
+            let Some((_, local_path)) = local_books.get(bid) else {
+                continue;
+            };
+            let reset_ts = tombstones.synced.book_resets.get(bid).copied().unwrap_or(0);
+            let expected_left = expected_places.get(bid).copied().flatten();
+            let current_left = reading_stats::left_at(bid);
+            let same_as_expected = match (expected_left, current_left) {
+                (Some(a), Some(b)) => a.same_location(b),
+                (None, None) => true,
+                _ => false,
+            };
+            if !same_as_expected {
+                if let Some((_, _, title, _)) = candidates.last() {
+                    outcome.warnings.push(format!(
+                        "Kept your newer local reading position for \"{title}\" (moved while syncing)."
+                    ));
+                }
+                continue;
+            }
+            let local_place = resolve_desktop_place(&mut revisions, bid, local_path)
+                .or_else(|| revisions.get(bid));
+            let reduced = lan::reduce_remote_places(
+                local_place.as_ref(),
+                local_place.is_none() && current_left.is_some(),
+                reset_ts,
+                candidates
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, (_, _, _, place))| (idx, place)),
+            );
+            if let Some((win_idx, incoming)) = reduced.winner {
+                let (_, ref device_name, ref title, _) = candidates[win_idx];
+                let opt_key = hanstat::android_lan_core::revisions::options_key(
+                    input.settings.inputs_for(local_path, Some(bid)),
+                );
+                let left = lan::LeftPlace::of(
+                    local_place.as_ref(),
+                    incoming,
+                    (bid, title),
+                    device_name,
+                    now_unix_ms(),
+                );
+                if revisions
+                    .accept_deferred(bid, incoming.clone(), opt_key.clone())
+                    .is_ok()
+                {
+                    expected_places.insert(bid.clone(), reading_stats::left_at(bid));
+                    if let Some(left) = left {
+                        new_left_places.push(left);
+                    }
+                    accepted_places.push((bid.clone(), incoming.clone(), opt_key));
+                    places_applied += 1;
+                }
+            }
+            if reduced.matched_local
+                && let Some(ref lp) = local_place
+            {
+                revisions.acknowledge(bid, &lp.revision);
+                acked_revs.push((bid.clone(), lp.revision.clone()));
+                for rev in &reduced.same_revisions {
+                    if &lp.revision != rev {
+                        revisions.note_same(bid, rev);
+                        same_revs.push((bid.clone(), rev.clone()));
+                    }
+                }
+            }
+            for (c_idx, incoming) in reduced.conflicts {
+                let (ref dev_id, ref dev_name, ref title, _) = candidates[c_idx];
+                let local_ch = local_place
+                    .as_ref()
+                    .map(|p| p.locator.spine as usize + 1)
+                    .or_else(|| current_left.map(|p| p.spine as usize + 1))
+                    .unwrap_or(1);
+                conflicts_by_book.insert(
+                    (bid.clone(), dev_id.clone()),
+                    SyncConflict {
+                        book_id: bid.clone(),
+                        title: title.clone(),
+                        source_device: dev_name.clone(),
+                        local_chapter: local_ch,
+                        remote_chapter: incoming.locator.spine as usize + 1,
+                        remote_place: incoming.clone(),
+                        dropbox: true,
+                    },
+                );
+            }
+        }
+        if places_applied > 0 {
+            let _ = reading_stats::save();
+        }
+        if !new_left_places.is_empty() {
+            update_left_places(|places| {
+                for left in new_left_places {
+                    places.add(left);
+                }
+            });
+        }
+    }
+
     if reader_settings_choice.any() {
         outcome.applied_reader_settings =
             Some((reader_settings_merged.clone(), reader_settings_choice));
@@ -1914,12 +1937,12 @@ pub(super) fn sync_dropbox_with(
         }
     }
     // On the file as it is now: the reader may have moved on since.
-    let mut places = Revisions::update(|disk| {
+    let (mut places, disk_revisions) = Revisions::update(|disk| {
         for bid in &forgotten_revs {
             disk.forget(bid);
         }
-        for (bid, place, offset) in &accepted_places {
-            disk.keep_accepted(bid, place.clone(), *offset);
+        for (bid, place, opt_key) in &accepted_places {
+            disk.keep_accepted_deferred(bid, place.clone(), opt_key.clone());
         }
         for (bid, rev) in &acked_revs {
             disk.acknowledge(bid, rev);
@@ -1928,8 +1951,43 @@ pub(super) fn sync_dropbox_with(
             disk.note_same(bid, rev);
         }
         let place = |(id, _): &(&String, _)| Some(((*id).clone(), disk.get(id)?));
-        listed.iter().filter_map(place).collect::<BTreeMap<_, _>>()
+        let map = listed.iter().filter_map(place).collect::<BTreeMap<_, _>>();
+        (map, disk.clone())
     })?;
+    let mut resolved_passages: BTreeMap<String, lan::Passage> = BTreeMap::new();
+    if prefs.places && !places.is_empty() {
+        let mut passage_items = Vec::with_capacity(places.len());
+        for (id, (_, path)) in &listed {
+            if let Some(p) = places.get(*id) {
+                let inp = input.settings.inputs_for(path, Some(id));
+                passage_items.push(((*id).clone(), path.clone(), p.clone(), inp));
+            }
+        }
+        let progress_cb = |done: u64, total: u64| {
+            say(
+                &format!("Preparing reading positions: {done} of {total}"),
+                done,
+                total,
+            );
+        };
+        let resolved = hanstat::android_lan_core::transport::resolve_passages_parallel(
+            &passage_items,
+            &disk_revisions,
+            Some(&progress_cb),
+        );
+        for ((id, _, _, _), res) in passage_items.into_iter().zip(resolved.passages) {
+            if let Ok(passage) = res {
+                resolved_passages.insert(id, passage);
+            }
+        }
+        if !resolved.newly_extracted.is_empty() {
+            let _ = Revisions::update(|disk| {
+                for ext in resolved.newly_extracted {
+                    disk.cache_passage(&ext.book_id, &ext.revision, ext.options_key, ext.passage);
+                }
+            });
+        }
+    }
     let relay = Relay::load();
     for (id, (title, path)) in listed {
         let format = if path
@@ -1956,9 +2014,7 @@ pub(super) fn sync_dropbox_with(
         };
         let place = if prefs.places {
             places.remove(id).map(|mut p| {
-                if let Ok((_, passage)) =
-                    hanstat::android_lan_core::transport::read_position(path, id, &p, None)
-                {
+                if let Some(passage) = resolved_passages.remove(id) {
                     p.passage = Some(passage);
                 }
                 exported_revs.push((id.clone(), p.revision.clone()));

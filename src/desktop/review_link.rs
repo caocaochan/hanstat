@@ -479,7 +479,13 @@ impl YeduApp {
                 pos.as_ref().map(|p| p.spine as usize).unwrap_or(0)
             };
             let cur_off = pos.as_ref().map(|p| p.offset as usize).unwrap_or(0);
-            if !row.marked_read && !row.is_completed() && cur_ch == 0 && cur_off == 0 {
+            let cur_src = pos.as_ref().and_then(|p| p.source).unwrap_or(0);
+            if !row.marked_read
+                && !row.is_completed()
+                && cur_ch == 0
+                && cur_off == 0
+                && cur_src == 0
+            {
                 continue;
             }
             books.push(ReadBookInfo {

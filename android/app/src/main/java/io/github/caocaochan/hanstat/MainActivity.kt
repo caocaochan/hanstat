@@ -1560,13 +1560,31 @@ private fun YeduApp(
                             }
                         }
                     }
-                    OfflineReader(imported, initialPlace, defaultVertical, offlineLibrary.settingsVersion, offlineLibrary::cachedSession, offlineLibrary::openSession, { if (isCurrent) back() }, { position, progress, openedAt, immediate ->
-                        lastReaderSpine = position.spine.toInt()
-                        if (review.sentenceReturn != null) return@OfflineReader
-                        if (scratch != null) {
-                            offlineLibrary.scratchPlace = ImportedPlace(position, progress, openedAt, newPlaceRevision(), null)
-                        } else offlineLibrary.savePosition(imported, position, progress, openedAt, immediate)
-                    }) { session, position, move, save, display, changeDisplay ->
+                    val relocScope = rememberCoroutineScope()
+                    OfflineReader(
+                        imported, initialPlace, defaultVertical, offlineLibrary.settingsVersion,
+                        offlineLibrary::cachedSession, offlineLibrary::openSession, { if (isCurrent) back() },
+                        onSave = { position, progress, openedAt, immediate, passage ->
+                            lastReaderSpine = position.spine.toInt()
+                            if (review.sentenceReturn != null) return@OfflineReader
+                            if (scratch != null) {
+                                offlineLibrary.scratchPlace = ImportedPlace(position, progress, openedAt, newPlaceRevision(), null, passage = passage)
+                            } else offlineLibrary.savePosition(imported, position, progress, openedAt, immediate, passage)
+                        },
+                        onRelocated = { oldPlace, relocated ->
+                            if (scratch == null) {
+                                offlineLibrary.finishRelocate(imported, oldPlace.revision, relocated.position, relocated.passage)
+                            }
+                            if (relocated.encodingMismatch) {
+                                relocScope.launch {
+                                    snackbarHostState.showSnackbar(
+                                        "The synced position used a different text encoding. Match this book’s reading options if needed.",
+                                        duration = SnackbarDuration.Long,
+                                    )
+                                }
+                            }
+                        },
+                    ) { session, position, move, save, display, changeDisplay ->
                         lastReaderSpine = position.chapter
                         read(session, position, move, save, display, changeDisplay)
                     }

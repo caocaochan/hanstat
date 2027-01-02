@@ -345,6 +345,9 @@ pub struct OpenBook {
     pub image_lru: std::collections::VecDeque<String>,
     /// The 简/繁 switch: the converted text and whether it is shown.
     pub script: crate::script_view::ScriptState,
+    /// Optional non-blocking notice when a lazily synced reading position couldn't
+    /// relocate cleanly (e.g. mismatched TXT encoding across devices).
+    pub relocate_warning: Option<String>,
 }
 
 impl OpenBook {
@@ -2454,6 +2457,7 @@ pub fn load_open_book_blocking(
         images: Arc::new(HashMap::new()),
         image_lru: std::collections::VecDeque::new(),
         script: Default::default(),
+        relocate_warning: None,
     };
 
     if let Some(place) = rs::left_at(&id) {
@@ -2468,7 +2472,78 @@ pub fn load_open_book_blocking(
         open.current_page = 0;
         let ch = &open.chapters[ch_idx];
         let counted = ch.source_for_counted(place.offset);
-        let source = place.source.filter(|_| ch.is_shared());
+        let mut source = place.source.filter(|_| ch.is_shared());
+        // Lazy relocation: if this place was accepted from sync without opening the book,
+        // verify encoding and relocate against its synced excerpt now that the book is open.
+        if let Some(src_val) = source
+            && ch.spine_idx == spine
+            && let (Some(epub), Some(href)) = (&open.epub, &ch.spine_href)
+            && let Some(synced) =
+                hanstat::android_lan_core::revisions::Revisions::load().pending_relocate(&id)
+            && let Some(proof) = &synced.passage
+        {
+            let opt_key = hanstat::android_lan_core::revisions::options_key(input_opts);
+            let enc_matches = epub.text_encoding.map(str::to_owned) == proof.encoding;
+            let tree = tree::build(epub, href, &mut SheetCache::default());
+            let relocated = if enc_matches {
+                tree.relocate(src_val, &proof.excerpt)
+            } else {
+                None
+            };
+            match relocated {
+                Some(new_src) => {
+                    source = Some(new_src);
+                    let new_offset = ch.counted_before(new_src) as usize;
+                    let fresh_passage = hanstat_sync::lan::Passage {
+                        encoding: epub.text_encoding.map(str::to_owned),
+                        chapter: epub
+                            .toc
+                            .iter()
+                            .find(|entry| entry.spine == spine)
+                            .map_or_else(
+                                || format!("Chapter {}", spine + 1),
+                                |entry| entry.label.chars().take(250).collect(),
+                            ),
+                        excerpt: tree.source_excerpt(new_src).unwrap_or_default(),
+                    };
+                    let _ = hanstat::android_lan_core::revisions::Revisions::update(|r| {
+                        r.finish_relocate(
+                            &id,
+                            &synced.revision,
+                            new_src,
+                            new_offset,
+                            Some(fresh_passage),
+                            opt_key,
+                        );
+                    });
+                }
+                None => {
+                    let safe_src = if enc_matches {
+                        src_val.min(ch.source_len)
+                    } else {
+                        0
+                    };
+                    source = Some(safe_src);
+                    let safe_offset = ch.counted_before(safe_src) as usize;
+                    let _ = hanstat::android_lan_core::revisions::Revisions::update(|r| {
+                        r.finish_relocate(
+                            &id,
+                            &synced.revision,
+                            safe_src,
+                            safe_offset,
+                            None,
+                            opt_key,
+                        );
+                    });
+                    if !enc_matches {
+                        open.relocate_warning = Some(
+                            "The synced position used a different text encoding. Match this book’s reading options if needed."
+                                .to_owned(),
+                        );
+                    }
+                }
+            }
+        }
         let earlier = !place.exact && place.offset > 0 && ch.spine_idx == spine;
         // A place from another device has a right source position.
         let earlier = earlier
@@ -4294,6 +4369,7 @@ pub(crate) mod tests {
             images: Arc::new(HashMap::new()),
             image_lru: std::collections::VecDeque::new(),
             script: Default::default(),
+            relocate_warning: None,
         };
         assert_eq!(open.active_toc_index(10), Some(2));
         assert_eq!(open.active_toc_index(12), Some(2));

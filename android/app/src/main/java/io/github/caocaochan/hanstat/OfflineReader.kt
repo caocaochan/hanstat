@@ -42,7 +42,8 @@ internal fun OfflineReader(
     cachedSession: (ImportedBook) -> NativeBookSession?,
     openSession: (ImportedBook) -> NativeBookSession,
     onBack: () -> Unit,
-    onSave: (SourcePosition, Int, Long, Boolean) -> Unit,
+    onSave: (SourcePosition, Int, Long, Boolean, LanPassage?) -> Unit,
+    onRelocated: (ImportedPlace, NativeBookSession.RelocatedPlace) -> Unit = { _, _ -> },
     read: @Composable (
         NativeBookSession, ReaderPosition, (ReaderPosition) -> Unit, (SourcePosition, Int, Boolean) -> Unit,
         ReaderDisplay, (ReaderDisplay) -> Unit,
@@ -51,19 +52,34 @@ internal fun OfflineReader(
     val context = LocalContext.current.applicationContext
     val display = remember(context, book.id) { ReaderDisplayStore(context, book.id) }
     var attempt by remember(book) { mutableIntStateOf(0) }
+    var pendingRelocationNotice by remember(book, attempt) {
+        mutableStateOf<Pair<ImportedPlace, NativeBookSession.RelocatedPlace>?>(null)
+    }
     var opened by remember(book, attempt) {
         val warm = cachedSession(book)?.let { session ->
-            OpenedBook(session, session.resume(place?.position), System.currentTimeMillis(), display.get(defaultVertical))
+            val (start, relocated) = session.resumePlace(book, place)
+            if (relocated != null && place != null) {
+                pendingRelocationNotice = place to relocated
+            }
+            OpenedBook(session, start, System.currentTimeMillis(), display.get(defaultVertical))
         }
         mutableStateOf(warm)
     }
     var error by remember(book, attempt) { mutableStateOf<String?>(null) }
+    LaunchedEffect(pendingRelocationNotice) {
+        val notice = pendingRelocationNotice ?: return@LaunchedEffect
+        pendingRelocationNotice = null
+        onRelocated(notice.first, notice.second)
+    }
     LaunchedEffect(book, attempt) {
         if (opened != null) return@LaunchedEffect
         try {
+            var relocatedResult: NativeBookSession.RelocatedPlace? = null
             opened = withContext(Dispatchers.IO) {
                 val session = openSession(book)
-                val open = OpenedBook(session, session.resume(place?.position), System.currentTimeMillis(), display.get(defaultVertical))
+                val (start, relocated) = session.resumePlace(book, place)
+                relocatedResult = relocated
+                val open = OpenedBook(session, start, System.currentTimeMillis(), display.get(defaultVertical))
                 if (BuildConfig.EREADER_BUILD) {
                     // The reader tells what is wrong with a chapter it cannot read.
                     val chapter = runCatching { FirstPage.read(context, book, session, open.start) }.getOrNull()
@@ -72,6 +88,10 @@ internal fun OfflineReader(
                     }
                 }
                 open
+            }
+            val reloc = relocatedResult
+            if (reloc != null && place != null) {
+                onRelocated(place, reloc)
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -88,7 +108,8 @@ internal fun OfflineReader(
             display.get(defaultVertical)
         }
         read(current.session, position, { position = it }, { anchor, progress, immediate ->
-            onSave(anchor, progress, System.currentTimeMillis(), immediate)
+            val passage = current.session.capturePassage(book, anchor)
+            onSave(anchor, progress, System.currentTimeMillis(), immediate, passage)
         }, activeDisplay, display::save)
     } else {
         // Most books are open before e-ink has shown that they are being opened.

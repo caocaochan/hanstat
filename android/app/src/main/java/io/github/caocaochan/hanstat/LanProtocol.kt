@@ -84,6 +84,8 @@ internal data class LanPlace(
     val updatedAt: Long = 0L,
     /** The last page was on screen; the place is only where that page begins. */
     val finished: Boolean = false,
+    /** Optional book-level progress in basis points (`0..=10_000`). */
+    val progressBps: Int? = null,
 ) {
     fun hasAncestor(rev: String): Boolean = base == rev || history.contains(rev)
 
@@ -96,6 +98,7 @@ internal data class LanPlace(
             if (history.isNotEmpty()) put("history", JSONArray(history))
             if (updatedAt > 0L) put("updated_at", updatedAt)
             if (finished) put("finished", true)
+            if (progressBps != null && progressBps in 0..10_000) put("progress_bps", progressBps)
         }
 }
 
@@ -2054,6 +2057,11 @@ internal fun JSONObject.readLanPlace(): LanPlace {
         history,
         optLong("updated_at", 0L).coerceAtLeast(0L),
         optBoolean("finished"),
+        if (has("progress_bps") && !isNull("progress_bps")) {
+            optInt("progress_bps", -1).takeIf { it in 0..10_000 }
+        } else {
+            null
+        },
     )
 }
 

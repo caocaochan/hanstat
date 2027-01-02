@@ -587,42 +587,173 @@ fn working<T: Send>(
 /// and most positions stay the same. By book, revision and reading options.
 static PASSAGES: Mutex<Option<HashMap<String, Passage>>> = Mutex::new(None);
 
+/// A newly extracted passage to persist in `Revisions`.
+pub struct ExtractedPassage {
+    pub book_id: String,
+    pub revision: String,
+    pub options_key: String,
+    pub passage: Passage,
+}
+
+/// Output of [`resolve_passages_parallel`].
+pub struct ResolvedPassages {
+    pub passages: Vec<Result<Passage, String>>,
+    pub newly_extracted: Vec<ExtractedPassage>,
+}
+
+/// Extract missing `Place.passage` entries using the persisted `Revisions` cache
+/// first, then the in-memory `PASSAGES` cache, and finally a bounded parallel worker
+/// pool (up to 4 threads) for any uncached books. Newly extracted passages are stored
+/// in `PASSAGES` and returned so the caller can persist them into `Revisions`.
+pub fn resolve_passages_parallel(
+    items: &[(String, PathBuf, Place, hanstat::extract::InputOptions)],
+    revisions: &super::revisions::Revisions,
+    progress: Option<&dyn Fn(u64, u64)>,
+) -> ResolvedPassages {
+    type ComputedRow = (usize, String, Result<Passage, String>);
+
+    let mut results: Vec<Option<Result<Passage, String>>> = vec![None; items.len()];
+    let mut misses: Vec<(usize, String, &Path, &Place, hanstat::extract::InputOptions)> =
+        Vec::new();
+    {
+        let mem = PASSAGES.lock().unwrap();
+        for (idx, (id, path, place, input)) in items.iter().enumerate() {
+            let opt_key = super::revisions::options_key(*input);
+            if let Some(p) = revisions.cached_passage(id, &place.revision, &opt_key) {
+                results[idx] = Some(Ok(p));
+                continue;
+            }
+            let mem_key = format!("{id} {} {opt_key}", place.revision);
+            if let Some(p) = mem.as_ref().and_then(|m| m.get(&mem_key).cloned()) {
+                results[idx] = Some(Ok(p));
+                continue;
+            }
+            misses.push((idx, opt_key, path.as_path(), place, *input));
+        }
+    }
+
+    let mut newly_extracted = Vec::new();
+    if !misses.is_empty() {
+        let total = misses.len() as u64;
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(2)
+            .clamp(1, 4)
+            .min(misses.len());
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let done_count = std::sync::atomic::AtomicU64::new(0);
+        let computed: Mutex<Vec<ComputedRow>> = Mutex::new(Vec::with_capacity(misses.len()));
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                let next = &next;
+                let done_count = &done_count;
+                let misses = &misses;
+                let computed = &computed;
+                scope.spawn(move || {
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        if i >= misses.len() {
+                            break;
+                        }
+                        let (idx, ref opt_key, path, place, input) = misses[i];
+                        let res = read_passage(path, place, input).map(|(_, p)| p);
+                        computed.lock().unwrap().push((idx, opt_key.clone(), res));
+                        done_count.fetch_add(1, Ordering::Relaxed);
+                    }
+                });
+            }
+            if let Some(report) = progress {
+                loop {
+                    let d = done_count.load(Ordering::Relaxed);
+                    report(d, total);
+                    if d >= total {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(80));
+                }
+            }
+        });
+        let computed = computed.into_inner().unwrap();
+        let mut kept = PASSAGES.lock().unwrap();
+        let kept = kept.get_or_insert_default();
+        if kept.len() + computed.len() > 50_000 {
+            kept.clear();
+        }
+        for (idx, opt_key, res) in computed {
+            if let Ok(ref p) = res {
+                let (ref id, _, ref place, _) = items[idx];
+                let mem_key = format!("{id} {} {opt_key}", place.revision);
+                kept.insert(mem_key, p.clone());
+                newly_extracted.push(ExtractedPassage {
+                    book_id: id.clone(),
+                    revision: place.revision.clone(),
+                    options_key: opt_key,
+                    passage: p.clone(),
+                });
+            }
+            results[idx] = Some(res);
+        }
+    }
+
+    let passages = results
+        .into_iter()
+        .map(|r| r.unwrap_or_else(|| Err("Position passage missing.".into())))
+        .collect();
+    ResolvedPassages {
+        passages,
+        newly_extracted,
+    }
+}
+
+/// Test/benchmark helper: cold-start `prepare_offers` with an empty in-memory passage cache.
+#[doc(hidden)]
+pub fn prepare_offers_for_bench(local: &[LocalOffer], errors: &mut Vec<String>) -> Vec<Offer> {
+    if let Ok(mut guard) = PASSAGES.lock() {
+        *guard = None;
+    }
+    prepare_offers(local, errors)
+}
+
 /// The offers with their passages. A position that can't be read is left out
 /// and reported: one damaged book doesn't stop the sync.
 fn prepare_offers(local: &[LocalOffer], errors: &mut Vec<String>) -> Vec<Offer> {
     let settings = hanstat::settings::Settings::load();
-    let mut offers = Vec::with_capacity(local.len());
-    for book in local {
-        let mut offer = book.offer.clone();
-        if let Some(place) = &mut offer.place {
-            let input = settings.inputs_for(&book.path, Some(&offer.id));
-            let key = format!("{} {} {input:?}", offer.id, place.revision);
-            let known = PASSAGES
-                .lock()
-                .unwrap()
-                .as_ref()
-                .and_then(|m| m.get(&key).cloned());
-            let passage = match known {
-                Some(p) => Ok(p),
-                None => read_passage(&book.path, place, input).map(|(_, p)| p),
-            };
-            match passage {
-                Ok(p) => {
-                    let mut kept = PASSAGES.lock().unwrap();
-                    let kept = kept.get_or_insert_default();
-                    if kept.len() > 50_000 {
-                        kept.clear();
-                    }
-                    kept.insert(key, p.clone());
+    let revisions = super::revisions::Revisions::load();
+    let mut offers: Vec<Offer> = local.iter().map(|b| b.offer.clone()).collect();
+    let mut need_indices = Vec::new();
+    let mut items = Vec::new();
+    for (idx, book) in local.iter().enumerate() {
+        if let Some(place) = &book.offer.place {
+            let input = settings.inputs_for(&book.path, Some(&book.offer.id));
+            need_indices.push(idx);
+            items.push((
+                book.offer.id.clone(),
+                book.path.clone(),
+                place.clone(),
+                input,
+            ));
+        }
+    }
+    let resolved = resolve_passages_parallel(&items, &revisions, None);
+    for (idx, res) in need_indices.into_iter().zip(resolved.passages) {
+        match res {
+            Ok(p) => {
+                if let Some(place) = &mut offers[idx].place {
                     place.passage = Some(p);
                 }
-                Err(e) => {
-                    errors.push(format!("{}: {e}", offer.title));
-                    offer.place = None;
-                }
+            }
+            Err(e) => {
+                errors.push(format!("{}: {e}", offers[idx].title));
+                offers[idx].place = None;
             }
         }
-        offers.push(offer);
+    }
+    if !resolved.newly_extracted.is_empty() {
+        let _ = super::revisions::Revisions::update(|disk| {
+            for ext in resolved.newly_extracted {
+                disk.cache_passage(&ext.book_id, &ext.revision, ext.options_key, ext.passage);
+            }
+        });
     }
     offers
 }
@@ -1153,18 +1284,16 @@ fn run_exchange(
         if let Some(items) = offer.saved_items.as_ref().filter(|_| pick.saved_items) {
             saved_items.insert(offer.id.clone(), items.clone());
         }
-        if let Some(place) = offer.place.as_ref().filter(|_| pick.place) {
-            match shelf
-                .get(&offer.id)
-                .ok_or_else(|| "Import the matched book before syncing its position.".to_owned())
-                .and_then(|path| {
-                    read_position(path, &offer.id, place, received_options)
-                        .map(|(offset, _)| offset)
-                }) {
-                Ok(offset) => {
-                    positions.insert(offer.id.clone(), offset);
-                }
-                Err(error) => errors.push(format!("{}: {error}", offer.title)),
+        if offer.place.as_ref().filter(|_| pick.place).is_some() {
+            if shelf.contains_key(&offer.id) {
+                // Deferred relocation: accept immediately without opening the book on disk;
+                // `tree.relocate()` runs when the user opens the book.
+                positions.insert(offer.id.clone(), 0);
+            } else {
+                errors.push(format!(
+                    "{}: Import the matched book before syncing its position.",
+                    offer.title
+                ));
             }
         }
     }
@@ -1674,6 +1803,14 @@ pub fn read_position(
             language: options.language,
         })
         .unwrap_or_else(|| hanstat::settings::Settings::load().inputs_for(path, Some(id)));
+    read_passage(path, place, input)
+}
+
+pub fn read_position_with_input(
+    path: &Path,
+    place: &Place,
+    input: hanstat::extract::InputOptions,
+) -> Result<(usize, Passage), String> {
     read_passage(path, place, input)
 }
 
@@ -2311,6 +2448,7 @@ mod tests {
                 history: Vec::new(),
                 updated_at: 0,
                 finished: false,
+                progress_bps: None,
             }),
             options: None,
             shelf: Some(ShelfMeta {
@@ -2444,6 +2582,7 @@ mod tests {
                         history: Vec::new(),
                         updated_at: 0,
                         finished: false,
+                        progress_bps: None,
                     }),
                     options: None,
                     shelf: Some(ShelfMeta {

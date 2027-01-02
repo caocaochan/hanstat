@@ -998,3 +998,470 @@ fn synced_settings_apply_to_global_while_book_preset_is_active() {
     assert!(!live_prefs.bottom_bar.goal_bar);
     assert!(!live_prefs.show_ruby);
 }
+
+#[test]
+fn lazy_relocate_on_open_adjusts_shifted_source_and_warns_on_encoding_mismatch() {
+    use hanstat_reading_core::position::BookPosition;
+    use sha2::{Digest, Sha256};
+
+    let dir = tempfile::tempdir().unwrap();
+    let txt = "第一章 渡口\n\n江面起雾时，渡口就只剩下那盏灯了。少年背着行囊走过青石板路，听见远处传来更夫敲梆子的声音。\n";
+    let path = dir.path().join("reloc_test.txt");
+    std::fs::write(&path, txt.as_bytes()).unwrap();
+    let book_id = hanstat::android_lan_core::transport::hex(&Sha256::digest(txt.as_bytes()));
+    let rev = hanstat::android_lan_core::transport::hex(&Sha256::digest(b"rev-lazy-reloc-1"));
+
+    // Extract true passage at source=20, then accept a slightly shifted source=12 (simulating
+    // cross-version DOM drift) without opening the book during sync.
+    let probe = lan::Place {
+        locator: BookPosition {
+            spine: 0,
+            source: 20,
+        },
+        revision: rev.clone(),
+        base: None,
+        passage: None,
+        history: Vec::new(),
+        updated_at: 1_760_000_000_000,
+        finished: false,
+        progress_bps: Some(4_200),
+    };
+    let (_, true_passage) =
+        hanstat::android_lan_core::transport::read_position(&path, &book_id, &probe, None).unwrap();
+
+    let shifted_incoming = lan::Place {
+        locator: BookPosition {
+            spine: 0,
+            source: 12,
+        },
+        passage: Some(true_passage.clone()),
+        ..probe.clone()
+    };
+    let opt_key = hanstat::android_lan_core::revisions::options_key(Default::default());
+    Revisions::update(|r| {
+        r.accept_deferred(&book_id, shifted_incoming, opt_key.clone())
+            .unwrap();
+    })
+    .unwrap();
+    assert!(Revisions::load().pending_relocate(&book_id).is_some());
+
+    // Opening the book triggers lazy relocation and snaps back to exact source=20.
+    let (open, _) =
+        crate::store::load_open_book_blocking(&path, Some(&book_id), None, false).unwrap();
+    assert_eq!(open.pending_place, Some(20));
+    assert!(open.relocate_warning.is_none());
+    assert!(Revisions::load().pending_relocate(&book_id).is_none());
+    assert_eq!(reading_stats::left_at(&book_id).unwrap().source, Some(20));
+
+    // Encoding mismatch on TXT surfaces a non-blocking warning and resets safely to chapter start.
+    let mismatch_rev =
+        hanstat::android_lan_core::transport::hex(&Sha256::digest(b"rev-lazy-mismatch"));
+    let mismatched = lan::Place {
+        locator: BookPosition {
+            spine: 0,
+            source: 20,
+        },
+        revision: mismatch_rev,
+        base: None,
+        passage: Some(lan::Passage {
+            encoding: Some("GB18030".into()),
+            ..true_passage
+        }),
+        history: Vec::new(),
+        updated_at: 1_760_000_010_000,
+        finished: false,
+        progress_bps: Some(4_200),
+    };
+    Revisions::update(|r| {
+        r.accept_deferred(&book_id, mismatched, opt_key).unwrap();
+    })
+    .unwrap();
+    let (open2, _) =
+        crate::store::load_open_book_blocking(&path, Some(&book_id), None, false).unwrap();
+    assert_eq!(open2.pending_place, Some(0));
+    assert!(open2.relocate_warning.is_some());
+    assert!(Revisions::load().pending_relocate(&book_id).is_none());
+}
+
+#[test]
+#[ignore]
+fn bench_position_sync_scenarios() {
+    use hanstat::dict::dropbox_client::{Client, Host};
+    use hanstat_dict::testing::FakeDropbox;
+    use hanstat_reading_core::position::BookPosition;
+    use sha2::{Digest, Sha256};
+    use std::io::Write as _;
+    use std::time::Instant;
+
+    fn make_epub_bytes(seed: usize, chapters: usize) -> Vec<u8> {
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut cursor);
+            let stored = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            let deflated = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            zw.start_file("mimetype", stored).unwrap();
+            zw.write_all(b"application/epub+zip").unwrap();
+            zw.start_file("META-INF/container.xml", deflated).unwrap();
+            zw.write_all(
+                br#"<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>"#,
+            )
+            .unwrap();
+            zw.start_file("OEBPS/style.css", deflated).unwrap();
+            zw.write_all(
+                b"body { line-height: 1.8; margin: 1em; } p { text-indent: 2em; margin: 0 0 0.5em; } h2 { text-align: center; font-weight: bold; } .note { display: none; }",
+            )
+            .unwrap();
+
+            let mut manifest = String::from(
+                "<item id=\"nav\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav\"/>\n\
+                 <item id=\"css\" href=\"style.css\" media-type=\"text/css\"/>\n",
+            );
+            let mut spine = String::new();
+            let mut nav = String::from(
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?><html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\"><head><title>TOC</title></head><body><nav epub:type=\"toc\"><ol>\n",
+            );
+            for ch in 0..chapters {
+                let id = format!("ch{ch:03}");
+                let href = format!("ch{ch:03}.xhtml");
+                manifest.push_str(&format!(
+                    "<item id=\"{id}\" href=\"{href}\" media-type=\"application/xhtml+xml\"/>\n"
+                ));
+                spine.push_str(&format!("<itemref idref=\"{id}\"/>\n"));
+                nav.push_str(&format!(
+                    "<li><a href=\"{href}\">第{}章 卷{}故事</a></li>\n",
+                    ch + 1,
+                    seed + 1
+                ));
+                let mut body = format!(
+                    "<?xml version=\"1.0\" encoding=\"utf-8\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>第{}章</title><link rel=\"stylesheet\" href=\"style.css\"/></head><body><h2>第{}章 雾中渡口（册{}）</h2>\n",
+                    ch + 1,
+                    ch + 1,
+                    seed + 1
+                );
+                for p in 0..24 {
+                    body.push_str(&format!(
+                        "<p>第{}册第{}章第{}段：江面起雾的时候，渡口只剩下那盏孤灯在风里轻轻摇晃。少年背着行囊走过青石板路，听见远处传来更夫敲梆子的声音，心里想着明日一早便要乘船南下。</p>\n",
+                        seed + 1,
+                        ch + 1,
+                        p + 1
+                    ));
+                }
+                body.push_str("</body></html>");
+                zw.start_file(format!("OEBPS/{href}"), deflated).unwrap();
+                zw.write_all(body.as_bytes()).unwrap();
+            }
+            nav.push_str("</ol></nav></body></html>");
+            zw.start_file("OEBPS/nav.xhtml", deflated).unwrap();
+            zw.write_all(nav.as_bytes()).unwrap();
+            let opf = format!(
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?><package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\"><metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:title>夜读长篇{}</dc:title><dc:language>zh</dc:language></metadata><manifest>{manifest}</manifest><spine>{spine}</spine></package>",
+                seed + 1
+            );
+            zw.start_file("OEBPS/content.opf", deflated).unwrap();
+            zw.write_all(opf.as_bytes()).unwrap();
+            zw.finish().unwrap();
+        }
+        cursor.into_inner()
+    }
+
+    fn make_txt_bytes(seed: usize, chapters: usize) -> Vec<u8> {
+        let mut s = String::with_capacity(chapters * 20_000);
+        for ch in 0..chapters {
+            s.push_str(&format!("第{}章 夜雨行舟（卷{}）\n\n", ch + 1, seed + 1));
+            for p in 0..55 {
+                s.push_str(&format!(
+                    "    第{}册第{}章第{}段：长安城外的官道上落了整夜细雨，马车碾过湿滑的石板发出低沉的声响。车厢里点着一盏昏黄的油灯，案头摊开着一卷写满批注的旧书，窗外远处山影朦胧，隐约可见古寺飞檐。\n",
+                    seed + 1,
+                    ch + 1,
+                    p + 1
+                ));
+            }
+            s.push('\n');
+        }
+        s.into_bytes()
+    }
+
+    fn hex_sha256(bytes: &[u8]) -> String {
+        hanstat::android_lan_core::transport::hex(&Sha256::digest(bytes))
+    }
+
+    // Build a corpus of 300 realistic books (150 multi-chapter EPUBs + 150 ~2.2 MB Chinese TXT novels)
+    // and pre-extract their true remote Place+Passage once.
+    let corpus_dir = tempfile::tempdir().unwrap();
+    let total_books = 300usize;
+    let mut all_books: Vec<(String, String, PathBuf, BookFormat, lan::Place, lan::Place)> =
+        Vec::with_capacity(total_books);
+    for i in 0..total_books {
+        let is_epub = i % 2 == 0;
+        let (bytes, ext, fmt) = if is_epub {
+            (make_epub_bytes(i, 100), "epub", BookFormat::Epub)
+        } else {
+            (make_txt_bytes(i, 120), "txt", BookFormat::Txt)
+        };
+        let id = hex_sha256(&bytes);
+        let title = format!("测试书_{i:03}");
+        let path = corpus_dir.path().join(format!("book_{i:03}.{ext}"));
+        std::fs::write(&path, &bytes).unwrap();
+        let target_spine = if is_epub { 50u32 } else { 60u32 };
+        let p_old_raw = lan::Place {
+            locator: BookPosition {
+                spine: target_spine - 5,
+                source: 120,
+            },
+            revision: hex_sha256(format!("rev-old-{i}").as_bytes()),
+            base: None,
+            passage: None,
+            history: Vec::new(),
+            updated_at: 1_750_000_000_000 + i as u64 * 1000,
+            finished: false,
+            progress_bps: Some(3_500),
+        };
+        let (_, pass_old) =
+            hanstat::android_lan_core::transport::read_position(&path, &id, &p_old_raw, None)
+                .unwrap();
+        let mut p_old = p_old_raw;
+        p_old.passage = Some(pass_old);
+
+        let p_new_raw = lan::Place {
+            locator: BookPosition {
+                spine: target_spine,
+                source: 240,
+            },
+            revision: hex_sha256(format!("rev-new-{i}").as_bytes()),
+            base: Some(p_old.revision.clone()),
+            passage: None,
+            history: vec![p_old.revision.clone()],
+            updated_at: 1_760_000_000_000 + i as u64 * 1000,
+            finished: false,
+            progress_bps: Some(5_000),
+        };
+        let (_, pass_new) =
+            hanstat::android_lan_core::transport::read_position(&path, &id, &p_new_raw, None)
+                .unwrap();
+        let mut p_new = p_new_raw;
+        p_new.passage = Some(pass_new);
+
+        all_books.push((id, title, path, fmt, p_old, p_new));
+    }
+
+    let make_input = |n: usize| -> DropboxSyncInput {
+        let books: Vec<_> = all_books[..n]
+            .iter()
+            .map(|(id, title, path, _, _, _)| (id.clone(), title.clone(), path.clone()))
+            .collect();
+        let expected_places = books
+            .iter()
+            .map(|(id, _, _)| (id.clone(), reading_stats::left_at(id)))
+            .collect();
+        DropboxSyncInput {
+            books,
+            reader: LanReaderState {
+                layout: ReaderLayoutMode::SinglePage,
+                theme_id: "paper".into(),
+                font_size: 20.0,
+                line_height: 1.7,
+                prefs: crate::reader_state::ReaderPrefs::default(),
+            },
+            known: hanstat::known::Settings::default(),
+            columns: Columns::default(),
+            settings: hanstat::settings::Settings::default(),
+            prefs: PeerSyncPrefs {
+                places: true,
+                progress: 0,
+                book_files: false,
+                audio: false,
+                book_analysis: false,
+                sessions: false,
+                shelf: false,
+                saved_items: false,
+                review_cards: false,
+                review_media: false,
+                dict_bundles: false,
+                custom_fonts: false,
+                vn_backgrounds: false,
+                mascot_sound: false,
+                ..Default::default()
+            },
+            manual: true,
+            active_reader_book_id: None,
+            expected_places,
+            pending_delete_ids: HashSet::new(),
+        }
+    };
+
+    let clear_local_state = || {
+        for (id, _, _, _, _, _) in &all_books {
+            reading_stats::clear_place_if_older(id, u64::MAX);
+        }
+        let _ = Revisions::update(|r| {
+            for (id, _, _, _, _, _) in &all_books {
+                r.forget(id);
+            }
+        });
+    };
+
+    let seed_remote = |fake: &Arc<FakeDropbox>,
+                       dev_id: &str,
+                       name: &str,
+                       updated_at: u64,
+                       n: usize,
+                       use_new: bool| {
+        let mut books_map = BTreeMap::new();
+        for (id, title, path, fmt, p_old, p_new) in &all_books[..n] {
+            books_map.insert(
+                id.clone(),
+                CloudBookState {
+                    id: id.clone(),
+                    title: title.clone(),
+                    filename: path.file_name().unwrap().to_string_lossy().into_owned(),
+                    format: *fmt,
+                    bytes: Some(std::fs::metadata(path).unwrap().len()),
+                    has_cloud_file: false,
+                    place: Some(if use_new {
+                        p_new.clone()
+                    } else {
+                        p_old.clone()
+                    }),
+                    options: None,
+                    shelf: None,
+                    saved_items: Vec::new(),
+                    audio_packs: Vec::new(),
+                    analysis: None,
+                    added_at: 1_740_000_000_000,
+                },
+            );
+        }
+        let state = DeviceCloudState {
+            version: STATE_VERSION,
+            device_id: dev_id.to_owned(),
+            device_name: name.to_owned(),
+            platform: "android".to_owned(),
+            updated_at,
+            books: books_map,
+            ..Default::default()
+        };
+        let bytes = serde_json::to_vec(&state).unwrap();
+        let client = Client::new(Arc::clone(fake) as Arc<dyn Host>, "refresh");
+        client
+            .put(&dropbox::device_state_path(dev_id), &bytes)
+            .unwrap();
+    };
+
+    let mut results = Vec::new();
+    for &n in &[50usize, 150, 300] {
+        // 1. First sync (1 remote device)
+        clear_local_state();
+        let fake = Arc::new(FakeDropbox::default());
+        seed_remote(
+            &fake,
+            "remote-phone-1",
+            "Pixel 8 Pro",
+            1_760_000_000,
+            n,
+            true,
+        );
+        let client = Client::new(Arc::clone(&fake) as Arc<dyn Host>, "refresh");
+        let t0 = Instant::now();
+        let out = sync_dropbox_with(make_input(n), &client, &|_, _, _| {}).unwrap();
+        let first_sync_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        assert!(
+            out.summary.contains(&format!("{n} positions")),
+            "{}",
+            out.summary
+        );
+
+        // 2. Subsequent sync (no changes)
+        let t1 = Instant::now();
+        let out2 = sync_dropbox_with(make_input(n), &client, &|_, _, _| {}).unwrap();
+        let second_sync_ms = t1.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(out2.summary, "Everything is up to date.");
+
+        // 3. Post-sync progress backfill (for any books still missing LeftAt.progress)
+        let missing_progress: Vec<_> = all_books[..n]
+            .iter()
+            .filter_map(|(id, _, path, _, _, _)| {
+                let p = reading_stats::left_at(id)?;
+                p.progress.is_none().then_some((path.clone(), p))
+            })
+            .collect();
+        let missing_count = missing_progress.len();
+        let t_prog = Instant::now();
+        // Only run full backfill on n <= 150 to keep benchmark runtime reasonable; extrapolate or run 50/150 directly
+        let backfill_ms = if n <= 50 {
+            for (path, p) in &missing_progress {
+                let _ = crate::store::compute_place_progress_blocking(path, p);
+            }
+            t_prog.elapsed().as_secs_f64() * 1000.0
+        } else if missing_count == 0 {
+            0.0
+        } else {
+            -1.0
+        };
+
+        // 4. First sync with 2 remote devices (older + newer)
+        clear_local_state();
+        let fake2 = Arc::new(FakeDropbox::default());
+        seed_remote(&fake2, "remote-old", "Old Tablet", 1_750_000_000, n, false);
+        seed_remote(&fake2, "remote-new", "Pixel 8 Pro", 1_760_000_000, n, true);
+        let client2 = Client::new(Arc::clone(&fake2) as Arc<dyn Host>, "refresh");
+        let t2 = Instant::now();
+        let out3 = sync_dropbox_with(make_input(n), &client2, &|_, _, _| {}).unwrap();
+        let two_remote_ms = t2.elapsed().as_secs_f64() * 1000.0;
+        assert!(out3.summary.contains("positions"), "{}", out3.summary);
+
+        // 5. Cold LAN offer preparation (building Offer.place.passage for N books)
+        let lan_offers: Vec<hanstat::android_lan_core::transport::LocalOffer> = all_books[..n]
+            .iter()
+            .map(|(id, title, path, fmt, _, _)| {
+                let place = Revisions::load().get(id);
+                hanstat::android_lan_core::transport::LocalOffer {
+                    offer: lan::Offer {
+                        id: id.clone(),
+                        title: title.clone(),
+                        filename: path.file_name().unwrap().to_string_lossy().into_owned(),
+                        format: *fmt,
+                        bytes: None,
+                        place,
+                        options: None,
+                        shelf: None,
+                        saved_items: None,
+                        audio_files: Vec::new(),
+                        analysis: None,
+                        added_at: 0,
+                    },
+                    path: path.clone(),
+                    audio_paths: BTreeMap::new(),
+                    analysis_path: None,
+                }
+            })
+            .collect();
+        let mut lan_errors = Vec::new();
+        let t3 = Instant::now();
+        let prepared = hanstat::android_lan_core::transport::prepare_offers_for_bench(
+            &lan_offers,
+            &mut lan_errors,
+        );
+        let lan_prepare_ms = t3.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(prepared.len(), n);
+
+        results.push(serde_json::json!({
+            "books": n,
+            "first_sync_ms": first_sync_ms,
+            "second_sync_ms": second_sync_ms,
+            "two_remote_first_sync_ms": two_remote_ms,
+            "lan_prepare_ms": lan_prepare_ms,
+            "missing_progress_count": missing_count,
+            "backfill_progress_ms": backfill_ms,
+        }));
+    }
+
+    println!(
+        "BENCH_JSON={}",
+        serde_json::to_string_pretty(&results).unwrap()
+    );
+}

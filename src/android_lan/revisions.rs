@@ -21,6 +21,34 @@ fn lock() -> std::sync::MutexGuard<'static, ()> {
 struct RecordedPlace {
     saved: u64,
     place: Place,
+    /// Options fingerprint (`options_key`) for which `place.passage` is valid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    passage_options: Option<String>,
+    /// True when accepted from sync without opening the book yet; relocated on first open.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pending_relocate: bool,
+}
+
+/// Canonical cache key for the `InputOptions` that affect chapter text/passage extraction.
+pub fn options_key(input: hanstat::extract::InputOptions) -> String {
+    format!("{:?}/{:?}", input.encoding, input.language)
+}
+
+fn progress_to_bps(progress: Option<f32>) -> Option<u16> {
+    progress
+        .filter(|p| p.is_finite())
+        .map(|p| (p.clamp(0.0, 1.0) * 10_000.0).round() as u16)
+}
+
+fn progress_from_place(place: &Place) -> Option<f32> {
+    if place.finished {
+        Some(1.0)
+    } else {
+        place
+            .progress_bps
+            .filter(|&bps| bps <= 10_000)
+            .map(|bps| (f32::from(bps) / 10_000.0).clamp(0.0, 1.0))
+    }
 }
 
 /// Revisions are created locally and retained when an incoming place is
@@ -71,6 +99,7 @@ impl Revisions {
             source: local.source?,
         };
         let finished = local.is_finished();
+        let progress_bps = progress_to_bps(local.progress);
         let previous = self.records.get(id);
         if let Some(record) =
             previous.filter(|r| r.saved == local.saved && r.place.locator == locator)
@@ -80,6 +109,9 @@ impl Revisions {
                 place.updated_at = local.saved_ms_eff();
             }
             place.finished = finished;
+            if progress_bps.is_some() {
+                place.progress_bps = progress_bps;
+            }
             return Some(place);
         }
         let mut random = [0; 32];
@@ -99,6 +131,7 @@ impl Revisions {
             history,
             updated_at: local.saved_ms_eff(),
             finished,
+            progress_bps,
         };
         self.record(id, local, place.clone());
         Some(place)
@@ -106,6 +139,68 @@ impl Revisions {
 
     pub fn forget(&mut self, id: &str) -> bool {
         self.records.remove(id).is_some()
+    }
+
+    /// Return the persisted `Passage` if `revision` and `options_key` match.
+    pub fn cached_passage(
+        &self,
+        id: &str,
+        revision: &str,
+        options_key: &str,
+    ) -> Option<hanstat_sync::lan::Passage> {
+        let rec = self.records.get(id)?;
+        if rec.place.revision != revision {
+            return None;
+        }
+        if rec.passage_options.as_deref() != Some(options_key) {
+            return None;
+        }
+        rec.place.passage.clone()
+    }
+
+    /// Persist a freshly extracted or read-time captured `Passage` for `revision`.
+    pub fn cache_passage(
+        &mut self,
+        id: &str,
+        revision: &str,
+        options_key: String,
+        passage: hanstat_sync::lan::Passage,
+    ) {
+        if let Some(rec) = self.records.get_mut(id)
+            && rec.place.revision == revision
+        {
+            rec.place.passage = Some(passage);
+            rec.passage_options = Some(options_key);
+        }
+    }
+
+    /// Accept an incoming place without opening the book on disk (lazy relocation
+    /// runs the first time the user opens the book). Caller flushes `reading_stats::save()`
+    /// once after a batch.
+    pub fn accept_deferred(
+        &mut self,
+        id: &str,
+        incoming: Place,
+        options_key: String,
+    ) -> Result<(), String> {
+        let locator = incoming.locator;
+        if let Some(error) = reading_stats::problem() {
+            return Err(error);
+        }
+        reading_stats::receive_left_at(
+            id,
+            locator.spine as usize,
+            0,
+            Some(locator.source),
+            progress_from_place(&incoming),
+            incoming.updated_at,
+        );
+        let saved = reading_stats::left_at(id).ok_or("Could not save reading position.")?;
+        let mut incoming = incoming;
+        let has_passage = incoming.passage.is_some();
+        incoming.accept_incoming(saved.saved_ms_eff());
+        self.record_full(id, saved, incoming, Some(options_key), has_passage);
+        Ok(())
     }
 
     pub fn accept(&mut self, id: &str, incoming: Place, offset: usize) -> Result<(), String> {
@@ -118,7 +213,7 @@ impl Revisions {
             locator.spine as usize,
             offset,
             Some(locator.source),
-            incoming.finished.then_some(1.0),
+            progress_from_place(&incoming),
             incoming.updated_at,
         );
         reading_stats::save()?;
@@ -127,6 +222,19 @@ impl Revisions {
         incoming.accept_incoming(saved.saved_ms_eff());
         self.record(id, saved, incoming);
         Ok(())
+    }
+
+    /// Keep the revision of a place that [`Self::accept_deferred`] applied earlier,
+    /// on another copy, unless the reader has moved on since.
+    pub fn keep_accepted_deferred(&mut self, id: &str, mut incoming: Place, options_key: String) {
+        if let Some(now) = reading_stats::left_at(id)
+            && now.spine == incoming.locator.spine
+            && now.source == Some(incoming.locator.source)
+        {
+            let has_passage = incoming.passage.is_some();
+            incoming.accept_incoming(now.saved_ms_eff());
+            self.record_full(id, now, incoming, Some(options_key), has_passage);
+        }
     }
 
     /// Keep the revision of a place that [`Self::accept`] applied earlier, on
@@ -140,6 +248,54 @@ impl Revisions {
             incoming.accept_incoming(now.saved_ms_eff());
             self.record(id, now, incoming);
         }
+    }
+
+    /// Return the stored `Place` if this book was synced lazily and still needs
+    /// `tree.relocate()` verification on first open.
+    pub fn pending_relocate(&self, id: &str) -> Option<Place> {
+        let rec = self.records.get(id)?;
+        (rec.pending_relocate && rec.place.passage.is_some()).then(|| rec.place.clone())
+    }
+
+    /// Clear `pending_relocate` after opening the book and relocating its `source`.
+    pub fn finish_relocate(
+        &mut self,
+        id: &str,
+        revision: &str,
+        new_source: u32,
+        new_offset: usize,
+        passage: Option<hanstat_sync::lan::Passage>,
+        options_key: String,
+    ) {
+        let Some(rec) = self.records.get_mut(id) else {
+            return;
+        };
+        if rec.place.revision != revision {
+            return;
+        }
+        rec.pending_relocate = false;
+        rec.passage_options = passage.as_ref().map(|_| options_key);
+        if let Some(p) = passage {
+            rec.place.passage = Some(p);
+        }
+        if let Some(now) = reading_stats::left_at(id)
+            && now.spine == rec.place.locator.spine
+            && (now.source != Some(new_source) || now.offset as usize != new_offset)
+        {
+            reading_stats::receive_left_at(
+                id,
+                now.spine as usize,
+                new_offset,
+                Some(new_source),
+                now.progress,
+                now.saved_ms_eff(),
+            );
+            let _ = reading_stats::save();
+            if let Some(updated) = reading_stats::left_at(id) {
+                rec.saved = updated.saved;
+            }
+        }
+        rec.place.locator.source = new_source;
     }
 
     pub fn acknowledge(&mut self, id: &str, revision: &str) {
@@ -176,11 +332,24 @@ impl Revisions {
     }
 
     fn record(&mut self, id: &str, local: LeftAt, place: Place) {
+        self.record_full(id, local, place, None, false);
+    }
+
+    fn record_full(
+        &mut self,
+        id: &str,
+        local: LeftAt,
+        place: Place,
+        passage_options: Option<String>,
+        pending_relocate: bool,
+    ) {
         self.records.insert(
             id.to_owned(),
             RecordedPlace {
                 saved: local.saved,
                 place,
+                passage_options,
+                pending_relocate,
             },
         );
     }
@@ -189,7 +358,7 @@ impl Revisions {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hanstat_sync::lan::{PlaceChange, compare_places};
+    use hanstat_sync::lan::{Passage, PlaceChange, compare_places};
 
     #[test]
     fn adopt_base_resolves_position_conflict_in_desktops_favor() {
@@ -207,6 +376,7 @@ mod tests {
             history: Vec::new(),
             updated_at: 0,
             finished: false,
+            progress_bps: None,
         };
         let phone_place = Place {
             locator: BookPosition {
@@ -219,6 +389,7 @@ mod tests {
             history: Vec::new(),
             updated_at: 0,
             finished: false,
+            progress_bps: None,
         };
         // Initially both devices conflict.
         assert_eq!(
@@ -237,6 +408,8 @@ mod tests {
                 RecordedPlace {
                     saved: 100,
                     place: desktop_place,
+                    passage_options: None,
+                    pending_relocate: false,
                 },
             )]),
         };
@@ -253,5 +426,64 @@ mod tests {
             compare_places(Some(updated), &phone_place),
             PlaceChange::Older
         );
+    }
+
+    #[test]
+    fn deferred_accept_preserves_passage_and_progress_until_relocated() {
+        let book_id = "cd".repeat(32);
+        let rev = "33".repeat(32);
+        let passage = Passage {
+            encoding: Some("UTF-8".into()),
+            chapter: "Chapter 3".into(),
+            excerpt: "江面起雾时，渡口就只剩下那盏灯了。".into(),
+        };
+        let incoming = Place {
+            locator: BookPosition {
+                spine: 2,
+                source: 42,
+            },
+            revision: rev.clone(),
+            base: None,
+            passage: Some(passage.clone()),
+            history: Vec::new(),
+            updated_at: 1_760_000_000_000,
+            finished: false,
+            progress_bps: Some(3_450),
+        };
+        let opt_key = options_key(hanstat::extract::InputOptions::default());
+        let mut revs = Revisions {
+            path: PathBuf::new(),
+            records: BTreeMap::new(),
+        };
+        revs.accept_deferred(&book_id, incoming, opt_key.clone())
+            .unwrap();
+
+        let left = reading_stats::left_at(&book_id).unwrap();
+        assert_eq!(left.spine, 2);
+        assert_eq!(left.source, Some(42));
+        assert!((left.progress.unwrap() - 0.345).abs() < 0.001);
+
+        // Cached passage hits immediately for matching options, misses for changed options.
+        assert_eq!(
+            revs.cached_passage(&book_id, &rev, &opt_key),
+            Some(passage.clone())
+        );
+        assert_eq!(revs.cached_passage(&book_id, &rev, "other/opts"), None);
+        assert!(revs.pending_relocate(&book_id).is_some());
+
+        // Finishing lazy relocation updates source and clears pending_relocate.
+        revs.finish_relocate(
+            &book_id,
+            &rev,
+            48,
+            30,
+            Some(passage.clone()),
+            opt_key.clone(),
+        );
+        assert!(revs.pending_relocate(&book_id).is_none());
+        let left_after = reading_stats::left_at(&book_id).unwrap();
+        assert_eq!(left_after.source, Some(48));
+        assert_eq!(left_after.offset, 30);
+        assert_eq!(revs.cached_passage(&book_id, &rev, &opt_key), Some(passage));
     }
 }

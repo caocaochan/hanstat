@@ -1784,11 +1784,13 @@ pub(super) fn apply_lan_transfer(
 
     // On the file as it is now: the reader or Dropbox may have changed it
     // since this sync began.
+    let mut new_left_places: Vec<lan::LeftPlace> = Vec::new();
     let saved = Revisions::update(|revs| {
         for id in &forgotten {
             revs.forget(id);
         }
-        for (id, mut place, offset) in accepted {
+        let mut any_accepted = false;
+        for (id, mut place, _offset) in accepted {
             let here = revs.get(&id);
             let title = proposal_upload.iter().find(|o| o.id == id);
             let title = title.map_or("", |o| o.title.as_str());
@@ -1802,13 +1804,26 @@ pub(super) fn apply_lan_transfer(
                 place.updated_at = place.updated_at.max(here.updated_at);
                 lan::Place::push_history(&mut place.history, &here.revision);
             }
-            match revs.accept(&id, place, offset) {
-                Ok(()) => desktop.places.push(id),
+            let input_opts = store
+                .settings
+                .book_inputs
+                .get(&id)
+                .copied()
+                .unwrap_or_default();
+            let opt_key = hanstat::android_lan_core::revisions::options_key(input_opts);
+            match revs.accept_deferred(&id, place, opt_key) {
+                Ok(()) => {
+                    desktop.places.push(id);
+                    any_accepted = true;
+                }
                 Err(e) => desktop.errors.push(e),
             }
             if let Some(left) = left {
-                update_left_places(|places| places.add(left));
+                new_left_places.push(left);
             }
+        }
+        if any_accepted && let Err(e) = reading_stats::save() {
+            desktop.errors.push(e);
         }
         for id in &phone.places {
             if plan
@@ -1824,6 +1839,13 @@ pub(super) fn apply_lan_transfer(
             }
         }
     });
+    if !new_left_places.is_empty() {
+        update_left_places(|places| {
+            for left in new_left_places {
+                places.add(left);
+            }
+        });
+    }
     if let Err(e) = saved {
         desktop.places.clear();
         desktop

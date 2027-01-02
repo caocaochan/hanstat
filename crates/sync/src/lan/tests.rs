@@ -456,6 +456,7 @@ fn compare_places_handles_backward_and_conflicts() {
         history: Vec::new(),
         updated_at: 0,
         finished: false,
+        progress_bps: None,
     };
     // Peer intentionally moved backward from our synced revision: must apply, not conflict.
     let backward = Place {
@@ -469,6 +470,7 @@ fn compare_places_handles_backward_and_conflicts() {
         history: vec![base_rev.clone()],
         updated_at: 0,
         finished: false,
+        progress_bps: None,
     };
     assert_eq!(compare_places(Some(&local), &backward), PlaceChange::Apply);
 
@@ -485,6 +487,7 @@ fn compare_places_handles_backward_and_conflicts() {
         history: vec![base_rev.clone(), next_rev],
         updated_at: 0,
         finished: false,
+        progress_bps: None,
     };
     assert_eq!(
         compare_places(Some(&local), &multi_step),
@@ -507,6 +510,7 @@ fn compare_places_handles_backward_and_conflicts() {
         history: Vec::new(),
         updated_at: 0,
         finished: false,
+        progress_bps: None,
     };
     assert_eq!(
         compare_places(Some(&local), &divergent),
@@ -524,6 +528,7 @@ fn the_later_of_two_places_read_apart_wins_on_both_devices() {
         history: Vec::new(),
         updated_at,
         finished: false,
+        progress_bps: None,
     };
     let (phone, desk) = (place('1', 3, 500, 1_000), place('2', 9, 20, 2_000));
     assert_eq!(compare_places(Some(&phone), &desk), PlaceChange::Apply);
@@ -624,6 +629,7 @@ fn the_end_of_a_book_counts_on_the_other_device() {
         history: Vec::new(),
         updated_at: 0,
         finished,
+        progress_bps: None,
     };
     let (at_end, before) = (place(true), place(false));
     assert_eq!(compare_places(Some(&before), &at_end), PlaceChange::Apply);
@@ -633,7 +639,50 @@ fn the_end_of_a_book_counts_on_the_other_device() {
     // Older versions say nothing of it and are sent nothing new before the end.
     let json = serde_json::to_string(&before).unwrap();
     assert!(!json.contains("finished"));
+    assert!(!json.contains("progress_bps"));
     assert_eq!(serde_json::from_str::<Place>(&json).unwrap(), before);
+}
+
+#[test]
+fn reduce_remote_places_picks_single_winner_across_multiple_devices() {
+    let mk = |rev: char, base: Option<char>, spine: u32, updated_at: u64| Place {
+        locator: BookPosition { spine, source: 10 },
+        revision: id(rev),
+        base: base.map(id),
+        passage: None,
+        history: base.into_iter().map(id).collect(),
+        updated_at,
+        finished: false,
+        progress_bps: Some((spine * 1000) as u16),
+    };
+    let older = mk('1', None, 2, 1_000);
+    let newer = mk('2', Some('1'), 5, 2_000);
+    let stale = mk('0', None, 1, 500);
+
+    // New device with no local place receives 3 remotes -> picks only `newer`.
+    let reduced = reduce_remote_places(
+        None,
+        false,
+        0,
+        [("old", &older), ("new", &newer), ("stale", &stale)],
+    );
+    assert_eq!(
+        reduced.winner.map(|(d, p)| (d, p.locator.spine)),
+        Some(("new", 5))
+    );
+    assert!(reduced.conflicts.is_empty());
+
+    // Reset watermark newer than `older` ignores `older` and still applies `newer`.
+    let reduced = reduce_remote_places(None, false, 1_500, [("old", &older), ("new", &newer)]);
+    assert_eq!(reduced.winner.map(|(d, _)| d), Some("new"));
+
+    // Untimestamped conflict with local stays reported unless superseded by a descendant.
+    let local = mk('a', None, 3, 0);
+    let untimed = mk('b', None, 4, 0);
+    let reduced = reduce_remote_places(Some(&local), false, 0, [("other", &untimed)]);
+    assert!(reduced.winner.is_none());
+    assert_eq!(reduced.conflicts.len(), 1);
+    assert_eq!(reduced.conflicts[0].0, "other");
 }
 
 #[test]
@@ -822,7 +871,11 @@ fn persistent_tracker_and_custom_columns_validate() {
     assert!(validate_settings(&too_large).is_err());
     sanitize_settings(&mut too_large);
     assert_eq!(
-        too_large.tracker.as_ref().unwrap().session_merge_gap_minutes,
+        too_large
+            .tracker
+            .as_ref()
+            .unwrap()
+            .session_merge_gap_minutes,
         Some(120)
     );
 }

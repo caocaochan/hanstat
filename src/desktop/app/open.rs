@@ -233,11 +233,15 @@ impl YeduApp {
                 }
                 let (book_res, word_counts, chinese_cutter, rid) = loaded;
                 match book_res {
-                    Ok((open, cover)) => {
+                    Ok((mut open, cover)) => {
                         let ch_idx = open.current_chapter;
                         let open_lang_slot = open.lang;
+                        let relocate_warning = open.relocate_warning.take();
                         crate::reader_state::set_active_chinese_cutter(chinese_cutter);
                         app.store.install_open_book(open, cover);
+                        if let Some(warn) = relocate_warning {
+                            app.push_toast(warn, cx);
+                        }
                         app.apply_layout_for_open_book();
                         app.restore_reader_script(cx);
                         app.sync_tts_slot_for_book(open_lang_slot, cx);

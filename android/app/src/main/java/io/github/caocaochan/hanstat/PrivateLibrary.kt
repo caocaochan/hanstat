@@ -189,8 +189,21 @@ internal data class ImportedPlace(
     val revision: String,
     val base: String?,
     val history: List<String> = emptyList(),
+    /** Persisted passage excerpt for zero-open sync export and lazy relocation. */
+    val passage: LanPassage? = null,
+    /** True when accepted lazily from sync without opening the book yet; relocated on first open. */
+    val pendingRelocate: Boolean = false,
 ) {
-    val portable get() = LanPlace(position, revision, base, history = history, updatedAt = openedAt, finished = progress >= 100)
+    val portable get() = LanPlace(
+        position = position,
+        revision = revision,
+        base = base,
+        passage = passage,
+        history = history,
+        updatedAt = openedAt,
+        finished = progress >= 100,
+        progressBps = progress.coerceIn(0, 100) * 100,
+    )
 
     /** The first page, where a book is that was only looked at. */
     private val isStart get() = position.spine == 0u && position.source == 0u
@@ -216,6 +229,7 @@ internal class PrivateLibrary(context: Context) {
     private val root = File(context.filesDir, "books")
     private val scratchRoot = File(context.cacheDir, "quick-read")
     private val places = context.getSharedPreferences("book_places", Context.MODE_PRIVATE)
+    private val passages = context.getSharedPreferences("book_place_passages", Context.MODE_PRIVATE)
     private val resolver = context.contentResolver
     private val idPattern = Regex("[0-9a-f]{64}")
 
@@ -237,7 +251,32 @@ internal class PrivateLibrary(context: Context) {
             ?.filter(idPattern::matches)
             ?.takeLast(MaxLanPlaceHistory)
             .orEmpty()
-        return ImportedPlace(SourcePosition(spine, source), progress, opened, revision, base, history)
+        val (passage, pendingRelocate) = readStoredPassage(book.positionKey, revision)
+        return ImportedPlace(SourcePosition(spine, source), progress, opened, revision, base, history, passage, pendingRelocate)
+    }
+
+    private fun readStoredPassage(positionKey: String, expectedRevision: String): Pair<LanPassage?, Boolean> {
+        val raw = passages.getString(positionKey, null) ?: return null to false
+        return runCatching {
+            val obj = JSONObject(raw)
+            if (obj.optString("rev") != expectedRevision) return@runCatching null to false
+            val encoding = if (obj.isNull("enc") || !obj.has("enc")) null else obj.optString("enc").takeIf { it.isNotEmpty() }
+            val chapter = obj.optString("ch", "")
+            val excerpt = obj.optString("ex", "")
+            val reloc = obj.optBoolean("reloc", false)
+            LanPassage(encoding, chapter, excerpt) to reloc
+        }.getOrDefault(null to false)
+    }
+
+    private fun encodeStoredPassage(place: ImportedPlace): String? {
+        val p = place.passage ?: return null
+        return JSONObject()
+            .put("rev", place.revision)
+            .put("enc", p.encoding ?: JSONObject.NULL)
+            .put("ch", p.chapter)
+            .put("ex", p.excerpt)
+            .apply { if (place.pendingRelocate) put("reloc", true) }
+            .toString()
     }
 
     /** As [lastReadBookToResume] finds it on the shelf, from the one record. */
@@ -252,15 +291,37 @@ internal class PrivateLibrary(context: Context) {
         }
 
     fun savePlace(book: ImportedBook, place: ImportedPlace, commit: Boolean = false) {
-        val (spine, source) = place.position
-        val histStr = place.history.takeLast(MaxLanPlaceHistory).joinToString(",")
+        savePlacesBatch(listOf(book to place), commit = commit)
+    }
+
+    /** Persist many updated places in a single SharedPreferences transaction. */
+    fun savePlacesBatch(updates: List<Pair<ImportedBook, ImportedPlace>>, commit: Boolean = false) {
+        if (updates.isEmpty()) return
         places.edit(commit = commit) {
-            putString(book.positionKey, "$spine:$source:${place.progress}:${place.openedAt}:${place.revision}:${place.base.orEmpty()}:$histStr")
+            for ((book, place) in updates) {
+                val (spine, source) = place.position
+                val histStr = place.history.takeLast(MaxLanPlaceHistory).joinToString(",")
+                putString(
+                    book.positionKey,
+                    "$spine:$source:${place.progress}:${place.openedAt}:${place.revision}:${place.base.orEmpty()}:$histStr",
+                )
+            }
+        }
+        passages.edit(commit = commit) {
+            for ((book, place) in updates) {
+                val encoded = encodeStoredPassage(place)
+                if (encoded != null) {
+                    putString(book.positionKey, encoded)
+                } else {
+                    remove(book.positionKey)
+                }
+            }
         }
     }
 
     fun clearPlace(book: ImportedBook, commit: Boolean = false) {
         places.edit(commit = commit) { remove(book.positionKey) }
+        passages.edit(commit = commit) { remove(book.positionKey) }
     }
 
     suspend fun add(pick: PendingImport, options: ImportOptions): ImportedBook =
@@ -380,6 +441,7 @@ internal class PrivateLibrary(context: Context) {
     fun delete(book: ImportedBook) {
         book.directory.deleteRecursively()
         places.edit { remove(book.positionKey) }
+        passages.edit { remove(book.positionKey) }
     }
 
     /** Copies a book file and gives its ID. */

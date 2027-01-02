@@ -136,6 +136,10 @@ pub struct Place {
     /// page begins, and another screen may need more pages from there.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub finished: bool,
+    /// Optional book-level progress in basis points (`0..=10_000`, i.e. `0.00%..=100.00%`).
+    /// Carried so receivers immediately know progress without parsing every chapter after sync.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress_bps: Option<u16>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -251,6 +255,80 @@ pub fn compare_places(local: Option<&Place>, incoming: &Place) -> PlaceChange {
         PlaceChange::Apply
     } else {
         PlaceChange::Older
+    }
+}
+
+/// Result of reducing all remote devices' places for one book in memory before
+/// applying anything locally.
+#[derive(Debug)]
+pub struct ReducedRemotePlaces<'a, D> {
+    /// The single winning remote place to apply locally (if any).
+    pub winner: Option<(D, &'a Place)>,
+    /// Revisions of remote devices already at the same spot (for ack / `note_same`).
+    pub same_revisions: Vec<String>,
+    /// Whether at least one remote device was already at `local`'s exact spot.
+    pub matched_local: bool,
+    /// Unresolved conflicts that remain even against the winning place.
+    pub conflicts: Vec<(D, &'a Place)>,
+}
+
+/// Reduce candidate remote places for one book (sorted oldest-to-newest by remote
+/// snapshot time) into at most one winning `Place` to apply, eliminating redundant
+/// multi-device overwrites during Dropbox sync.
+pub fn reduce_remote_places<'a, D: Eq>(
+    local: Option<&Place>,
+    local_has_unmapped_place: bool,
+    reset_ts: u64,
+    candidates: impl IntoIterator<Item = (D, &'a Place)>,
+) -> ReducedRemotePlaces<'a, D> {
+    let mut effective: Option<Place> = local.cloned();
+    let mut winner: Option<(D, &'a Place)> = None;
+    let mut same_revisions: Vec<String> = Vec::new();
+    let mut matched_local = false;
+    let mut conflicts: Vec<(D, &'a Place)> = Vec::new();
+
+    for (dev, incoming) in candidates {
+        if reset_ts > 0 && incoming.updated_at <= reset_ts {
+            continue;
+        }
+        let mut change = compare_places(effective.as_ref(), incoming);
+        if effective.is_none() && local_has_unmapped_place {
+            change = PlaceChange::Conflict;
+        }
+        match change {
+            PlaceChange::Apply => {
+                conflicts.retain(|(d, _)| *d != dev);
+                let mut next = incoming.clone();
+                next.accept_incoming(next.updated_at);
+                effective = Some(next);
+                winner = Some((dev, incoming));
+            }
+            PlaceChange::Same => {
+                conflicts.retain(|(d, _)| *d != dev);
+                if winner.is_none() {
+                    matched_local = true;
+                }
+                if !same_revisions.iter().any(|r| r == &incoming.revision) {
+                    same_revisions.push(incoming.revision.clone());
+                }
+            }
+            PlaceChange::Conflict => {
+                conflicts.retain(|(d, _)| *d != dev);
+                conflicts.push((dev, incoming));
+            }
+            PlaceChange::Older => {}
+        }
+    }
+
+    if let Some(ref eff) = effective {
+        conflicts.retain(|(_, p)| compare_places(Some(eff), p) == PlaceChange::Conflict);
+    }
+
+    ReducedRemotePlaces {
+        winner,
+        same_revisions,
+        matched_local,
+        conflicts,
     }
 }
 

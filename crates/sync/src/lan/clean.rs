@@ -103,6 +103,7 @@ pub fn clean_place(place: &mut Option<Place>) {
             || t.excerpt.len() > 512
             || t.encoding.as_ref().is_some_and(|e| e.len() > 64)
     });
+    p.progress_bps.take_if(|bps| *bps > 10_000);
 }
 
 pub fn clean_offer(offer: &mut Offer) {

@@ -8742,6 +8742,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         progress: Int,
         openedAt: Long,
         immediate: Boolean = false,
+        passage: LanPassage? = null,
     ) {
         val previous = livePlaces[book.id]?.second ?: places[book.id]
         val moved = previous == null || previous.position != position
@@ -8750,12 +8751,22 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         } else {
             previous.openedAt.takeIf { it > 0L } ?: openedAt
         }
-        if (!immediate && !moved && previous.progress == progress) {
+        val effectivePassage = passage ?: previous?.takeIf { !moved }?.passage
+        if (!immediate && !moved && previous.progress == progress && effectivePassage == previous.passage) {
             return
         }
         val revision = previous?.takeIf { !moved }?.revision ?: newPlaceRevision()
         val history = appendPlaceHistory(previous?.history.orEmpty(), previous?.base)
-        val place = ImportedPlace(position, progress, effectiveTime, revision, previous?.base, history)
+        val place = ImportedPlace(
+            position = position,
+            progress = progress,
+            openedAt = effectiveTime,
+            revision = revision,
+            base = previous?.base,
+            history = history,
+            passage = effectivePassage,
+            pendingRelocate = false,
+        )
         livePlaces[book.id] = book to place
         if (immediate) {
             pendingSavePlaceJob?.cancel()
@@ -8883,47 +8894,207 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     suspend fun applyOptions(id: String, options: ImportOptions, incomingUpdatedAt: Long = 0L): Boolean =
         applyOptionsResult(id, options, incomingUpdatedAt) == ApplyOptionsResult.Applied
 
-    suspend fun receivePlace(offer: LanOffer, expected: ImportedPlace?, sourceDevice: String? = null): Boolean {
-        val incoming = offer.place ?: return false
-        val book = withContext(Dispatchers.Main) { books.firstOrNull { it.id == offer.id } } ?: return false
-        if (incoming.position.spine >= book.chapterCount.toUInt()) return false
-        val position = book.open().use { reader ->
-            val evidence = incoming.passage
-            if (evidence == null) return@use incoming.position.takeIf { reader.sourceExcerpt(it) != null }
-            // The computer may have another version, which leaves out other text before the place.
-            val here = if (reader.info().textEncoding == evidence.encoding) reader.relocate(incoming.position, evidence.excerpt) else null
-            here ?: throw java.io.IOException("The desktop and phone decoded this passage differently. Match the book’s reading options.")
-        } ?: return false
-        val leftPlace = if (sourceDevice != null) {
-            val prevPortable = withContext(Dispatchers.Main) { currentPlace(offer.id)?.portable }
-            LeftPlace.of(prevPortable, incoming, offer.id, book.title, sourceDevice, System.currentTimeMillis())
-        } else null
-        val applied = withContext(Dispatchers.Main) {
-            val current = currentPlace(offer.id)
-            if (current?.revision != expected?.revision) return@withContext false
-            val progress = if (incoming.finished) 100 else current?.takeIf { it.position == position }?.progress
-                ?: (100L * incoming.position.spine.toLong() / book.chapterCount).toInt()
-            val mergedHistory = appendPlaceHistory(
-                appendPlaceHistory(incoming.history, incoming.base),
-                incoming.revision,
-            )
-            val effectiveOpenedAt = if (incoming.updatedAt > 0L) {
-                incoming.updatedAt
-            } else {
-                current?.openedAt ?: System.currentTimeMillis()
-            }
-            val place = ImportedPlace(
-                position, progress, effectiveOpenedAt,
-                incoming.revision, incoming.revision, mergedHistory,
-            )
-            rememberPlace(book, place, triggerLanSync = false)
-            true
+    internal data class PlaceReceiveRequest(
+        val offer: LanOffer,
+        val expected: ImportedPlace?,
+        val sourceDevice: String? = null,
+    )
+
+    suspend fun receivePlace(offer: LanOffer, expected: ImportedPlace?, sourceDevice: String? = null): Boolean =
+        offer.id in receivePlaces(listOf(PlaceReceiveRequest(offer, expected, sourceDevice)))
+
+    /**
+     * Accept a batch of synced reading positions without opening any book files on disk.
+     * Incoming [LanPassage] excerpts are persisted with `pendingRelocate = true` and
+     * verified lazily on the first time each book is actually opened.
+     * Returns the set of book IDs whose positions were applied.
+     */
+    suspend fun receivePlaces(requests: List<PlaceReceiveRequest>): Set<String> {
+        if (requests.isEmpty()) return emptySet()
+        val (bookMap, prevPortables) = withContext(Dispatchers.Main) {
+            val bMap = books.associateBy { it.id }
+            val pMap = requests.mapNotNull { req ->
+                currentPlace(req.offer.id)?.portable?.let { req.offer.id to it }
+            }.toMap()
+            bMap to pMap
         }
-        if (applied && leftPlace != null) {
-            val nextLeft = withContext(Dispatchers.IO) { leftPlacesStore.add(leftPlace) }
+        val nowMs = System.currentTimeMillis()
+        val leftCandidates = mutableListOf<LeftPlace>()
+        val pendingUpdates = linkedMapOf<String, Pair<ImportedBook, ImportedPlace>>()
+        val appliedIds = linkedSetOf<String>()
+
+        withContext(Dispatchers.Main) {
+            for (req in requests) {
+                val incoming = req.offer.place ?: continue
+                val book = bookMap[req.offer.id] ?: continue
+                if (incoming.position.spine >= book.chapterCount.toUInt()) continue
+                val current = currentPlace(req.offer.id)
+                if (current?.revision != req.expected?.revision) continue
+                val progress = when {
+                    incoming.finished -> 100
+                    incoming.progressBps != null -> (incoming.progressBps / 100).coerceIn(0, 100)
+                    current?.position == incoming.position -> current.progress
+                    else -> (100L * incoming.position.spine.toLong() / book.chapterCount.coerceAtLeast(1)).toInt()
+                }
+                val mergedHistory = appendPlaceHistory(
+                    appendPlaceHistory(incoming.history, incoming.base),
+                    incoming.revision,
+                )
+                val effectiveOpenedAt = if (incoming.updatedAt > 0L) {
+                    incoming.updatedAt
+                } else {
+                    current?.openedAt ?: nowMs
+                }
+                val place = ImportedPlace(
+                    position = incoming.position,
+                    progress = progress,
+                    openedAt = effectiveOpenedAt,
+                    revision = incoming.revision,
+                    base = incoming.revision,
+                    history = mergedHistory,
+                    passage = incoming.passage,
+                    pendingRelocate = incoming.passage != null,
+                )
+                if (req.sourceDevice != null) {
+                    LeftPlace.of(
+                        prevPortables[req.offer.id],
+                        incoming,
+                        req.offer.id,
+                        book.title,
+                        req.sourceDevice,
+                        nowMs,
+                    )?.let(leftCandidates::add)
+                }
+                pendingUpdates[book.id] = book to place
+                appliedIds += book.id
+            }
+            if (pendingUpdates.isNotEmpty()) {
+                val updatedMap = HashMap<String, ImportedPlace>(places.size + pendingUpdates.size).apply {
+                    putAll(places)
+                    for ((id, pair) in pendingUpdates) put(id, pair.second)
+                }
+                places = updatedMap
+            }
+        }
+
+        if (pendingUpdates.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
+                storage.savePlacesBatch(pendingUpdates.values.toList())
+            }
+        }
+        if (leftCandidates.isNotEmpty()) {
+            val nextLeft = withContext(Dispatchers.IO) {
+                var latest = leftPlaces
+                for (left in leftCandidates) {
+                    latest = leftPlacesStore.add(left)
+                }
+                latest
+            }
             withContext(Dispatchers.Main) { leftPlaces = nextLeft }
         }
-        return applied
+        return appliedIds
+    }
+
+    /** Clear `pendingRelocate` after opening a lazily synced book and relocating its position. */
+    fun finishRelocate(
+        book: ImportedBook,
+        originalRevision: String,
+        resolved: SourcePosition,
+        freshPassage: LanPassage?,
+    ) {
+        val current = currentPlace(book.id) ?: return
+        if (current.revision != originalRevision) return
+        val updated = current.copy(
+            position = resolved,
+            passage = freshPassage ?: current.passage,
+            pendingRelocate = false,
+        )
+        if (updated == current) return
+        val live = livePlaces[book.id]
+        if (live != null && live.second.revision == originalRevision) {
+            livePlaces.replace(book.id, live, live.first to updated)
+        }
+        if (places[book.id]?.revision == originalRevision) {
+            places = places + (book.id to updated)
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            storage.savePlace(book, updated)
+        }
+    }
+
+    /**
+     * Resolve `LanPassage` excerpts for sync export: reuses persisted passages in O(1)
+     * (zero book opens), extracts any legacy uncached entries in parallel (up to 4 workers),
+     * and persists extracted passages in one batch so future syncs never re-open those books.
+     */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    suspend fun resolvePassagesForExport(
+        entries: List<Pair<ImportedBook, ImportedPlace>>,
+        onProgress: ((done: Int, total: Int) -> Unit)? = null,
+    ): Map<String, LanPassage> {
+        val resolved = HashMap<String, LanPassage>(entries.size)
+        val misses = mutableListOf<Pair<ImportedBook, ImportedPlace>>()
+        for ((book, place) in entries) {
+            val cached = place.passage
+            if (cached != null) {
+                resolved[book.id] = cached
+            } else {
+                misses += book to place
+            }
+        }
+        if (misses.isEmpty()) return resolved
+
+        val total = misses.size
+        val done = java.util.concurrent.atomic.AtomicInteger(0)
+        val pool = Dispatchers.IO.limitedParallelism(4)
+        val extracted: List<Triple<ImportedBook, ImportedPlace, LanPassage>> = kotlinx.coroutines.coroutineScope {
+            misses.map { (book, place) ->
+                async(pool) {
+                    val passage = runCatching {
+                        book.open().use { reader ->
+                            val excerpt = reader.sourceExcerpt(place.position) ?: return@use null
+                            LanPassage(
+                                reader.info().textEncoding,
+                                book.chapterTitle(place.position.spine.toInt()).take(250),
+                                excerpt,
+                            )
+                        }
+                    }.getOrNull()
+                    val finished = done.incrementAndGet()
+                    onProgress?.invoke(finished, total)
+                    passage?.let { Triple(book, place, it) }
+                }
+            }.mapNotNull { it.await() }
+        }
+
+        if (extracted.isNotEmpty()) {
+            val toPersist = mutableListOf<Pair<ImportedBook, ImportedPlace>>()
+            withContext(Dispatchers.Main) {
+                val nextPlaces = HashMap(places)
+                var mapChanged = false
+                for ((book, oldPlace, passage) in extracted) {
+                    resolved[book.id] = passage
+                    val cur = currentPlace(book.id)
+                    if (cur != null && cur.revision == oldPlace.revision && cur.passage == null) {
+                        val updated = cur.copy(passage = passage)
+                        val live = livePlaces[book.id]
+                        if (live != null && live.second.revision == oldPlace.revision) {
+                            livePlaces.replace(book.id, live, live.first to updated)
+                        }
+                        if (nextPlaces[book.id]?.revision == oldPlace.revision) {
+                            nextPlaces[book.id] = updated
+                            mapChanged = true
+                        }
+                        toPersist += book to updated
+                    }
+                }
+                if (mapChanged) places = nextPlaces
+            }
+            if (toPersist.isNotEmpty()) {
+                withContext(Dispatchers.IO) { storage.savePlacesBatch(toPersist) }
+            }
+        }
+        return resolved
     }
 
     /** Move a book back to the place this device left behind. Counts as a fresh local move. */
@@ -9029,6 +9200,49 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
         if (updated != current) {
             rememberPlace(book, updated, triggerLanSync = false)
+        }
+    }
+
+    /** Batch-acknowledge many synced revisions in O(N) with a single state & SharedPreferences update. */
+    suspend fun acknowledgeRevisions(revisions: Map<String, String>) {
+        if (revisions.isEmpty()) return
+        val toSave = mutableListOf<Pair<ImportedBook, ImportedPlace>>()
+        withContext(Dispatchers.Main) {
+            val bookMap = books.associateBy { it.id }
+            val nextPlaces = HashMap(places)
+            var mapChanged = false
+            for ((bookId, revision) in revisions) {
+                val book = bookMap[bookId] ?: continue
+                val live = livePlaces[bookId]
+                if (live != null) {
+                    val nextHist = appendPlaceHistory(live.second.history, revision)
+                    val updated = if (live.second.revision == revision) {
+                        live.second.copy(base = revision, history = nextHist)
+                    } else {
+                        live.second.copy(history = nextHist)
+                    }
+                    if (updated != live.second && livePlaces.replace(bookId, live, live.first to updated)) {
+                        toSave += book to updated
+                    }
+                    continue
+                }
+                val current = nextPlaces[bookId] ?: continue
+                val nextHist = appendPlaceHistory(current.history, revision)
+                val updated = if (current.revision == revision) {
+                    current.copy(base = revision, history = nextHist)
+                } else {
+                    current.copy(history = nextHist)
+                }
+                if (updated != current) {
+                    nextPlaces[bookId] = updated
+                    mapChanged = true
+                    toSave += book to updated
+                }
+            }
+            if (mapChanged) places = nextPlaces
+        }
+        if (toSave.isNotEmpty()) {
+            withContext(Dispatchers.IO) { storage.savePlacesBatch(toSave) }
         }
     }
 

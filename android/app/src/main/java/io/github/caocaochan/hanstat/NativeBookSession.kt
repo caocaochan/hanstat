@@ -325,6 +325,12 @@ internal class NativeBookSession(val reader: ReaderBook, private val cachePrefix
         }
     }
 
+    data class RelocatedPlace(
+        val position: SourcePosition,
+        val passage: LanPassage?,
+        val encodingMismatch: Boolean,
+    )
+
     fun resume(position: SourcePosition?): ReaderPosition {
         if (position == null) return ReaderPosition(0)
         if (position.source == 0u) return ReaderPosition(position.spine.toInt(), 0)
@@ -332,6 +338,52 @@ internal class NativeBookSession(val reader: ReaderBook, private val cachePrefix
         val offset = reader.utf16Offset(position)?.toInt() ?: 0
         return ReaderPosition(position.spine.toInt(), offset).also { lastResumed = position to it }
     }
+
+    /**
+     * Resolve an [ImportedPlace] when opening [book]. If the place was accepted lazily
+     * during sync (`pendingRelocate == true`), relocate it against its synced [LanPassage]
+     * using this already-open [ReaderBook] and return the relocation result so the caller
+     * can clear `pendingRelocate` and warn on encoding mismatch.
+     */
+    fun resumePlace(book: ImportedBook, place: ImportedPlace?): Pair<ReaderPosition, RelocatedPlace?> {
+        if (place == null) return ReaderPosition(0) to null
+        val evidence = place.passage
+        if (!place.pendingRelocate || evidence == null) {
+            return resume(place.position) to null
+        }
+        val info = reader.info()
+        val encMatches = info.textEncoding == evidence.encoding
+        val relocated = if (encMatches) {
+            runCatching { reader.relocate(place.position, evidence.excerpt) }.getOrNull()
+        } else {
+            null
+        }
+        if (relocated != null) {
+            val freshExcerpt = runCatching { reader.sourceExcerpt(relocated) }.getOrNull() ?: evidence.excerpt
+            val freshPassage = LanPassage(
+                encoding = info.textEncoding,
+                chapter = book.chapterTitle(relocated.spine.toInt()).take(250),
+                excerpt = freshExcerpt,
+            )
+            return resume(relocated) to RelocatedPlace(relocated, freshPassage, encodingMismatch = false)
+        }
+        val safePosition = if (encMatches) {
+            place.position
+        } else {
+            SourcePosition(place.position.spine, 0u)
+        }
+        return resume(safePosition) to RelocatedPlace(safePosition, null, encodingMismatch = !encMatches)
+    }
+
+    /** Cheaply capture a [LanPassage] from the currently open chapter cache (no book re-open). */
+    fun capturePassage(book: ImportedBook, position: SourcePosition): LanPassage? = runCatching {
+        val excerpt = reader.sourceExcerpt(position) ?: return@runCatching null
+        LanPassage(
+            encoding = reader.info().textEncoding,
+            chapter = book.chapterTitle(position.spine.toInt()).take(250),
+            excerpt = excerpt,
+        )
+    }.getOrNull()
 
     fun cachedChapter(spine: Int): ReaderChapter? {
         if (cachePrefix.isEmpty()) return null

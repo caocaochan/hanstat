@@ -158,6 +158,7 @@ fn book(dir: &Path, text: &str, format: BookFormat) -> LocalOffer {
                 history: vec![],
                 updated_at: 0,
                 finished: false,
+                progress_bps: None,
             }),
             id,
             options: None,

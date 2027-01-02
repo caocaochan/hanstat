@@ -847,4 +847,57 @@ class SyncHardeningTest {
             assertEquals(tenths != 10 to 10, there.hasCustomPosition)
         }
     }
+
+    @Test
+    fun lazyPlaceRelocationAndBatchPassageStorageRoundTrip() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val storage = PrivateLibrary(context)
+        val text = "第一章 渡口\n\n江面起雾时，渡口就只剩下那盏灯了。少年背着行囊走过青石板路，听见远处传来更夫敲梆子的声音。\n"
+        val scratch = storage.quickRead(text, "LazyRelocTest", ImportLanguage.Simplified)
+        try {
+            val session = NativeBookSession(scratch.open())
+            val truePos = io.github.caocaochan.hanstat.readerbridge.SourcePosition(0u, 20u)
+            val truePassage = requireNotNull(session.capturePassage(scratch, truePos))
+            val rev = "ab".repeat(32)
+
+            // 1. Batch persistence round-trips passage, pendingRelocate, and progressBps.
+            val shifted = ImportedPlace(
+                position = io.github.caocaochan.hanstat.readerbridge.SourcePosition(0u, 12u),
+                progress = 42,
+                openedAt = 1_760_000_000_000L,
+                revision = rev,
+                base = rev,
+                history = listOf(rev),
+                passage = truePassage,
+                pendingRelocate = true,
+            )
+            storage.savePlacesBatch(listOf(scratch to shifted), commit = true)
+            val reloaded = requireNotNull(storage.place(scratch))
+            assertEquals(truePassage, reloaded.passage)
+            assertTrue(reloaded.pendingRelocate)
+            assertEquals(4200, reloaded.portable.progressBps)
+            assertEquals(4200, reloaded.portable.json().readLanPlace().progressBps)
+
+            // 2. Opening with NativeBookSession.resumePlace relocates shifted offset back to exact 20.
+            val (_, relocated) = session.resumePlace(scratch, reloaded)
+            assertNotNull(relocated)
+            assertEquals(20u, relocated!!.position.source)
+            assertFalse(relocated.encodingMismatch)
+            assertEquals(truePassage.excerpt, relocated.passage?.excerpt)
+
+            // 3. Encoding mismatch resets safely to chapter start and flags encodingMismatch.
+            val mismatch = reloaded.copy(
+                passage = truePassage.copy(encoding = "GB18030"),
+                pendingRelocate = true,
+            )
+            val (mismatchPos, mismatchReloc) = session.resumePlace(scratch, mismatch)
+            assertNotNull(mismatchReloc)
+            assertTrue(mismatchReloc!!.encodingMismatch)
+            assertEquals(0, mismatchPos.offset)
+            assertEquals(0u, mismatchReloc.position.source)
+        } finally {
+            storage.clearPlace(scratch, commit = true)
+            scratch.directory.deleteRecursively()
+        }
+    }
 }

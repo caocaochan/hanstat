@@ -139,6 +139,7 @@ pub fn validate_offers(offers: &[Offer]) -> Result<(), &'static str> {
                     || p.base.as_ref().is_some_and(|base| !is_book_id(base))
                     || p.history.len() > MAX_PLACE_HISTORY
                     || p.history.iter().any(|h| !is_book_id(h))
+                    || p.progress_bps.is_some_and(|bps| bps > 10_000)
                     || p.passage.as_ref().is_some_and(|passage| {
                         passage.chapter.len() > 1024
                             || passage.excerpt.len() > 512

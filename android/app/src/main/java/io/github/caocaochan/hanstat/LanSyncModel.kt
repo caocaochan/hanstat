@@ -452,10 +452,14 @@ internal class LanSyncModel(
         )
     }
 
-    private fun acknowledge(result: AutoSyncOutcome.Success) {
+    private suspend fun acknowledge(result: AutoSyncOutcome.Success) {
+        val acks = linkedMapOf<String, String>()
         for (id in result.desktop.places) {
-            val book = result.local[id] ?: continue
-            library.acknowledge(LanOffer(id, book.title, book.filename, book.format, null, result.places[id]?.portable))
+            val rev = result.places[id]?.revision ?: continue
+            acks[id] = rev
+        }
+        if (acks.isNotEmpty()) {
+            library.acknowledgeRevisions(acks)
         }
     }
 
@@ -981,11 +985,19 @@ internal class LanSyncModel(
             )
             upload.sortedByDescending { places[it.id]?.openedAt ?: 0L }.take(MaxLanBooks)
         }
+        val exportPassages = library.resolvePassagesForExport(
+            picked.mapNotNull { choice ->
+                if (!choice.place) return@mapNotNull null
+                val book = local[choice.id] ?: return@mapNotNull null
+                val place = places[choice.id] ?: return@mapNotNull null
+                book to place
+            },
+        )
         val submissions = picked.mapNotNull { choice ->
             currentCoroutineContext().ensureActive()
             val book = local[choice.id] ?: return@mapNotNull null
             try {
-                submission(book, choice, places[choice.id], localTombstones, uploadAudioFiles, errors)
+                submission(book, choice, places[choice.id], exportPassages[choice.id], localTombstones, uploadAudioFiles, errors)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -1123,6 +1135,7 @@ internal class LanSyncModel(
 
         val stored = mutableListOf<String>()
         val relocated = mutableListOf<String>()
+        val pendingPlaceRequests = mutableListOf<OfflineLibraryModel.PlaceReceiveRequest>()
         val updated = mutableListOf<String>()
         val shelfUpdated = mutableListOf<String>()
         val savedUpdated = mutableListOf<String>()
@@ -1197,9 +1210,21 @@ internal class LanSyncModel(
             if (choice.savedItems && !offer.savedItems.isNullOrEmpty()) attempt {
                 if (library.mergeSavedItems(offer.id, offer.savedItems)) savedUpdated.add(offer.id)
             }
-            if (choice.place && !bookMissing) attempt {
-                if (library.receivePlace(offer, expected, sourceDevice)) relocated.add(offer.id)
-                else errors.add("${offer.title}: The phone could not apply the offered reading position.")
+            if (choice.place && !bookMissing) {
+                pendingPlaceRequests += OfflineLibraryModel.PlaceReceiveRequest(offer, expected, sourceDevice)
+            }
+        }
+        if (pendingPlaceRequests.isNotEmpty()) {
+            try {
+                val applied = library.receivePlaces(pendingPlaceRequests)
+                for (req in pendingPlaceRequests) {
+                    if (req.offer.id in applied) relocated.add(req.offer.id)
+                    else errors.add("${req.offer.title}: The phone could not apply the offered reading position.")
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                errors.add(bookError(failure))
             }
         }
         var assetsStored = 0
@@ -1310,6 +1335,7 @@ internal class LanSyncModel(
         book: ImportedBook,
         choice: LanChoice,
         saved: ImportedPlace?,
+        cachedPassage: LanPassage?,
         marks: LocalSyncTombstones,
         audio: MutableMap<String, Map<String, File>>,
         errors: MutableList<String>,
@@ -1320,22 +1346,8 @@ internal class LanSyncModel(
             }
         } else null
         val place = saved?.portable?.takeIf { choice.place }?.let { portable ->
-            runCatching {
-                book.open().use { reader ->
-                    val excerpt = reader.sourceExcerpt(portable.position)
-                        ?: throw IOException("The saved reading position is outside this chapter.")
-                    portable.copy(
-                        passage = LanPassage(
-                            reader.info().textEncoding,
-                            book.chapterTitle(portable.position.spine.toInt()).take(250),
-                            excerpt,
-                        ),
-                    )
-                }
-            }.getOrElse {
-                errors.add("${book.title}: ${it.message}")
-                null
-            }
+            val passage = portable.passage ?: cachedPassage
+            if (passage != null) portable.copy(passage = passage) else portable
         }
         val shelf = if (choice.shelf) {
             library.shelfMeta(book)

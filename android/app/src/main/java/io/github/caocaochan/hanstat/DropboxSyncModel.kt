@@ -761,6 +761,9 @@ internal class DropboxSyncModel(
         }
 
         // 2. Merge places, shelf metadata, saved items, sessions, and settings from all remote devices.
+        // Collect remote reading places per book across all remote devices first, then reduce
+        // in memory to a single winning place per book (zero redundant multi-device applies).
+        val remotePlaceCandidates = linkedMapOf<String, MutableList<Pair<DeviceCloudState, CloudBookState>>>()
         for (remote in remotes) {
             for ((bookId, book) in remote.books) {
                 if (bookId !in localBooks) continue
@@ -768,53 +771,7 @@ internal class DropboxSyncModel(
 
                 val resetTs = mergedTombstones.synced.bookResets[bookId] ?: 0L
                 if (prefs.places && book.place != null && (resetTs == 0L || book.place.updatedAt > resetTs)) {
-                    val localPlace = withContext(Dispatchers.Main) { library.currentPlace(bookId)?.portable }
-                    when (comparePlaces(localPlace, book.place)) {
-                        LanPlaceChange.Apply -> {
-                            val expected = withContext(Dispatchers.Main) { library.currentPlace(bookId) }
-                            val title = localBooks.getValue(bookId).title
-                            val applied = dropbox.each(warnings, "The place in “$title” was not synced") {
-                                library.receivePlace(book.toOffer(), expected, sourceDevice = remote.deviceName)
-                            }
-                            if (applied == true) {
-                                placesUpdated++
-                                conflictsByBook.remove(bookId to remote.deviceId)
-                            } else if (applied == false) {
-                                warnings += "The place in “$title” could not be applied."
-                            }
-                        }
-                        LanPlaceChange.Same -> {
-                            withContext(Dispatchers.Main) {
-                                library.acknowledgeRevision(bookId, book.place.revision)
-                            }
-                            conflictsByBook.remove(bookId to remote.deviceId)
-                        }
-                        LanPlaceChange.Conflict -> {
-                            if (localPlace != null) {
-                                conflictsByBook[bookId to remote.deviceId] = DropboxPositionConflict(
-                                    deviceName = remote.deviceName,
-                                    bookId = bookId,
-                                    bookTitle = localBooks.getValue(bookId).title,
-                                    phoneChapter = localPlace.position.spine.toInt() + 1,
-                                    cloudChapter = book.place.position.spine.toInt() + 1,
-                                    cloudExcerpt = book.place.passage?.excerpt.orEmpty(),
-                                    cloudOffer = book.toOffer(),
-                                )
-                            } else {
-                                val expected = withContext(Dispatchers.Main) { library.currentPlace(bookId) }
-                                val title = localBooks.getValue(bookId).title
-                                val applied = dropbox.each(warnings, "The place in “$title” was not synced") {
-                                    library.receivePlace(book.toOffer(), expected, sourceDevice = remote.deviceName)
-                                }
-                                if (applied == true) {
-                                    placesUpdated++
-                                } else if (applied == false) {
-                                    warnings += "The place in “$title” could not be applied."
-                                }
-                            }
-                        }
-                        LanPlaceChange.Older -> Unit
-                    }
+                    remotePlaceCandidates.getOrPut(bookId) { mutableListOf() }.add(remote to book)
                 }
 
                 if (prefs.shelf && book.options != null) {
@@ -914,6 +871,86 @@ internal class DropboxSyncModel(
                     problems = warnings,
                 )
                 if (applied.replaces) settingsApplied = true
+            }
+        }
+
+        // Reduce and batch-apply winning remote reading positions (0 book opens, 1 batch write).
+        if (prefs.places && remotePlaceCandidates.isNotEmpty()) {
+            val snapshotPlaces = withContext(Dispatchers.Main) {
+                remotePlaceCandidates.keys.mapNotNull { id -> library.currentPlace(id)?.let { id to it } }.toMap()
+            }
+            val batchRequests = mutableListOf<OfflineLibraryModel.PlaceReceiveRequest>()
+            val sameAcks = linkedMapOf<String, String>()
+            for ((bookId, candidates) in remotePlaceCandidates) {
+                val initialImported = snapshotPlaces[bookId]
+                var effective: LanPlace? = initialImported?.portable
+                var winning: Pair<DeviceCloudState, CloudBookState>? = null
+                val bookConflicts = linkedMapOf<String, Pair<DeviceCloudState, CloudBookState>>()
+                for ((remote, book) in candidates) {
+                    val incoming = book.place ?: continue
+                    when (comparePlaces(effective, incoming)) {
+                        LanPlaceChange.Apply -> {
+                            bookConflicts.remove(remote.deviceId)
+                            val mergedHist = appendPlaceHistory(
+                                appendPlaceHistory(incoming.history, incoming.base),
+                                incoming.revision,
+                            )
+                            effective = incoming.copy(base = incoming.revision, history = mergedHist)
+                            winning = remote to book
+                        }
+                        LanPlaceChange.Same -> {
+                            bookConflicts.remove(remote.deviceId)
+                            if (winning == null) {
+                                sameAcks[bookId] = incoming.revision
+                            }
+                        }
+                        LanPlaceChange.Conflict -> {
+                            if (effective != null) {
+                                bookConflicts[remote.deviceId] = remote to book
+                            } else {
+                                val mergedHist = appendPlaceHistory(
+                                    appendPlaceHistory(incoming.history, incoming.base),
+                                    incoming.revision,
+                                )
+                                effective = incoming.copy(base = incoming.revision, history = mergedHist)
+                                winning = remote to book
+                            }
+                        }
+                        LanPlaceChange.Older -> Unit
+                    }
+                }
+                winning?.let { (remote, book) ->
+                    batchRequests += OfflineLibraryModel.PlaceReceiveRequest(
+                        offer = book.toOffer(),
+                        expected = initialImported,
+                        sourceDevice = remote.deviceName,
+                    )
+                }
+                val eff = effective
+                for ((devId, pair) in bookConflicts) {
+                    val (remote, book) = pair
+                    val incoming = book.place ?: continue
+                    if (eff != null && comparePlaces(eff, incoming) == LanPlaceChange.Conflict) {
+                        conflictsByBook[bookId to devId] = DropboxPositionConflict(
+                            deviceName = remote.deviceName,
+                            bookId = bookId,
+                            bookTitle = localBooks.getValue(bookId).title,
+                            phoneChapter = eff.position.spine.toInt() + 1,
+                            cloudChapter = incoming.position.spine.toInt() + 1,
+                            cloudExcerpt = incoming.passage?.excerpt.orEmpty(),
+                            cloudOffer = book.toOffer(),
+                        )
+                    }
+                }
+            }
+            if (batchRequests.isNotEmpty()) {
+                val applied = dropbox.each(warnings, "Reading positions were not synced") {
+                    library.receivePlaces(batchRequests)
+                }.orEmpty()
+                placesUpdated += applied.size
+            }
+            if (sameAcks.isNotEmpty()) {
+                library.acknowledgeRevisions(sameAcks)
             }
         }
 
@@ -1091,24 +1128,24 @@ internal class DropboxSyncModel(
         // 5. Export refreshed local state (after applying non-conflicting remote updates) and upload our own device file.
         val exportedBooks = linkedMapOf<String, CloudBookState>()
         val exportedPlaceRevisions = linkedMapOf<String, String>()
+        val exportPassages = if (prefs.places) {
+            val entries = cappedBooks.mapNotNull { book -> freshPlaces[book.id]?.let { book to it } }
+            library.resolvePassagesForExport(entries) { done, total ->
+                SyncJobs.report(
+                    appContext,
+                    SyncJob.DropboxKey,
+                    SyncProgress(SyncStep.Saving, "Preparing reading positions: $done of $total", done.toLong(), total.toLong()),
+                )
+            }
+        } else {
+            emptyMap()
+        }
         for (book in cappedBooks) {
             val size = runCatching { Files.size(book.document.toPath()) }.getOrNull()
             val place = freshPlaces[book.id]?.portable?.takeIf { prefs.places }?.let { saved ->
                 exportedPlaceRevisions[book.id] = saved.revision
-                runCatching {
-                    book.open().use { reader ->
-                        val excerpt = reader.sourceExcerpt(saved.position)
-                        if (excerpt != null) {
-                            saved.copy(
-                                passage = LanPassage(
-                                    reader.info().textEncoding,
-                                    book.chapterTitle(saved.position.spine.toInt()).take(250),
-                                    excerpt,
-                                ),
-                            )
-                        } else saved
-                    }
-                }.getOrDefault(saved)
+                val passage = saved.passage ?: exportPassages[book.id]
+                if (passage != null) saved.copy(passage = passage) else saved
             }
             val shelf = if (prefs.shelf) library.shelfMeta(book) else null
             val savedItems = if (prefs.savedItems) library.exportSavedItems(book) else emptyList()
@@ -1193,11 +1230,7 @@ internal class DropboxSyncModel(
             ).forEach { path -> quietly { dropbox.delete(path) } }
         }
         if (exportedPlaceRevisions.isNotEmpty()) {
-            withContext(Dispatchers.Main) {
-                for ((bookId, rev) in exportedPlaceRevisions) {
-                    library.acknowledgeRevision(bookId, rev)
-                }
-            }
+            library.acknowledgeRevisions(exportedPlaceRevisions)
         }
 
         val parts = buildList {
