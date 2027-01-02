@@ -207,9 +207,10 @@ impl Knowledge {
             }
         }
 
-        // 3. Polite -요 or dropped-이 copula -다 on multi-syllable nouns
-        //    (친구요 → 친구, 친구다 → 친구), skipping dictionary headwords
-        //    like 배우다 / 가지다 / 가요 so verbs don't match shorter nouns.
+        // 3. Polite -요, dropped-이 copula -다, or literary vocative -여 on
+        //    multi-syllable nouns (친구요 → 친구, 친구다 → 친구, 어머니여 → 어머니),
+        //    skipping dictionary headwords like 배우다 / 가지다 / 가요 so verbs
+        //    and Sino-Korean nouns don't match shorter stems.
         if crate::vocab::word_level(crate::vocab::Curriculum::Korean, w).is_none() {
             if let Some(stem) = w
                 .strip_suffix('요')
@@ -221,6 +222,15 @@ impl Knowledge {
                 }
             }
             if let Some(stem) = w.strip_suffix('다').filter(|s| {
+                crate::hangul::syllables(s) >= 2
+                    && s.chars().last().and_then(final_consonant) == Some(0)
+            }) {
+                check(&mut best, stem);
+                if let Some(base) = strip_korean_plural(stem) {
+                    check(&mut best, base);
+                }
+            }
+            if let Some(stem) = w.strip_suffix('여').filter(|s| {
                 crate::hangul::syllables(s) >= 2
                     && s.chars().last().and_then(final_consonant) == Some(0)
             }) {
@@ -244,9 +254,12 @@ impl Knowledge {
             return best;
         }
 
-        // 5. Korean predicate deinflection (먹었다 → 먹다, 추워서 → 춥다) and
-        //    conjugated copula forms (학생이었다 → 학생, 친구였다 → 친구).
+        // 5. Korean predicate deinflection (먹었다 → 먹다, 추워서 → 춥다),
+        //    conjugated copula forms (학생이었다 → 학생, 친구였다 → 친구), and
+        //    3+ syllable contracted nouns (이야긴 → 이야기, 어머닌 → 어머니).
         if w.chars().all(crate::hangul::is_syllable) {
+            let not_curated =
+                crate::vocab::word_level(crate::vocab::Curriculum::Korean, w).is_none();
             for cand in crate::ko::deinflect(w) {
                 if cand.kind != crate::ko::CandidateKind::Normal {
                     continue;
@@ -257,7 +270,11 @@ impl Knowledge {
                 {
                     check(&mut best, &cand.text);
                 }
-                if cand.cls & crate::ko::class::I != 0
+                if not_curated && cand.cls & crate::ko::class::N != 0 {
+                    check(&mut best, &cand.text);
+                }
+                if not_curated
+                    && cand.cls & crate::ko::class::I != 0
                     && let Some(stem) = korean_copula_noun(w, &cand.text)
                 {
                     check(&mut best, stem);
@@ -367,7 +384,11 @@ const KOREAN_PARTICLES: &[(&str, Batchim)] = &[
     ("으로까지", Batchim::ConsonantNoL),
     ("으로서는", Batchim::ConsonantNoL),
     ("으로서도", Batchim::ConsonantNoL),
+    ("으로써는", Batchim::ConsonantNoL),
+    ("으로써도", Batchim::ConsonantNoL),
     ("만이라도", Batchim::Any),
+    ("만으로는", Batchim::Any),
+    ("만으로도", Batchim::Any),
     ("이야말로", Batchim::Consonant),
     ("뿐이었다", Batchim::Any),
     // 3-syllable particles & compounds
@@ -376,6 +397,10 @@ const KOREAN_PARTICLES: &[(&str, Batchim)] = &[
     ("에서만", Batchim::Any),
     ("에서의", Batchim::Any),
     ("에서요", Batchim::Any),
+    ("에서야", Batchim::Any),
+    ("에다가", Batchim::Any),
+    ("에라도", Batchim::Any),
+    ("에조차", Batchim::Any),
     ("에까지", Batchim::Any),
     ("에부터", Batchim::Any),
     ("으로는", Batchim::ConsonantNoL),
@@ -383,23 +408,32 @@ const KOREAN_PARTICLES: &[(&str, Batchim)] = &[
     ("으로만", Batchim::ConsonantNoL),
     ("으로의", Batchim::ConsonantNoL),
     ("으로요", Batchim::ConsonantNoL),
+    ("으로야", Batchim::ConsonantNoL),
+    ("으로라도", Batchim::ConsonantNoL),
+    ("으로서의", Batchim::ConsonantNoL),
     ("으로서", Batchim::ConsonantNoL),
     ("으로써", Batchim::ConsonantNoL),
     ("로부터", Batchim::VowelOrL),
     ("로까지", Batchim::VowelOrL),
     ("로서는", Batchim::VowelOrL),
     ("로서도", Batchim::VowelOrL),
+    ("로서의", Batchim::VowelOrL),
+    ("로써는", Batchim::VowelOrL),
+    ("로써도", Batchim::VowelOrL),
+    ("로라도", Batchim::VowelOrL),
     ("에게는", Batchim::Any),
     ("에게도", Batchim::Any),
     ("에게만", Batchim::Any),
     ("에게의", Batchim::Any),
     ("에게요", Batchim::Any),
+    ("에게로", Batchim::Any),
     ("에게서", Batchim::Any),
     ("한테는", Batchim::Any),
     ("한테도", Batchim::Any),
     ("한테만", Batchim::Any),
     ("한테의", Batchim::Any),
     ("한테요", Batchim::Any),
+    ("한테로", Batchim::Any),
     ("한테서", Batchim::Any),
     ("께서는", Batchim::Any),
     ("께서도", Batchim::Any),
@@ -453,7 +487,10 @@ const KOREAN_PARTICLES: &[(&str, Batchim)] = &[
     ("이래요", Batchim::Consonant),
     ("이든지", Batchim::Consonant),
     ("이든가", Batchim::Consonant),
+    ("이거나", Batchim::Consonant),
+    ("이시여", Batchim::Consonant),
     ("이에요", Batchim::Consonant),
+    ("치고는", Batchim::Any),
     ("은커녕", Batchim::Consonant),
     ("는커녕", Batchim::Vowel),
     ("야말로", Batchim::Vowel),
@@ -467,6 +504,9 @@ const KOREAN_PARTICLES: &[(&str, Batchim)] = &[
     ("에도", Batchim::Any),
     ("에만", Batchim::Any),
     ("에요", Batchim::Any),
+    ("에야", Batchim::Any),
+    ("에다", Batchim::Any),
+    ("에나", Batchim::Any),
     ("으로", Batchim::ConsonantNoL),
     ("으론", Batchim::ConsonantNoL),
     ("로는", Batchim::VowelOrL),
@@ -474,12 +514,15 @@ const KOREAN_PARTICLES: &[(&str, Batchim)] = &[
     ("로만", Batchim::VowelOrL),
     ("로의", Batchim::VowelOrL),
     ("로요", Batchim::VowelOrL),
+    ("로야", Batchim::VowelOrL),
+    ("로나", Batchim::VowelOrL),
     ("로서", Batchim::VowelOrL),
     ("로써", Batchim::VowelOrL),
     ("에게", Batchim::Any),
     ("에겐", Batchim::Any),
     ("한테", Batchim::Any),
     ("한텐", Batchim::Any),
+    ("더러", Batchim::Any),
     ("께서", Batchim::Any),
     ("께는", Batchim::Any),
     ("께도", Batchim::Any),
@@ -492,9 +535,12 @@ const KOREAN_PARTICLES: &[(&str, Batchim)] = &[
     ("만큼", Batchim::Any),
     ("마다", Batchim::Any),
     ("밖에", Batchim::Any),
+    ("밖엔", Batchim::Any),
     ("조차", Batchim::Any),
     ("마저", Batchim::Any),
     ("대로", Batchim::Any),
+    ("치고", Batchim::Any),
+    ("치곤", Batchim::Any),
     ("커녕", Batchim::Any),
     ("뿐만", Batchim::Any),
     ("과는", Batchim::Consonant),
@@ -516,6 +562,8 @@ const KOREAN_PARTICLES: &[(&str, Batchim)] = &[
     ("이란", Batchim::Consonant),
     ("이래", Batchim::Consonant),
     ("이든", Batchim::Consonant),
+    ("이건", Batchim::Consonant),
+    ("이여", Batchim::Consonant),
     ("이야", Batchim::Consonant),
     ("이며", Batchim::Consonant),
     ("이고", Batchim::Consonant),
@@ -530,6 +578,8 @@ const KOREAN_PARTICLES: &[(&str, Batchim)] = &[
     ("래요", Batchim::Vowel),
     ("든지", Batchim::Vowel),
     ("든가", Batchim::Vowel),
+    ("거나", Batchim::Vowel),
+    ("시여", Batchim::Vowel),
     ("예요", Batchim::Vowel),
     ("만을", Batchim::Any),
     ("만은", Batchim::Any),
@@ -569,12 +619,13 @@ const KOREAN_PARTICLES: &[(&str, Batchim)] = &[
 
 /// Common Korean pronoun contractions with `-는`/`-를`/`-이` that are safe to
 /// resolve without a POS dictionary.
-const KOREAN_PRONOUN_CONTRACTIONS: [(&str, &[&str]); 33] = [
+const KOREAN_PRONOUN_CONTRACTIONS: [(&str, &[&str]); 34] = [
     ("난", &["나"]),
     ("넌", &["너"]),
     ("널", &["너"]),
     ("우린", &["우리"]),
     ("우릴", &["우리"]),
+    ("누가", &["누구"]),
     ("누군", &["누구"]),
     ("누굴", &["누구"]),
     ("여긴", &["여기"]),
@@ -1025,6 +1076,21 @@ mod tests {
             "집",
             "우리",
             "그것",
+            "누구",
+            "이야기",
+            "어머니",
+            "신",
+            "가능하다",
+            "고맙다",
+            "알다",
+            "있다",
+            "정하다",
+            "예상하다",
+            "연습하다",
+            "강하다",
+            "기",
+            "부",
+            "시가",
             "아",
             "가",
             "사",
@@ -1077,6 +1143,21 @@ mod tests {
             "우린",
             "그걸",
             "그게",
+            "누가",
+            "이야긴",
+            "이야길",
+            "어머닌",
+            "어머니여",
+            "신이여",
+            "신이시여",
+            "학교에서야",
+            "학교밖엔",
+            "친구더러",
+            "학생이건",
+            "학생이거나",
+            "학생치고는",
+            "학생이였다",
+            "학생만으로는",
         ] {
             assert_eq!(k.word_form(form), Status::Listed, "{form} should match");
             assert_eq!(
@@ -1104,6 +1185,11 @@ mod tests {
             "몰랐어요",
             "살고",
             "삽니다",
+            "가능케",
+            "고마웁니다",
+            "알면서도",
+            "있는데도",
+            "있음에도",
         ] {
             assert_eq!(k.word_form(form), Status::Listed, "{form} should deinflect");
             assert_eq!(
@@ -1115,6 +1201,11 @@ mod tests {
         assert_eq!(k.word_form("갔다"), Status::Mature);
         assert_eq!(k.word_form("했읍니다"), Status::Mature);
         assert_eq!(k.word_form("했읍니까"), Status::Mature);
+        assert_eq!(k.word_form("하기를"), Status::Mature);
+        assert_eq!(k.word_form("했음을"), Status::Mature);
+        assert_eq!(k.word_form("했을텐데"), Status::Mature);
+        assert_eq!(k.word_form("가재요"), Status::Mature);
+        assert_eq!(k.word_form("간다고요"), Status::Mature);
         assert_eq!(k.word_form_matching("했읍니다", false), Status::NotInAnki);
         assert_eq!(
             k.word_form("가게"),
@@ -1137,6 +1228,14 @@ mod tests {
             "자리",
             "기분",
             "먹",
+            "정치",
+            "예상치",
+            "연습지",
+            "강타",
+            "기여",
+            "부여",
+            "시간",
+            "사건",
         ] {
             assert_eq!(
                 k.word_form(unknown),

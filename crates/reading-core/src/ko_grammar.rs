@@ -183,8 +183,34 @@ pub fn dict_queries_for_label(label: &str) -> Vec<String> {
         | "ㅐ contraction"
         | "러 + 어 → 래"
         | "되어 → 되 (nonstandard)"
+        | "이어 → 이여 (archaic/nonstandard)"
+        | "되어 → 되여 (archaic/nonstandard)"
         | "stem"
         | "-으-" => return out,
+        "-지 (하 contraction)" | "-지 (하 drop)" => {
+            push("-지".into());
+            return out;
+        }
+        "-게 (하 contraction)" => {
+            push("-게".into());
+            return out;
+        }
+        "-다 (하 contraction)" => {
+            push("-다".into());
+            return out;
+        }
+        "-건대 (하 contraction)" | "-건대 (하 drop)" => {
+            push("-건대".into());
+            return out;
+        }
+        "-고자 (하 contraction)" => {
+            push("-고자".into());
+            return out;
+        }
+        "-더라 (하 contraction)" => {
+            push("-더라".into());
+            return out;
+        }
         "-는 (contracted)" => {
             push("는".into());
             push("은".into());
@@ -485,6 +511,46 @@ fn exact_note(label: &str) -> Option<(&'static str, &'static str, &'static str)>
             "nonstandard 되 for 돼",
             "Informal spelling using 되- where standard orthography writes 돼- (contracted from 되어-).",
         ),
+        "이어 → 이여 (archaic/nonstandard)" => (
+            "Spelling",
+            "older/nonstandard 이여 for 이어",
+            "Pre-1988 or colloquial spelling writing 이여/이였- where modern standard orthography writes 이어/이었-.",
+        ),
+        "되어 → 되여 (archaic/nonstandard)" => (
+            "Spelling",
+            "older/nonstandard 되여 for 되어",
+            "Pre-1988 or colloquial spelling writing 되여/되였- where modern standard orthography writes 되어/되었-.",
+        ),
+        "-지 (하 contraction)" | "-지 (하 drop)" => (
+            "Contraction",
+            "하 + -지 contracted (간편치 / 생각지)",
+            "Standard 하-contraction (한글 맞춤법 제40항): 하 merges with -지 into -치 after vowels/sonorants (간편치) or drops after ㄱ/ㄷ/ㅂ/ㅅ (생각지).",
+        ),
+        "-게 (하 contraction)" => (
+            "Contraction",
+            "하 + -게 → -케 (가능케)",
+            "Standard 하-contraction (한글 맞춤법 제40항): 하 merges with -게 into -케 (가능케 하다 'make possible').",
+        ),
+        "-다 (하 contraction)" => (
+            "Contraction",
+            "하 + -다 → -타 (분명타)",
+            "Literary 하-contraction (한글 맞춤법 제40항): 하 merges with -다 into -타 (분명타, 무심타).",
+        ),
+        "-건대 (하 contraction)" | "-건대 (하 drop)" => (
+            "Contraction",
+            "하 + -건대 contracted (단언컨대 / 생각건대)",
+            "Formal 하-contraction of -하건대 ('in my estimation/assertion': 단언컨대, 확신컨대, 생각건대).",
+        ),
+        "-고자 (하 contraction)" => (
+            "Contraction",
+            "하 + -고자 → -코자 (성공코자)",
+            "Formal 하-contraction of -하고자 ('intending / in order to': 성공코자).",
+        ),
+        "-더라 (하 contraction)" => (
+            "Contraction",
+            "하 + -더라 → -터라 (생각터라)",
+            "Literary 하-contraction of -하더라 (retrospective 'I found that …').",
+        ),
         "-는 (contracted)" => (
             "Particle",
             "topic particle (contracted)",
@@ -753,10 +819,25 @@ fn exact_note(label: &str) -> Option<(&'static str, &'static str, &'static str)>
             "after doing / habitually",
             "Adds topic contrast to -고 ('after doing X, …') or forms the habitual pattern -고는/-곤 하다.",
         ),
-        "-고도" => (
+        "-고도" | "-고서도" => (
             "Connective",
             "even after doing",
             "Highlights a surprising contrast after completing an action ('even though / even after doing X').",
+        ),
+        "-고서는" => (
+            "Connective",
+            "after doing (topic/contrast)",
+            "Sequential -고서 with topic marker 는 ('after doing X, …').",
+        ),
+        "-고서야" => (
+            "Connective",
+            "only after doing",
+            "Emphatic sequential connective ('only after doing X did …').",
+        ),
+        "-고만" => (
+            "Connective",
+            "only doing / just …",
+            "Combines -고 with limiter 만 ('just doing X and nothing else', or before 말다).",
         ),
         "-고말고" => (
             "Ending",
@@ -823,10 +904,25 @@ fn exact_note(label: &str) -> Option<(&'static str, &'static str, &'static str)>
             "because / and then",
             "Shows cause/reason ('because / so', not used with imperatives) or tight sequence ('do X and then Y').",
         ),
-        "-아/어선" => (
+        "-아/어선" | "-아/어서는" => (
             "Connective",
             "if/since doing (-아/어서는)",
-            "Contraction of -아/어서는, often introducing a negative consequence ('if you do X like that, …').",
+            "Sequential/causal -아/어서 with topic marker 는, often introducing a negative consequence ('if you do X like that, …').",
+        ),
+        "-아/어서도" => (
+            "Connective",
+            "even after / even while",
+            "Concessive sequential connective ('even after doing X, …'; e.g. 죽어서도 'even in death').",
+        ),
+        "-아/어서야" => (
+            "Connective",
+            "only after / how could (if)",
+            "Emphatic -아/어서 + 야 ('only once X happened', or rhetorical 'if X, how could…').",
+        ),
+        "-아/어서만" => (
+            "Connective",
+            "only by doing",
+            "Sequential/causal -아/어서 with limiter 만 ('only by doing X').",
         ),
         "-아/어도" => (
             "Connective",
@@ -843,25 +939,32 @@ fn exact_note(label: &str) -> Option<(&'static str, &'static str, &'static str)>
             "should / I must",
             "Expresses determination or advice ('I ought to …', 'you should …').",
         ),
-        "-아/어다" | "-아/어다가" => (
-            "Connective",
-            "do X and bring/transfer",
-            "Shows completing an action on something and carrying it over to another place or action (사다가 'buy and bring').",
-        ),
+        "-아/어다" | "-아/어다가" | "-아/어다가는" | "-아/어다간" | "-아/어다도" => {
+            (
+                "Connective",
+                "do X and bring/transfer",
+                "Shows completing an action on something and carrying it over to another place or action (사다가 'buy and bring').",
+            )
+        }
         "-아/어지이다" => (
             "Ending",
             "archaic wish",
             "Archaic literary ending expressing a heartfelt wish ('may it become…').",
         ),
-        "-(으)면" => (
+        "-(으)면" | "-(으)면은" => (
             "Connective",
             "if / when",
-            "Standard conditional connective ('if …', 'whenever …').",
+            "Standard conditional connective ('if …', 'whenever …'). -(으)면은 adds colloquial topic emphasis.",
         ),
-        "-(으)면서" => (
+        "-(으)면서" | "-(으)면서는" => (
             "Connective",
             "while doing",
             "Two actions or states occurring simultaneously with the same subject ('while …', 'at the same time').",
+        ),
+        "-(으)면서도" => (
+            "Connective",
+            "even while doing (contrast)",
+            "Concessive simultaneous connective ('even though / even while doing X, …'; e.g. 알면서도 'even though I know').",
         ),
         "-(으)며" => (
             "Connective",
@@ -878,10 +981,10 @@ fn exact_note(label: &str) -> Option<(&'static str, &'static str, &'static str)>
             "because / when",
             "Gives a subjective reason (can be followed by commands/suggestions, unlike -아/어서) or marks a discovery ('when I did X, …').",
         ),
-        "-(으)니라" | "-느니라" => (
+        "-(으)니라" | "-느니라" | "-나니" | "-나니라" => (
             "Ending",
             "declarative (archaic/didactic)",
-            "Literary or didactic statement ending ('it is so / remember that…').",
+            "Literary or didactic statement/connective ending ('it is so / remember that…').",
         ),
         "-(으)니만큼" | "-(으)니만치" | "-느니만큼" | "-느니만치" => (
             "Connective",
@@ -908,10 +1011,10 @@ fn exact_note(label: &str) -> Option<(&'static str, &'static str, &'static str)>
             "rhetorical 'would/could …?'",
             "Literary rhetorical question ('how could one …?') or alternating connective ('doing X and Y').",
         ),
-        "-다가" | "-다가는" | "-다간" => (
+        "-다가" | "-다가는" | "-다간" | "-다가도" => (
             "Connective",
             "while doing (interrupted/shift)",
-            "Marks an action interrupted or shifting to another state ('while doing X, then Y'). -다가는/-다간 warns of a bad result if continued.",
+            "Marks an action interrupted or shifting to another state ('while doing X, then Y'). -다가는/-다간 warns of a bad result; -다가도 means 'even while doing X'.",
         ),
         "-자마자" => (
             "Connective",
@@ -960,6 +1063,12 @@ fn exact_note(label: &str) -> Option<(&'static str, &'static str, &'static str)>
             "verb → noun (-ing / to …)",
             "Turns a verb or adjective into a noun phrase (먹기 'eating', 읽기 쉽다 'easy to read').",
         ),
+        "-기를" | "-기가" | "-기는" | "-기도" | "-기만" | "-기에는" | "-기에도" | "-기보다"
+        | "-기까지" | "-기부터" | "-기조차" | "-기나" | "-기야" => (
+            "Nominalizer",
+            "-기 + particle (nominalized)",
+            "Nominalizer -기 followed by a particle (e.g. -기를 object, -기가 subject, -기도 'also does', -기만 'only', -기에는 'for …ing', -기보다 'rather than').",
+        ),
         "-기에" | "-길래" => (
             "Connective",
             "because / since (observed)",
@@ -990,6 +1099,13 @@ fn exact_note(label: &str) -> Option<(&'static str, &'static str, &'static str)>
             "nominalized literary ending",
             "Literary or familiar ending built on the nominalizer -(으)ㅁ (e.g. 감세 'I shall go').",
         ),
+        "-(으)ㅁ을" | "-(으)ㅁ이" | "-(으)ㅁ은" | "-(으)ㅁ에" | "-(으)ㅁ에도" | "-(으)ㅁ에는"
+        | "-(으)ㅁ으로" | "-(으)ㅁ으로써" | "-(으)ㅁ의" | "-(으)ㅁ과" | "-(으)ㅁ이나"
+        | "-(으)ㅁ이다" | "-(으)ㅁ이었다" | "-(으)ㅁ입니다" => (
+            "Nominalizer",
+            "-(으)ㅁ + particle (formal noun)",
+            "Formal nominalizer -(으)ㅁ followed by a particle or copula (e.g. 했음을 'that one did', 있음에도 'despite there being', 있음으로 'by being').",
+        ),
         "-는" => (
             "Modifier",
             "present noun modifier",
@@ -1012,10 +1128,21 @@ fn exact_note(label: &str) -> Option<(&'static str, &'static str, &'static str)>
             "background / but / and",
             "Sets up context/background for the next clause, softens a contrast ('but'), or trails off at sentence end to invite a response.",
         ),
-        "-는지" | "-(으)ㄴ지" => (
+        "-는데도" | "-(으)ㄴ데도" => (
+            "Connective",
+            "even though / despite",
+            "Concessive form of -는데/-(으)ㄴ데 + 도 ('even though …, still …'; e.g. 있는데도, 좋은데도).",
+        ),
+        "-는지" | "-(으)ㄴ지" | "-는지는" | "-(으)ㄴ지는" | "-는지를" | "-(으)ㄴ지를"
+        | "-는지가" | "-(으)ㄴ지가" => (
             "Connective",
             "whether / indirect question",
-            "Embeds an indirect question ('whether …', 'who/what/how …') or expresses mild wondering.",
+            "Embeds an indirect question ('whether …', 'who/what/how …'), optionally followed by a topic/object/subject particle.",
+        ),
+        "-는지도" | "-(으)ㄴ지도" => (
+            "Connective",
+            "even whether … (-(으)ㄴ지도)",
+            "Indirect question -는지/-(으)ㄴ지 + 도 ('even whether …', often with 모르다).",
         ),
         "-는가" | "-(으)ㄴ가" => (
             "Ending",
@@ -1236,11 +1363,29 @@ fn quotation_note(label: &str) -> Option<(&'static str, &'static str, String)> {
     };
 
     // Match speech-act prefix and tail.
-    let (kind, tail) = if core == "-느냐고" || core == "-(으)냐고" {
+    let (kind, tail) = if core == "-느냐고" || core == "-(으)냐고" || core == "-냐고" {
         return Some((
             "Quotation",
             "indirect question ('asked if…')",
-            "Quotes a question ('asked whether / what …', from -느냐/-(으)냐 + -고).".to_owned(),
+            format!(
+                "Quotes a question ('asked whether / what …', from -느냐/-(으)냐 + -고).{polite_suffix}"
+            ),
+        ));
+    } else if matches!(core, "-느냬" | "-(으)냬" | "-냬") {
+        return Some((
+            "Quotation",
+            "hearsay question ('asked whether …')",
+            format!(
+                "Spoken contraction of -(느/으)냐고 해: reports someone's question ('they asked whether …').{polite_suffix}"
+            ),
+        ));
+    } else if core == "-재" {
+        return Some((
+            "Quotation",
+            "hearsay 'let's …' (-자고 해)",
+            format!(
+                "Spoken contraction of -자고 해: reports a suggestion ('they suggested we …').{polite_suffix}"
+            ),
         ));
     } else if let Some(t) = core.strip_prefix("-는") {
         if t.starts_with(['다', '단', '담', '답', '대', '댄']) {
@@ -1266,7 +1411,19 @@ fn quotation_note(label: &str) -> Option<(&'static str, &'static str, String)> {
         ("imperative/copular quotation", &core["-(으)".len()..])
     } else {
         let t = core.strip_prefix("-자")?;
-        if matches!(t, "고" | "면" | "니까" | "며" | "면서" | "느니") {
+        if matches!(
+            t,
+            "고" | "면"
+                | "니까"
+                | "며"
+                | "면서"
+                | "느니"
+                | "네"
+                | "는데"
+                | "던데"
+                | "더라"
+                | "더라고"
+        ) {
             ("propositive quotation ('let's…')", t)
         } else {
             return None;
@@ -1295,6 +1452,18 @@ fn quotation_note(label: &str) -> Option<(&'static str, &'static str, String)> {
             "느니" => (
                 "saying 'let's …' (listed)",
                 "Lists quoted suggestions ('saying let's do this, let's do that').",
+            ),
+            "네" => (
+                "hearsay 'let's …'",
+                "Reports a suggestion with mild surprise ('they say let's …').",
+            ),
+            "는데" => (
+                "they suggest 'let's …' (background)",
+                "Gives a quoted suggestion as background or contrast ('they say let's …, and/but …').",
+            ),
+            "던데" | "더라" | "더라고" => (
+                "recalled suggestion ('said let's …')",
+                "Recalls someone making a suggestion ('I heard them say let's …').",
             ),
             _ => return None,
         };
@@ -1398,11 +1567,27 @@ fn quotation_note(label: &str) -> Option<(&'static str, &'static str, String)> {
             "saying this and that",
             format!("Lists quoted claims from {mode_desc} ('saying … and …')."),
         ),
-        "더라" => (
+        "더라" | "더라고" | "더니" => (
             "recalled hearsay ('I heard …')",
-            format!("Combines {mode_desc} with retrospective -더라 ('I heard them say …')."),
+            format!("Combines {mode_desc} with retrospective -더라/-더니 ('I heard them say …')."),
         ),
-        "지" => (
+        "는데" => (
+            "they say … (background/contrast)",
+            format!("Combines {mode_desc} with -는데 ('they say …, and/but …')."),
+        ),
+        "던데" => (
+            "recalled hearsay (background)",
+            format!("Combines {mode_desc} with -던데 ('I heard them say …, and/but …')."),
+        ),
+        "잖아" => (
+            "they say …, you know",
+            format!("Combines {mode_desc} with -잖아 ('you know they say …!')."),
+        ),
+        "거든" => (
+            "because they say … (you see)",
+            format!("Combines {mode_desc} with -거든 ('because they say …, you see')."),
+        ),
+        "지" | "죠" => (
             "right? (confirming hearsay)",
             format!("Confirms {mode_desc} ('they say …, right?')."),
         ),
@@ -1513,10 +1698,10 @@ fn retrospective_note(label: &str) -> Option<(&'static str, &'static str, String
             "recalled / incomplete past modifier",
             "Modifies a noun with a recalled, habitual, or unfinished past action (먹던 빵 'the bread I was eating').",
         ),
-        "-던데" => (
+        "-던데" | "-던데도" => (
             "Retrospective",
             "I noticed … (background/contrast)",
-            "Recalls a past observation as background or mild contrast ('I saw it was …, and/but …').",
+            "Recalls a past observation as background or contrast ('I saw it was …, and/but …'; -던데도 adds 'even though').",
         ),
         "-던가" => (
             "Retrospective",
@@ -1597,9 +1782,9 @@ fn formal_humble_note(label: &str) -> Option<(&'static str, &'static str, String
             "archaic polite 하오체",
             "Archaic or literary respectful ending (하오체/하소서체) used in historical prose.",
         ),
-        "-옵니다" | "-옵니까" | "-옵-" | "-사옵-" | "-사오-" | "-자옵-" | "-자오-" | "-삽-"
-        | "-잡-" | "-사옵디다" | "-사옵디까" | "-사오리까" | "-사오리다" | "-사오리이까"
-        | "-사오리이다" | "-사오이다" | "-사와" | "-사외다" => (
+        "-옵니다" | "-옵니까" | "-옵-" | "-(으)옵-" | "-사옵-" | "-사오-" | "-자옵-" | "-자오-"
+        | "-삽-" | "-잡-" | "-사옵디다" | "-사옵디까" | "-사오리까" | "-사오리다"
+        | "-사오리이까" | "-사오리이다" | "-사오이다" | "-사와" | "-사외다" => (
             "Humble",
             "archaic humble honorific",
             "Classical/archaic humble marker (-옵-/-사옵-/-자옵-) elevating the listener in historical or ceremonial Korean.",
@@ -1745,7 +1930,18 @@ fn family_note(label: &str) -> Option<(&'static str, &'static str, String)> {
     if let Some(rest) = label.strip_prefix("-(으)ㄹ") {
         if matches!(
             rest,
-            " 거야" | " 거예요" | " 것이다" | " 것입니다" | " 거다" | " 겁니다"
+            " 거야"
+                | " 거예요"
+                | " 것이다"
+                | " 것입니다"
+                | " 거다"
+                | " 겁니다"
+                | "거야"
+                | "거예요"
+                | "것이다"
+                | "것입니다"
+                | "거다"
+                | "겁니다"
         ) {
             return Some((
                 "Future",
@@ -1763,6 +1959,26 @@ fn family_note(label: &str) -> Option<(&'static str, &'static str, String)> {
             ""
         };
         let (cat, gloss, detail) = match core {
+            " 텐데" | "텐데" => (
+                "Connective",
+                "would probably …, so/but",
+                "Expresses a strong supposition or expectation as background/contrast ('I suppose it will/would …, so/but …').",
+            ),
+            " 테니" | " 테니까" | "테니" | "테니까" => (
+                "Connective",
+                "since I will / since it probably will",
+                "States speaker's intention or strong presumption as the reason for the next clause ('I'll do X, so Y' / 'since it will probably …').",
+            ),
+            "테면" => (
+                "Connective",
+                "if intending to / if one can",
+                "Conditional on intention ('if you intend/want to …', from -(으)ㄹ 터이면).",
+            ),
+            "테다" | "테야" | "테죠" | "테지" => (
+                "Future",
+                "will / surely (-(으)ㄹ 터이다)",
+                "Expresses strong determination or presumption ('I will …', 'it must/will surely …').",
+            ),
             "까" => (
                 "Ending",
                 "shall we? / I wonder if",
@@ -1788,10 +2004,10 @@ fn family_note(label: &str) -> Option<(&'static str, &'static str, String)> {
                 "the more … the more",
                 "Shows proportional increase ('the more X, the more Y'). -싸록 is an older/dialectal variant.",
             ),
-            "지" => (
+            "지" | "지는" | "지를" | "지가" => (
                 "Connective",
                 "whether / might",
-                "Embeds an uncertain or future indirect question ('whether … will …').",
+                "Embeds an uncertain or future indirect question ('whether … will …'), optionally followed by a topic/object/subject particle.",
             ),
             "지라도" => (
                 "Connective",
@@ -2029,6 +2245,25 @@ mod tests {
         assert_eq!(eup.notes[1].dict_queries, ["-읍니다", "-습니다", "-ㅂ니다"]);
         assert_eq!(eup.steps.first().map(|s| s.from.as_str()), Some("하다"));
         assert_eq!(eup.steps.last().map(|s| s.to.as_str()), Some("했읍니다"));
+
+        let ha_c = explain("가능케", "가능하다", &["-게 (하 contraction)"]);
+        assert_eq!(
+            ha_c.steps.first().map(|s| s.from.as_str()),
+            Some("가능하다")
+        );
+        assert_eq!(ha_c.steps.last().map(|s| s.to.as_str()), Some("가능케"));
+        assert_eq!(ha_c.notes[0].dict_queries, ["-게"]);
+
+        let b_eup = explain("고마웁니다", "고맙다", &["-ㅂ니다", "ㅂ irregular"]);
+        assert_eq!(b_eup.steps.first().map(|s| s.from.as_str()), Some("고맙다"));
+        assert_eq!(
+            b_eup.steps.last().map(|s| s.to.as_str()),
+            Some("고마웁니다")
+        );
+
+        let nom = explain("했음을", "하다", &["-(으)ㅁ을", "-으-", "-았/었-"]);
+        assert_eq!(nom.steps.first().map(|s| s.from.as_str()), Some("하다"));
+        assert_eq!(nom.steps.last().map(|s| s.to.as_str()), Some("했음을"));
     }
 
     #[test]

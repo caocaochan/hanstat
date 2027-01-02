@@ -4199,6 +4199,27 @@ mod latin_tests {
                 serde_json::json!(["바다", "바다", "Noun", "n", 398, ["sea"], 5, "★★★"]),
                 serde_json::json!(["먹다", "먹다", "Verb", "v", 398, ["to eat"], 6, "★★★"]),
                 serde_json::json!(["하다", "하다", "Verb", "v", 500, ["to do"], 7, "★★★"]),
+                serde_json::json!([
+                    "간편하다",
+                    "간편하다",
+                    "Adjective",
+                    "adj",
+                    300,
+                    ["simple"],
+                    8,
+                    "★★"
+                ]),
+                serde_json::json!(["정치", "정치", "Noun", "n", 400, ["politics"], 9, "★★★"]),
+                serde_json::json!([
+                    "정하다",
+                    "정하다",
+                    "Verb",
+                    "v",
+                    450,
+                    ["to decide"],
+                    10,
+                    "★★★"
+                ]),
             ],
         );
 
@@ -4252,6 +4273,14 @@ mod latin_tests {
         assert_eq!(r.groups[0].headword, "하다");
         assert_eq!(r.groups[0].matched, 4);
         assert_eq!(r.groups[0].trace, ["-읍니다", "-았/었-"]);
+
+        // 하-contraction matches 간편치 → 간편하다, while exact noun 정치 stays 정치.
+        let r = eng.lookup_limit("간편치 않다", 5, false);
+        assert_eq!(r.groups[0].headword, "간편하다");
+        assert_eq!(r.groups[0].matched, 3);
+        let r = eng.lookup_limit("정치가", 5, false);
+        assert_eq!(r.groups[0].headword, "정치");
+        assert!(r.groups.iter().all(|g| g.headword != "정하다"));
     }
 
     #[test]

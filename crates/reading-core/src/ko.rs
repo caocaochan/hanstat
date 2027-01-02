@@ -100,6 +100,8 @@ enum Guard {
     VowelOrL,
     /// Ends in ㅏ, ㅓ, ㅑ or ㅕ.
     AEo,
+    /// Ends in a voiceless obstruent ㄱ, ㄷ, ㅂ or ㅅ (for `하` drop: 생각지, 익숙지).
+    Voiceless,
 }
 
 struct Rule {
@@ -110,6 +112,8 @@ struct Rule {
     guard: Guard,
     /// Syllables the result must keep, at least.
     min_syllables: usize,
+    /// If > 0, results with fewer than this many syllables are marked `Ambiguous`.
+    min_normal_syllables: usize,
     label: &'static str,
     stems: Stems,
     fallback: bool,
@@ -188,11 +192,14 @@ fn rules() -> &'static Rules {
 /// Endings that leave the stem as it is (spec: "Direct").
 #[rustfmt::skip]
 const DIRECT: &[&str] = &[
-    // -고, -지, -게, -기 and their contractions with 는/를.
-    "고", "고서", "고요", "고는", "곤", "고도", "고말고", "고야", "고자", "고저",
-    "지", "지요", "죠", "지만", "지마는", "지만서도", "진", "질",
-    "게", "게끔", "게나", "게시리",
-    "기", "기에", "기로", "긴", "길", "길래", "기로서니", "기로서", "기로니", "기로선들",
+    // -고, -지, -게, -기 and their contractions/particles.
+    "고", "고서", "고서도", "고서는", "고서야", "고요", "고는", "곤", "고도", "고만", "고말고",
+    "고말고요", "고야", "고자", "고저",
+    "지", "지요", "죠", "지만", "지만요", "지마는", "지만서도", "진", "질",
+    "게", "게요", "게끔", "게나", "게시리",
+    "기", "기에", "기에는", "기에도", "기로", "긴", "길", "길래", "기로서니", "기로서", "기로니",
+    "기로선들", "기를", "기가", "기는", "기도", "기만", "기보다", "기까지", "기부터", "기조차",
+    "기나", "기야",
     "도록", "듯", "듯이", "되",
     // Old humble -옵- before -니다 (가옵니다; -사옵- is a prefinal).
     "옵니다", "옵니까",
@@ -202,20 +209,24 @@ const DIRECT: &[&str] = &[
     "든", "든지", "든가", "든걸", "든고", "든데",
     // -다 and the quoting endings built on it (adjectives, 이다, after
     // -았/었- and -겠-).
-    "다", "다가", "다가는", "다간", "다면", "다고", "다는", "단", "다니", "다니까", "다며",
-    "다면서", "단다", "답니다", "답니까", "다네", "다나", "다느니", "다더라", "다지", "다만",
-    "다마는", "담", "답시고", "다오", "다손", "다시피", "다마다", "도다",
+    "다", "다가", "다가는", "다간", "다가도", "다가요", "다면", "다고", "다고요", "다는", "단",
+    "다니", "다니까", "다니까요", "다며", "다면서", "다면서요", "단다", "답니다", "답니까",
+    "다네", "다네요", "다나", "다느니", "다더라", "다더라고요", "다더니", "다는데", "다는데요",
+    "다던데", "다던데요", "다잖아", "다잖아요", "다거든", "다거든요", "다지", "다지요", "다죠",
+    "다만", "다마는", "담", "답시고", "다오", "다손", "다시피", "다마다", "도다",
     "대", "대요",
     // -더- (what one saw), and its -드- spelling.
     "더라", "더니", "더라도", "더라고", "더래", "더래요", "더라면", "더군", "더군요",
     "더구나", "더구먼", "더구만", "더구려", "더냐", "더니만", "더니마는", "더니라",
-    "더이다", "더이까", "더니이다", "던", "던데", "던데요", "던가", "던걸", "던지", "던고",
-    "던바", "던들", "데", "데요",
-    "드라", "드라도", "드니", "드군", "드냐", "드라면",
+    "더이다", "더이까", "더니이다", "던", "던데", "던데요", "던데도", "던가", "던가요",
+    "던걸", "던걸요", "던지", "던지요", "던고", "던바", "던들", "데", "데요",
+    "드라", "드라도", "드니", "드라고요", "드래요", "드군", "드군요", "드냐", "드라면", "든데요",
     // Exclamations.
     "군", "군요", "구나", "구먼", "구만", "구려", "구료", "구면",
-    // -자.
-    "자", "자고", "자마자", "자면", "자니까", "자며", "자면서", "자느니", "자꾸나", "자구",
+    // -자 and propositive quotations.
+    "자", "자고", "자고요", "자마자", "자면", "자니까", "자며", "자면서", "자느니", "자꾸나",
+    "자구", "자네요", "자는데", "자는데요", "자던데", "자던데요", "자더라", "자더라고요",
+    "재", "재요",
 ];
 
 /// 이다 and 아니다 only.
@@ -246,18 +257,26 @@ const AFTER_CONSONANT_EUP: &[&str] = &[
 /// Endings whose ㄴ, ㅂ or ㅅ drops a stem's ㄹ (사네, 산다, 사는, 삽니다).
 #[rustfmt::skip]
 const DROP_L: &[&str] = &[
-    "네", "네요", "니", "나", "나요", "냐", "남", "나이다", "나이까",
+    "네", "네요", "니", "나", "나요", "나니", "나니라", "냐", "냐고요", "냬", "냬요", "남",
+    "나이다", "나이까",
     // -는-, -느-.
-    "는", "는데", "는데요", "는지", "는가", "는군", "는군요", "는구나", "는구먼", "는구만",
-    "는구려", "는걸", "는감", "는고", "는바", "는지라", "는지고", "는뎁쇼", "는도다",
-    "는구료", "는구면", "는과니", "는궈니",
-    "느냐", "느냐고", "느뇨", "느라", "느라고", "느니", "느니라", "느니만큼", "느니만치",
+    "는", "는데", "는데요", "는데도", "는지", "는지요", "는지도", "는지는", "는지를", "는지가",
+    "는가", "는가요", "는군", "는군요", "는구나", "는구먼", "는구만", "는구려", "는걸", "는걸요",
+    "는감", "는고", "는바", "는지라", "는지고", "는뎁쇼", "는도다", "는구료", "는구면", "는과니",
+    "는궈니",
+    "느냐", "느냐고", "느냐고요", "느냬", "느냬요", "느뇨", "느라", "느라고", "느니", "느니라",
+    "느니만큼", "느니만치",
     // -ㄴ/는다 and the quoting endings built on it (verbs).
     "는다", "는대", "는대요", "ㄴ다", "ㄴ대", "ㄴ대요",
-    "ㄴ다고", "는다고", "ㄴ다면", "는다면", "ㄴ다니", "는다니", "ㄴ다는", "는다는",
-    "ㄴ단", "는단", "ㄴ다니까", "는다니까", "ㄴ다며", "는다며", "ㄴ다면서", "는다면서",
-    "ㄴ단다", "는단다", "ㄴ답니다", "는답니다", "ㄴ답니까", "는답니까", "ㄴ다네", "는다네",
-    "ㄴ다나", "는다나", "ㄴ다느니", "는다느니", "ㄴ다더라", "는다더라", "ㄴ다지", "는다지",
+    "ㄴ다고", "는다고", "ㄴ다고요", "는다고요", "ㄴ다면", "는다면", "ㄴ다니", "는다니",
+    "ㄴ다는", "는다는", "ㄴ단", "는단", "ㄴ다니까", "는다니까", "ㄴ다니까요", "는다니까요",
+    "ㄴ다며", "는다며", "ㄴ다면서", "는다면서", "ㄴ다면서요", "는다면서요",
+    "ㄴ단다", "는단다", "ㄴ답니다", "는답니다", "ㄴ답니까", "는답니까",
+    "ㄴ다네", "는다네", "ㄴ다네요", "는다네요", "ㄴ다나", "는다나", "ㄴ다느니", "는다느니",
+    "ㄴ다더라", "는다더라", "ㄴ다더라고요", "는다더라고요", "ㄴ다더니", "는다더니",
+    "ㄴ다는데", "ㄴ다는데요", "는다는데", "는다는데요", "ㄴ다던데", "ㄴ다던데요", "는다던데",
+    "는다던데요", "ㄴ다잖아", "ㄴ다잖아요", "는다잖아", "는다잖아요", "ㄴ다거든", "ㄴ다거든요",
+    "는다거든", "는다거든요", "ㄴ다지", "는다지", "ㄴ다지요", "는다지요", "ㄴ다죠", "는다죠",
     "ㄴ다만", "는다만", "ㄴ담", "는담", "ㄴ답시고", "는답시고", "ㄴ댄다", "는댄다",
     // Literary.
     "노라", "노라면", "노라고", "노라니", "노라니까", "노니", "누나", "누먼", "누만",
@@ -268,51 +287,67 @@ const DROP_L: &[&str] = &[
 /// Endings of the 으 class: 으 after a consonant stem (먹으면, 가면, 살면).
 #[rustfmt::skip]
 const WITH_EU: &[&str] = &[
-    "면", "면서", "며", "므로",
-    "니까", "니깐", "니까는", "니까느루", "니", "니라", "니만큼", "니만치", "나", "나마",
-    "냐", "냐고", "뇨", "락", "러", "랴",
+    "면", "면요", "면은", "면서", "면서도", "면서는", "면서요", "며", "므로",
+    "니까", "니까요", "니깐", "니까는", "니까느루", "니", "니라", "니만큼", "니만치", "나", "나마",
+    "냐", "냐고", "냐고요", "냬", "냬요", "뇨", "락", "러", "랴",
     "려", "려고", "려면", "려나", "려니", "려니와", "렴", "려무나", "려마", "련", "려거든",
     "려든", "련만", "련마는", "렵니다", "렵니까", "렷다",
     "리라", "리까", "리니", "리니라", "리로다", "리만큼", "리만치", "리오",
     // Commands, plain and quoted.
-    "라", "라고", "라면", "라니", "라니까", "라며", "라면서", "란", "란다", "랍니다", "라네",
-    "라나", "라느니", "라지", "람", "래", "래요", "라구", "라손", "라오", "랍니까",
+    "라", "라고", "라고요", "라면", "라니", "라니까", "라니까요", "라며", "라면서", "라면서요",
+    "란", "란다", "랍니다", "라네", "라네요", "라나", "라느니", "라는데", "라는데요",
+    "라던데", "라던데요", "라더니", "라더라고요", "라잖아", "라잖아요", "라거든", "라거든요",
+    "라지", "라지요", "라죠", "람", "래", "래요", "라구", "라손", "라오", "랍니까",
     "세", "세나", "세요", "소서", "시오", "십시오", "십사", "십시다", "시압", "사이다",
     "ㅂ시다", "ㅂ시오", "ㅂ쇼",
     // 하오체.
     "오", "오이다", "외다", "오이까", "오니까", "오리이까", "오리이다",
     "옵소서", "옵디다", "옵디까",
     // -(으)ㄴ.
-    "ㄴ데", "ㄴ데요", "ㄴ지", "ㄴ가", "ㄴ가요", "ㄴ걸", "ㄴ감", "ㄴ고", "ㄴ바", "ㄴ지라",
-    "ㄴ지고", "ㄴ뎁쇼", "ㄴ들", "ㄴ즉", "ㄴ즉슨",
+    "ㄴ데", "ㄴ데요", "ㄴ데도", "ㄴ지", "ㄴ지요", "ㄴ지도", "ㄴ지는", "ㄴ지를", "ㄴ지가",
+    "ㄴ가", "ㄴ가요", "ㄴ걸", "ㄴ걸요", "ㄴ감", "ㄴ고", "ㄴ바", "ㄴ지라", "ㄴ지고", "ㄴ뎁쇼",
+    "ㄴ들", "ㄴ즉", "ㄴ즉슨",
     // -(으)ㄹ.
     "ㄹ까", "ㄹ까요", "ㄹ게", "ㄹ게요", "ㄹ께", "ㄹ께요", "ㄹ래", "ㄹ래요", "ㄹ려고",
-    "ㄹ수록", "ㄹ싸록", "ㄹ지", "ㄹ지라도", "ㄹ지도", "ㄹ는지", "ㄹ런지", "ㄹ걸",
+    "ㄹ수록", "ㄹ싸록", "ㄹ지", "ㄹ지라도", "ㄹ지도", "ㄹ지도요", "ㄹ지는", "ㄹ지를", "ㄹ지가",
+    "ㄹ는지", "ㄹ런지", "ㄹ걸", "ㄹ걸요",
     "ㄹ라", "ㄹ라고", "ㄹ라치면", "ㄹ망정", "ㄹ지언정", "ㄹ뿐더러", "ㄹ밖에", "ㄹ세라",
     "ㄹ진대", "ㄹ진저", "ㄹ지니", "ㄹ지니라", "ㄹ지나", "ㄹ지며", "ㄹ지라", "ㄹ지로다",
     "ㄹ세", "ㄹ새", "ㄹ소냐", "ㄹ쏘냐", "ㄹ손가", "ㄹ쏜가", "ㄹ꼬", "ㄹ거나", "ㄹ깝쇼",
     "ㄹ시", "ㄹ러니", "ㄹ러라", "ㄹ런가", "ㄹ레", "ㄹ레라", "ㄹ지어다", "ㄹ작시면", "ㄹ사",
     "ㄹ데라니", "ㄹ시고", "ㄹ이만큼", "ㄹ런고", "ㄹ세말이지", "ㄹ진대는", "ㄹ진댄",
     "ㄹ 거야", "ㄹ 거예요", "ㄹ 것이다", "ㄹ 것입니다", "ㄹ 거다", "ㄹ 겁니다", "ㄹ락 말락",
-    // -(으)ㅁ.
+    "ㄹ거야", "ㄹ거예요", "ㄹ것이다", "ㄹ것입니다", "ㄹ거다", "ㄹ겁니다",
+    "ㄹ 텐데", "ㄹ 텐데요", "ㄹ 테니", "ㄹ 테니까",
+    "ㄹ텐데", "ㄹ텐데요", "ㄹ테니", "ㄹ테니까", "ㄹ테면", "ㄹ테다", "ㄹ테야", "ㄹ테죠", "ㄹ테지요",
+    // -(으)ㅁ and nominalized -(으)ㅁ + particles.
     "ㅁ세", "ㅁ도", "ㅁ에랴",
+    "ㅁ을", "ㅁ이", "ㅁ은", "ㅁ에", "ㅁ에도", "ㅁ에는", "ㅁ으로", "ㅁ으로써", "ㅁ의", "ㅁ과",
+    "ㅁ이나", "ㅁ이다", "ㅁ이었다", "ㅁ입니다",
 ];
 
 /// Endings of the 아/어 class (먹어서, 가요).
 #[rustfmt::skip]
 const AFTER_AF: &[&str] = &[
-    "서", "서요", "선", "요", "도", "도요", "야", "야만", "야지", "야지요", "야죠", "라",
-    "다", "다가", "지이다",
+    "서", "서요", "선", "서도", "서는", "서야", "서만", "요", "도", "도요", "야", "야만", "야지",
+    "야지요", "야죠", "라", "다", "다가", "다가는", "다간", "다도", "지이다",
 ];
 
 fn direct_stems(ending: &str) -> u32 {
     match ending {
         "자" => V | I | TENSED,
-        "게나" | "고야" | "거라" | "너라" | "자고" | "자마자" | "자면" | "자니까" | "자며"
-        | "자면서" | "자느니" | "자꾸나" | "자구" | "자손" => V,
+        "게나" | "고야" | "거라" | "너라" | "자고" | "자고요" | "자마자" | "자면" | "자니까"
+        | "자며" | "자면서" | "자느니" | "자꾸나" | "자구" | "자손" | "자네요" | "자는데"
+        | "자는데요" | "자던데" | "자던데요" | "자더라" | "자더라고요" | "재" | "재요" => {
+            V
+        }
         "고자" | "고저" => V | NEUN_ADJECTIVE,
-        "다고" | "다는" | "다면" | "단" | "다며" | "다면서" | "단다" | "다네" | "다나"
-        | "다느니" | "다니까" | "다더라" | "다지" | "답시고" => A | COPULA | TENSED,
+        "다고" | "다고요" | "다는" | "다면" | "단" | "다며" | "다면서" | "다면서요" | "단다"
+        | "다네" | "다네요" | "다나" | "다느니" | "다니까" | "다니까요" | "다더라"
+        | "다더라고요" | "다더니" | "다는데" | "다는데요" | "다던데" | "다던데요" | "다잖아"
+        | "다잖아요" | "다거든" | "다거든요" | "다지" | "다지요" | "다죠" | "답시고" => {
+            A | COPULA | TENSED
+        }
         _ => STEM,
     }
 }
@@ -335,12 +370,14 @@ fn drop_l_stems(ending: &str) -> u32 {
 
 fn eu_stems(ending: &str) -> u32 {
     match ending {
-        "ㄴ데" | "ㄴ지" | "ㄴ가" | "ㄴ가요" | "ㄴ감" | "ㄴ고" | "ㄴ뎁쇼" => {
+        "ㄴ데" | "ㄴ데도" | "ㄴ지" | "ㄴ가" | "ㄴ가요" | "ㄴ감" | "ㄴ고" | "ㄴ뎁쇼" => {
             A | COPULA | TENSED
         }
-        "라" | "라고" | "라구" | "라면" | "라니" | "라니까" | "라며" | "라면서" | "란" | "란다"
-        | "랍니다" | "랍니까" | "라네" | "라나" | "라느니" | "라지" | "람" | "래" | "래요"
-        | "라손" | "라오" => V | COPULA,
+        "라" | "라고" | "라고요" | "라구" | "라면" | "라니" | "라니까" | "라니까요" | "라며"
+        | "라면서" | "라면서요" | "란" | "란다" | "랍니다" | "랍니까" | "라네" | "라네요"
+        | "라나" | "라느니" | "라는데" | "라는데요" | "라던데" | "라던데요" | "라더니"
+        | "라더라고요" | "라잖아" | "라잖아요" | "라거든" | "라거든요" | "라지" | "라지요"
+        | "라죠" | "람" | "래" | "래요" | "라손" | "라오" => V | COPULA,
         "러" | "렴" | "려마" | "려무나" | "세" | "세나" | "시오" | "십시오" | "십사" | "십시다"
         | "시압" | "ㅂ시다" | "ㅂ시오" | "ㅂ쇼" | "ㄹ게" | "ㄹ게요" | "ㄹ래" | "ㄹ래요"
         | "ㄹ락 말락" | "ㄹ지어다" => V,
@@ -365,6 +402,7 @@ fn build() -> Rules {
             cout,
             guard,
             min_syllables: 1,
+            min_normal_syllables: 0,
             label,
             stems,
             fallback,
@@ -440,6 +478,19 @@ fn build() -> Rules {
         Stems::Keep(I),
         false,
     );
+    // Pre-1988 ㅂ-irregular + -웁니다/-웁니까 (고마웁니다, 아름다웁니다, 추웁니다).
+    for (surface, lbl) in [("웁니다", "-ㅂ니다"), ("웁니까", "-ㅂ니까")] {
+        put(
+            surface,
+            "우",
+            ANY,
+            UF,
+            Guard::VowelOrL,
+            lbl,
+            Stems::Keep(STEM),
+            false,
+        );
+    }
 
     let tense = Stems::Unwrap {
         outer: TENSED,
@@ -539,6 +590,22 @@ fn build() -> Rules {
         Guard::None,
         "되어 → 되 (nonstandard)",
     );
+    add(
+        "ㅣㅇㅕ",
+        "ㅣ",
+        AF,
+        ST,
+        Guard::None,
+        "이어 → 이여 (archaic/nonstandard)",
+    );
+    add(
+        "ㅗㅣㅇㅕ",
+        "ㅗㅣ",
+        AF,
+        ST,
+        Guard::None,
+        "되어 → 되여 (archaic/nonstandard)",
+    );
     add("ㅓ", "ㅡ", AF, ST, Guard::None, "");
     add("ㅏ", "ㅡ", AF, ST, Guard::None, "");
     add("ㅇㅜㅓ", "ㅂ", AF, ST, Guard::None, "ㅂ irregular");
@@ -580,12 +647,40 @@ fn build() -> Rules {
     add("잖", "", ST, ST, Guard::None, "-잖-");
     add("야", "", ST, AF, Guard::None, "-아/어야");
     add("옵", "", ST, ST, Guard::Vowel, "-옵-");
+    add("으옵", "", ST, PV, Guard::Consonant, "-(으)옵-");
     for e in ["사옵", "사오", "자옵", "자오", "삽", "잡"] {
         add(e, "", ST, ST, Guard::Consonant, label_prefinal(e));
     }
 
     // A stem's dictionary form.
     add("", "다", ST, V | A | I, Guard::None, "");
+
+    // 하 contractions (한글 맞춤법 제40항): 간편치, 가능케, 분명타, 단언컨대,
+    // 성공코자, 생각터라, 생각건대, 생각지. Short/collision-prone forms stay
+    // Ambiguous so exact nouns (정치, 위치, 예상치, 연습지, 강타) are never shadowed.
+    for (from, guard, min_syl, min_normal, lbl, fallback) in [
+        ("컨대", Guard::None, 2, 0, "-건대 (하 contraction)", false),
+        ("코자", Guard::None, 2, 0, "-고자 (하 contraction)", false),
+        ("터라", Guard::None, 2, 0, "-더라 (하 contraction)", false),
+        ("건대", Guard::Voiceless, 3, 0, "-건대 (하 drop)", false),
+        ("케", Guard::None, 2, 3, "-게 (하 contraction)", false),
+        ("타", Guard::None, 2, 3, "-다 (하 contraction)", false),
+        ("치", Guard::None, 2, 0, "-지 (하 contraction)", true),
+        ("지", Guard::Voiceless, 3, 0, "-지 (하 drop)", true),
+    ] {
+        list.push(Rule {
+            from: hangul::decompose(from),
+            to: hangul::decompose("하"),
+            cin: ANY,
+            cout: ST,
+            guard,
+            min_syllables: min_syl,
+            min_normal_syllables: min_normal,
+            label: lbl,
+            stems: Stems::Keep(V | A),
+            fallback,
+        });
+    }
 
     // Nouns and pronouns with 는/를 contracted into them (제33항).
     list.push(Rule {
@@ -595,6 +690,7 @@ fn build() -> Rules {
         cout: PN,
         guard: Guard::Vowel,
         min_syllables: 1,
+        min_normal_syllables: 0,
         label: "-는 (contracted)",
         stems: Stems::Keep(STEM),
         fallback: false,
@@ -606,6 +702,7 @@ fn build() -> Rules {
         cout: PN,
         guard: Guard::Vowel,
         min_syllables: 1,
+        min_normal_syllables: 0,
         label: "-를 (contracted)",
         stems: Stems::Keep(STEM),
         fallback: false,
@@ -617,6 +714,7 @@ fn build() -> Rules {
         cout: N,
         guard: Guard::Vowel,
         min_syllables: MIN_NOUN_SYLLABLES,
+        min_normal_syllables: MIN_NOUN_SYLLABLES + 1,
         label: "-는 (contracted)",
         stems: Stems::Keep(STEM),
         fallback: false,
@@ -628,6 +726,7 @@ fn build() -> Rules {
         cout: N,
         guard: Guard::Vowel,
         min_syllables: MIN_NOUN_SYLLABLES,
+        min_normal_syllables: MIN_NOUN_SYLLABLES + 1,
         label: "-를 (contracted)",
         stems: Stems::Keep(STEM),
         fallback: false,
@@ -639,6 +738,7 @@ fn build() -> Rules {
         cout: PN,
         guard: Guard::None,
         min_syllables: 1,
+        min_normal_syllables: 0,
         label: "-이 (contracted)",
         stems: Stems::Keep(STEM),
         fallback: false,
@@ -702,6 +802,7 @@ fn guard_ok(g: Guard, rest: &[char]) -> bool {
         Guard::Consonant => last.is_some_and(hangul::is_consonant),
         Guard::VowelOrL => last.is_some_and(|c| hangul::is_vowel(c) || c == 'ㄹ'),
         Guard::AEo => matches!(last, Some('ㅏ' | 'ㅓ' | 'ㅑ' | 'ㅕ')),
+        Guard::Voiceless => matches!(last, Some('ㄱ' | 'ㄷ' | 'ㅂ' | 'ㅅ')),
     }
 }
 
@@ -803,16 +904,14 @@ pub fn deinflect_jamo(jamo: &[char], word: &str) -> Vec<Candidate> {
             let mut next = Vec::with_capacity(rest.len() + r.to.len());
             next.extend_from_slice(rest);
             next.extend_from_slice(&r.to);
-            let limit = if r.cout == N {
-                MIN_NOUN_SYLLABLES + 1
-            } else {
-                r.min_syllables
-            };
+            let limit = r.min_syllables.max(r.min_normal_syllables);
             let count = syllables(&next, limit);
             if count < r.min_syllables {
                 continue;
             }
-            let fallback = fallback || r.fallback || (r.cout == N && count == MIN_NOUN_SYLLABLES);
+            let fallback = fallback
+                || r.fallback
+                || (r.min_normal_syllables > 0 && count < r.min_normal_syllables);
             let mut t = trace.clone();
             if !r.label.is_empty() {
                 t.push(r.label);
@@ -989,16 +1088,14 @@ pub fn explain_conjugation(
             let mut next = Vec::with_capacity(rest.len() + r.to.len());
             next.extend_from_slice(rest);
             next.extend_from_slice(&r.to);
-            let limit = if r.cout == N {
-                MIN_NOUN_SYLLABLES + 1
-            } else {
-                r.min_syllables
-            };
+            let limit = r.min_syllables.max(r.min_normal_syllables);
             let count = syllables(&next, limit);
             if count < r.min_syllables {
                 continue;
             }
-            let fallback = fallback || r.fallback || (r.cout == N && count == MIN_NOUN_SYLLABLES);
+            let fallback = fallback
+                || r.fallback
+                || (r.min_normal_syllables > 0 && count < r.min_normal_syllables);
             let mut t = trace.clone();
             if !r.label.is_empty() {
                 t.push(r.label);
@@ -1596,6 +1693,136 @@ mod tests {
         let hit = c.iter().find(|c| c.text == "하다").unwrap();
         assert_eq!(hit.kind, CandidateKind::Normal);
         assert_eq!(hit.trace, vec!["-읍니다", "-았/었-"]);
+    }
+
+    #[test]
+    fn archaic_ha_contractions_and_modern_endings() {
+        // 1. Pre-1988 ㅂ-irregular -웁니다/-웁니까, -이였-/-되였-, literary -나니/-으옵-.
+        for (surface, dict, flags) in [
+            ("고마웁니다", "고맙다", A),
+            ("고마웁니까", "고맙다", A),
+            ("아름다웁니다", "아름답다", A),
+            ("어려웁니다", "어렵다", A),
+            ("추웁니다", "춥다", A),
+            ("학생이였다", "학생이다", I),
+            ("사람이였읍니다", "사람이다", I),
+            ("아니였다", "아니다", A),
+            ("되였다", "되다", V),
+            ("되여서", "되다", V),
+            ("가나니", "가다", V),
+            ("가나니라", "가다", V),
+            ("먹으옵고", "먹다", V),
+            ("받으옵나이다", "받다", V),
+        ] {
+            let cands = deinflect(surface);
+            assert!(
+                cands
+                    .iter()
+                    .any(|c| c.text == dict && c.accepts(flags) && c.kind == CandidateKind::Normal),
+                "{surface} should normally deinflect to {dict}; got {cands:?}"
+            );
+        }
+
+        // 2. 하 contractions (제40항): Normal for safe endings/3+ syllables, Ambiguous for short/noun-colliding forms.
+        for (surface, dict, expected_kind) in [
+            ("단언컨대", "단언하다", CandidateKind::Normal),
+            ("확신컨대", "확신하다", CandidateKind::Normal),
+            ("성공코자", "성공하다", CandidateKind::Normal),
+            ("생각터라", "생각하다", CandidateKind::Normal),
+            ("생각건대", "생각하다", CandidateKind::Normal),
+            ("가능케", "가능하다", CandidateKind::Normal),
+            ("간편케", "간편하다", CandidateKind::Normal),
+            ("분명타", "분명하다", CandidateKind::Normal),
+            ("무심타", "무심하다", CandidateKind::Normal),
+            ("편케", "편하다", CandidateKind::Ambiguous),
+            ("강타", "강하다", CandidateKind::Ambiguous),
+            ("간편치", "간편하다", CandidateKind::Ambiguous),
+            ("편치", "편하다", CandidateKind::Ambiguous),
+            ("예상치", "예상하다", CandidateKind::Ambiguous),
+            ("정치", "정하다", CandidateKind::Ambiguous),
+            ("생각지", "생각하다", CandidateKind::Ambiguous),
+            ("익숙지", "익숙하다", CandidateKind::Ambiguous),
+            ("연습지", "연습하다", CandidateKind::Ambiguous),
+        ] {
+            let cands = deinflect(surface);
+            let hit = cands
+                .iter()
+                .find(|c| c.text == dict && c.accepts(V | A))
+                .unwrap_or_else(|| panic!("{surface} should deinflect to {dict}; got {cands:?}"));
+            assert_eq!(
+                hit.kind, expected_kind,
+                "{surface} → {dict} expected {expected_kind:?}, got {:?}",
+                hit.kind
+            );
+        }
+        // Voiceless 하-drop must not fire after vowels/sonorants (편지 ≠ 편하다).
+        assert!(!finds("편지", "편하다", A));
+        assert!(!finds("반지", "반하다", V));
+
+        // 3. High-frequency modern endings: -기/-(으)ㅁ + particles, concessive -도,
+        //    indirect -지 + particles, polite/contracted quotatives, unspaced -ㄹ텐데/-ㄹ거야.
+        for (surface, dict, flags) in [
+            ("하기를", "하다", V),
+            ("하기가", "하다", V),
+            ("하기는", "하다", V),
+            ("하기도", "하다", V),
+            ("하기만", "하다", V),
+            ("하기에는", "하다", V),
+            ("보기보다", "보다", V),
+            ("했음을", "하다", V),
+            ("있음을", "있다", A),
+            ("없음에도", "없다", A),
+            ("있음은", "있다", A),
+            ("있음으로", "있다", A),
+            ("삶을", "살다", V),
+            ("있는데도", "있다", A),
+            ("했는데도", "하다", V),
+            ("좋은데도", "좋다", A),
+            ("알면서도", "알다", V),
+            ("웃으면서도", "웃다", V),
+            ("하면서도", "하다", V),
+            ("죽어서도", "죽다", V),
+            ("해서는", "하다", V),
+            ("되어서야", "되다", V),
+            ("먹고서도", "먹다", V),
+            ("자다가도", "자다", V),
+            ("갔는지도", "가다", V),
+            ("무엇인지도", "무엇이다", I),
+            ("했는지는", "하다", V),
+            ("할지는", "하다", V),
+            ("가재요", "가다", V),
+            ("먹재", "먹다", V),
+            ("가냬요", "가다", V),
+            ("먹었냬", "먹다", V),
+            ("먹느냐고요", "먹다", V),
+            ("좋으냐고요", "좋다", A),
+            ("몰랐다고요", "모르다", V),
+            ("간다고요", "가다", V),
+            ("먹는다고요", "먹다", V),
+            ("가지말라고요", "가지말다", V),
+            ("가자고요", "가다", V),
+            ("했다는데", "하다", V),
+            ("간다는데요", "가다", V),
+            ("먹는다잖아요", "먹다", V),
+            ("좋다던데요", "좋다", A),
+            ("좋으니까요", "좋다", A),
+            ("그렇지만요", "그렇다", A),
+            ("갈걸요", "가다", V),
+            ("모르는걸요", "모르다", V),
+            ("했을텐데", "하다", V),
+            ("좋을텐데요", "좋다", A),
+            ("할거야", "하다", V),
+            ("할거예요", "하다", V),
+            ("갈겁니다", "가다", V),
+        ] {
+            let cands = deinflect(surface);
+            assert!(
+                cands
+                    .iter()
+                    .any(|c| c.text == dict && c.accepts(flags) && c.kind == CandidateKind::Normal),
+                "{surface} should normally deinflect to {dict}; got {cands:?}"
+            );
+        }
     }
 
     #[test]
