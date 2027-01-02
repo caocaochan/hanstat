@@ -680,11 +680,7 @@ impl SessionTimerCore {
     /// Catch up a running foreground timer on user interaction (`turnPage`,
     /// word lookup, scroll, etc.) before clearing idle state. Returns the tick
     /// result from right before the interaction cleared `idle_paused`.
-    pub fn note_activity_while_running(
-        &mut self,
-        now_ms: u64,
-        idle_mins: u32,
-    ) -> TimerTickResult {
+    pub fn note_activity_while_running(&mut self, now_ms: u64, idle_mins: u32) -> TimerTickResult {
         let res = self.tick_foreground(now_ms, false, false, idle_mins);
         self.note_activity(now_ms);
         res
@@ -1301,7 +1297,10 @@ mod tests {
         assert_eq!(wake.trimmed_ms, 5_000);
         assert_eq!(wake.idle_elapsed_ms, 905_000);
         assert_eq!(wake.active_ms, 180_000);
-        assert!(!t.idle_paused, "interaction cleared idle_paused for new reading");
+        assert!(
+            !t.idle_paused,
+            "interaction cleared idle_paused for new reading"
+        );
     }
 
     #[test]

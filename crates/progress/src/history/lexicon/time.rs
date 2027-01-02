@@ -894,11 +894,19 @@ mod tests {
         // A deleted book that saved its title shows its name with a "(not in Library)" indicator,
         // and deleting its reading stats removes the saved title too.
         db.apply(json!({"op":"native","lang":"zh","book":"deleted_named","title":"Example Book","rows":[{"day":D,"ms":600_000}]}))?;
-        let mut open2 = json!({"op":"lexicon","lang":"zh","tab":"Time","today":D,"span":"Day","at":D});
-        let v2 = db.view(open2.clone(), Some(&shelf::Shelf::default()))?.to_string();
-        assert!(v2.contains("Example Book (not in Library) · read 10 min"), "{v2}");
+        let mut open2 =
+            json!({"op":"lexicon","lang":"zh","tab":"Time","today":D,"span":"Day","at":D});
+        let v2 = db
+            .view(open2.clone(), Some(&shelf::Shelf::default()))?
+            .to_string();
+        assert!(
+            v2.contains("Example Book (not in Library) · read 10 min"),
+            "{v2}"
+        );
         db.apply(json!({"op":"native","lang":"zh","book":"deleted_named","rows":[]}))?;
-        let v3 = db.view(open2.take(), Some(&shelf::Shelf::default()))?.to_string();
+        let v3 = db
+            .view(open2.take(), Some(&shelf::Shelf::default()))?
+            .to_string();
         assert!(!v3.contains("Example Book"), "{v3}");
         Ok(())
     }

@@ -30,7 +30,9 @@ pub(super) fn render_settings_reading(
     ) = rs::with(|st| {
         (
             st.settings.auto_start,
-            st.settings.idle_mins.min(hanstat_stats::stats::MAX_IDLE_MINS),
+            st.settings
+                .idle_mins
+                .min(hanstat_stats::stats::MAX_IDLE_MINS),
             st.settings.day_start_hour,
             st.settings.week_start_day.min(6),
             st.settings.goal_listening,

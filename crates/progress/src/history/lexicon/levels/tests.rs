@@ -563,7 +563,7 @@ list/hsk/1-7/own/10896/89870d4c
 list/2021/1-7/own/10959/4879a5d1
 list/hsk2/1-6/own/4995/2e526655
 list/tocfl/1-7/own/7425/443de5bb
-list/ko/1-6/own/10114/88b7246a
+list/ko/1-6/own/10074/00bd3090
 list/ja/1-5/own/7311/73ae6d1c
 list/en/1-6/own/18000/7d29357f
 list/de/1-6/own/18000/29dfd356

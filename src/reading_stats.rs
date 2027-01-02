@@ -3762,11 +3762,7 @@ pub fn merged_sessions_of_book(
     book_id: &str,
     book: &BookStats,
 ) -> Vec<hanstat_stats::stats::MergedBookSession> {
-    merged_sessions_of_book_with_gap(
-        book_id,
-        book,
-        hanstat_stats::stats::SESSION_MERGE_GAP_SECS,
-    )
+    merged_sessions_of_book_with_gap(book_id, book, hanstat_stats::stats::SESSION_MERGE_GAP_SECS)
 }
 
 /// Merge all sessions in `book` whose gap is strictly less than `max_gap_secs` (`0` disables merging), newest-first.
@@ -5558,7 +5554,10 @@ mod tests {
             ..BookStats::default()
         };
 
-        assert_eq!(merged_sessions_of_book_with_gap(&book_id, &book, 0).len(), 2);
+        assert_eq!(
+            merged_sessions_of_book_with_gap(&book_id, &book, 0).len(),
+            2
+        );
         assert_eq!(
             merged_sessions_of_book_with_gap(&book_id, &book, 15 * 60).len(),
             2

@@ -292,7 +292,11 @@ impl NativeReadingTimer {
             .note_activity(now_ms);
     }
 
-    pub fn note_interaction_while_running(&self, now_ms: u64, idle_minutes: u32) -> NativeTimerTick {
+    pub fn note_interaction_while_running(
+        &self,
+        now_ms: u64,
+        idle_minutes: u32,
+    ) -> NativeTimerTick {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let res = g.note_activity_while_running(now_ms, idle_minutes.min(stats::MAX_IDLE_MINS));
         NativeTimerTick {

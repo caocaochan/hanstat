@@ -1,5 +1,29 @@
 # Changelog
 
+## [2027.01.02.01] - 2027-01-02
+
+Your Library is analysed again once after this update.
+
+### Added
+
+- **Android e-readers: Kiwi Korean and Sudachi Japanese models:** e-readers with at least 4 GB of RAM can now opt into the Kiwi Korean morphological analyser (lower-RAM devices show a clear notice), and all e-readers can now use the Sudachi Japanese dictionary.
+- **Configurable session merge gap and optional idle pause,** on the computer and Android (including sync): choose whether nearby sessions of the same book merge and set the maximum gap (1–120 minutes), or turn off idle auto-pause so the reading timer keeps running until you pause or leave the reader.
+- **E-reader bold enhancement in presets and per-book settings:** on e-reader builds, bold enhancement is saved in reader presets and per-book layouts, and preserved cleanly when syncing through the computer or standard Android builds.
+
+### Changed
+
+- **Lower memory use and on-demand loading for Kiwi, Sudachi and OCR,** on the computer and Android: at most one Kiwi, Sudachi or PP-OCR model stays loaded at a time, models load on demand instead of at startup and unload automatically when idle or in the background, and batch analysis/review loops reuse the loaded analyser instead of rebuilding it repeatedly.
+- **Faster position sync without reopening books,** on the computer and Android: Wi-Fi and Dropbox sync now cache passage anchors and relocate reading places lazily when you open a book rather than parsing book files during sync.
+- **Better Korean dictionary lookups and contracted pronoun traces,** on the computer and Android: dictionary senses within each glossary are ranked by Yomitan score so common meanings appear first, contracted pronouns (such as 내→나, 네→너, 제→저, 내가/내게, 누가→누구, 그게→그것) display their contraction breakdown and keep base-lemma highlighting, and Korean curriculum word lists parse homonym-numbered and dual-POS entries accurately (recreate any existing Korean NIKL level goal in *Progress* to use the cleaned list).
+
+### Fixed
+
+- **E-reader reading timer keeps accurate time across CPU sleep,** and reading session end times reflect when reading actually ended on the computer and Android.
+- **Deleted books keep their titles in *Progress*:** books removed from the Library still display their title with a *(not in Library)* indicator and no broken open/continue buttons, and their saved title is cleared if you delete their reading statistics.
+- **Synced reader fonts stay intact before they are installed:** missing synced fonts are preserved in presets and sync instead of being overwritten by a local fallback, fall back cleanly while rendering, and take effect automatically once installed.
+- **Boox e-ink refresh and bold rendering:** EPD refresh modes sync across both the app and reader views, restore the initial app refresh mode when reset to default, trigger a clean repaint after dismissing the dictionary popup, and apply bold stroke consistently to vertical TCY and emphasis marks.
+- **Computer: fixed layout wrapping overflows** in the Review `+` popup controls and Appearance settings.
+
 ## [2027.01.02.00] - 2027-01-02
 
 Your Library is analysed again once after this update.

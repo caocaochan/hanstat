@@ -47,7 +47,8 @@ impl Ctx<'_> {
         if hanstat_stats::stats::is_comic(id) {
             return self.saved_title(id);
         }
-        self.saved_title(id).map(|t| format!("{t} (not in Library)"))
+        self.saved_title(id)
+            .map(|t| format!("{t} (not in Library)"))
     }
     /// How many days a report shows until another period is chosen.
     pub fn days(&self) -> i32 {

@@ -244,10 +244,14 @@ fn progress_journal_word_names_its_books() -> Result<()> {
         Some(&shelf(&["山"])),
     )?);
     assert!(
-        t2.lines().any(|l| l == "2024-10-06 · Looked up · Lost Novel (not in Library)"),
+        t2.lines()
+            .any(|l| l == "2024-10-06 · Looked up · Lost Novel (not in Library)"),
         "{t2}"
     );
-    let ov = m.db.apply(json!({"op":"lexicon","lang":"zh","tab":"Overview","ov_range":"all","today":DAY+5}))?.to_string();
+    let ov = m
+        .db
+        .apply(json!({"op":"lexicon","lang":"zh","tab":"Overview","ov_range":"all","today":DAY+5}))?
+        .to_string();
     assert!(ov.contains("\"saved_title\":\"Lost Novel\""), "{ov}");
 
     // Removing the book's reading stats via retain removes the saved title too.

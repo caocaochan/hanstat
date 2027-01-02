@@ -534,7 +534,12 @@ fn fun(rules: &Rules, th: &YeduTheme, cx: &mut Cx) -> Div {
 /// and (when Anki is set up) where cards go.
 fn popup(app: &YeduApp, rules: &Rules, th: &YeduTheme, window: &Window, cx: &mut Cx) -> Div {
     let active_kinds = rules.effective_plus_kinds();
-    let mut kind_chips = div().w_full().flex().flex_wrap().items_center().gap(px(6.0));
+    let mut kind_chips = div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.0));
     for (i, own) in TEXT_KINDS.into_iter().enumerate() {
         let on = active_kinds.contains(&own);
         let glyph = Some(match own {
@@ -607,11 +612,7 @@ fn popup(app: &YeduApp, rules: &Rules, th: &YeduTheme, window: &Window, cx: &mut
         let now = app.cards_go(lang);
         let show_yedu_deck = !anki_on || now != Some(Goes::Anki);
 
-        let mut controls = div()
-            .flex()
-            .items_center()
-            .justify_end()
-            .gap(px(8.0));
+        let mut controls = div().flex().items_center().justify_end().gap(px(8.0));
         if show_yedu_deck {
             controls = controls.child(plus_deck_picker(app, lang, rules, &decks, th, window, cx));
         }
