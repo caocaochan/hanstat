@@ -688,17 +688,27 @@ pub fn render_session_summary_modal(
                 }))
                 .into_any_element()
             } else {
+                let merge_gap_mins = rs::with(|st| {
+                    st.settings
+                        .session_merge_gap_mins
+                        .min(hanstat_stats::stats::MAX_SESSION_MERGE_GAP_MINS)
+                });
+                let footer_note = if data.is_past_session {
+                    if merge_gap_mins > 0 {
+                        format!("Merged sessions < {merge_gap_mins} min apart")
+                    } else {
+                        "Past reading session".to_owned()
+                    }
+                } else {
+                    "Sessions > 5 min · toggle in Settings".to_owned()
+                };
                 div()
                     .flex_1()
                     .min_w(th.sz(140.0))
                     .max_w_full()
                     .text_size(gpui::rems(11.5 / 16.0))
                     .text_color(th.muted)
-                    .child(if data.is_past_session {
-                        "Merged sessions < 15 min apart"
-                    } else {
-                        "Sessions > 5 min · toggle in Settings"
-                    })
+                    .child(footer_note)
                     .into_any_element()
             })
             .child(
@@ -1110,6 +1120,25 @@ pub fn render_remove_session_confirm_modal(
         .child(summary_box);
 
     if count > 1 {
+        let merge_gap_mins = rs::with(|st| {
+            st.settings
+                .session_merge_gap_mins
+                .min(hanstat_stats::stats::MAX_SESSION_MERGE_GAP_MINS)
+        });
+        let merge_note = if merge_gap_mins > 0 {
+            let unit = if merge_gap_mins == 1 {
+                "minute"
+            } else {
+                "minutes"
+            };
+            format!(
+                "This row combines {count} sessions less than {merge_gap_mins} {unit} apart. All {count} sessions will be removed. To remove a single session, open it in Progress."
+            )
+        } else {
+            format!(
+                "This row combines {count} sessions. All {count} sessions will be removed. To remove a single session, open it in Progress."
+            )
+        };
         content = content.child(
             div()
                 .p(px(10.0))
@@ -1120,9 +1149,7 @@ pub fn render_remove_session_confirm_modal(
                 .text_size(th.sz(12.0))
                 .line_height(th.sz(18.0))
                 .text_color(th.subtext1)
-                .child(format!(
-                    "This row combines {count} sessions less than 15 minutes apart. All {count} sessions will be removed. To remove a single session, open it in Progress."
-                )),
+                .child(merge_note),
         );
     }
 

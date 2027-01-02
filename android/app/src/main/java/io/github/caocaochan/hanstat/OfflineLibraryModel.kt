@@ -5474,6 +5474,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
 
     suspend fun loadMergedBookSessions(bookId: String): List<MergedBookSessionRecord> =
         withContext(Dispatchers.IO) {
+            val gapSecs = trackerSettings.sessionMergeGapMinutes.coerceIn(0, 120).toULong() * 60uL
             val raw = stats.bookSessions(bookId).map { rec ->
                 val startSecs = (rec.startedMs / 1000L).coerceAtLeast(0L).toULong()
                 val endSecs = (rec.endedMs / 1000L).coerceAtLeast(startSecs.toLong()).toULong()
@@ -5492,7 +5493,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     endProgress = rec.endProgress,
                 )
             }
-            statsMergeBookSessions(raw, 900uL)
+            statsMergeBookSessions(raw, gapSecs)
         }
 
     suspend fun loadDayEffectiveTotals(dayEpoch: Long, language: BookLanguage): Pair<Int, Int> =
@@ -6440,13 +6441,14 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             LanTrackerSettings(
                 dailyGoalMinutes = t.dailyGoalMinutes,
                 dailyGoalChars = t.dailyGoalChars,
-                idleMinutes = t.idleMinutes,
+                idleMinutes = t.idleMinutes.coerceIn(0, 60),
                 dayStartHour = t.dayStartHour,
                 weekStartDay = t.weekStartDay.coerceIn(0, 6),
                 autoStart = t.autoStartTimer,
                 goalListening = t.goalListening,
                 speedAudio = t.speedAudio,
                 sessionSummaryPopup = t.sessionSummaryPopup,
+                sessionMergeGapMinutes = t.sessionMergeGapMinutes.coerceIn(0, 120),
                 reminders = LanReminderSettings(
                     on = t.remindOn,
                     aloud = t.remindAloud,
@@ -6802,13 +6804,15 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 val updated = currentTracker.copy(
                     dailyGoalMinutes = inc.dailyGoalMinutes.coerceIn(0, 600),
                     dailyGoalChars = inc.dailyGoalChars.coerceIn(0, 200_000),
-                    idleMinutes = inc.idleMinutes.coerceIn(1, 60),
+                    idleMinutes = inc.idleMinutes.coerceIn(0, 60),
                     dayStartHour = inc.dayStartHour.coerceIn(0, 23),
                     weekStartDay = inc.weekStartDay?.coerceIn(0, 6) ?: currentTracker.weekStartDay,
                     autoStartTimer = inc.autoStart,
                     goalListening = inc.goalListening,
                     speedAudio = inc.speedAudio,
                     sessionSummaryPopup = inc.sessionSummaryPopup,
+                    sessionMergeGapMinutes = inc.sessionMergeGapMinutes?.coerceIn(0, 120)
+                        ?: currentTracker.sessionMergeGapMinutes,
                     remindOn = rem?.on ?: currentTracker.remindOn,
                     remindAloud = rem?.aloud ?: currentTracker.remindAloud,
                     remindCat = rem?.cat?.let { validReminderCatIdOrNull(it) } ?: currentTracker.remindCat,

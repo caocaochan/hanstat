@@ -727,6 +727,7 @@ private fun YeduApp(
                 dayGoalChars = goalChars,
                 streakCurrent = 0,
                 streakLongest = 0,
+                sessionMergeGapMinutes = ts.sessionMergeGapMinutes,
             )
         }
     }
@@ -1685,6 +1686,7 @@ private fun YeduApp(
                 emptyList<MergedBookSessionRecord>(),
                 targetBook.id,
                 offlineLibrary.statsVersion,
+                offlineLibrary.trackerSettings.sessionMergeGapMinutes,
             ) {
                 value = if (imported != null) offlineLibrary.loadMergedBookSessions(imported.id) else emptyList()
             }
@@ -1770,6 +1772,7 @@ private fun YeduApp(
                         language = targetBook.language,
                         merged = merged,
                         goalListening = offlineLibrary.trackerSettings.goalListening,
+                        sessionMergeGapMinutes = offlineLibrary.trackerSettings.sessionMergeGapMinutes,
                     )
                 },
             )
@@ -2266,6 +2269,7 @@ private fun YeduApp(
                                                 language = screenBook.language,
                                                 merged = merged,
                                                 goalListening = offlineLibrary.trackerSettings.goalListening,
+                                                sessionMergeGapMinutes = offlineLibrary.trackerSettings.sessionMergeGapMinutes,
                                             )
                                         },
                                         onOpenReaderAtChapter = { spine ->
@@ -2715,6 +2719,7 @@ private fun YeduApp(
                         durationSeconds = summary.effectiveSeconds,
                         chars = summary.effectiveChars.toLong(),
                         segmentCount = summary.segmentCount.coerceAtLeast(summary.sessionIds.size).coerceAtLeast(1),
+                        sessionMergeGapMinutes = summary.sessionMergeGapMinutes,
                     )
                 }
             } else null,

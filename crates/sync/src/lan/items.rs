@@ -248,6 +248,10 @@ pub(super) fn default_session_summary_popup() -> bool {
     true
 }
 
+fn default_idle_minutes() -> u32 {
+    10
+}
+
 fn default_true() -> bool {
     true
 }
@@ -307,6 +311,8 @@ impl Default for ReminderSync {
 pub struct TrackerSyncSettings {
     pub daily_goal_minutes: u32,
     pub daily_goal_chars: u32,
+    /// Minutes of inactivity before pausing the timer (`0` = off, `1..=60`).
+    #[serde(default = "default_idle_minutes")]
     pub idle_minutes: u32,
     pub day_start_hour: u8,
     /// First day of the week: `0 = Monday .. 6 = Sunday`. `None` for older peers.
@@ -317,6 +323,10 @@ pub struct TrackerSyncSettings {
     pub speed_audio: bool,
     #[serde(default = "default_session_summary_popup")]
     pub session_summary_popup: bool,
+    /// Max gap in minutes to merge consecutive sessions of the same book (`0` = off, `1..=120`).
+    /// `None` for older peers so they do not overwrite a newer peer's setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_merge_gap_minutes: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reminders: Option<ReminderSync>,
 }
@@ -326,13 +336,14 @@ impl Default for TrackerSyncSettings {
         Self {
             daily_goal_minutes: 0,
             daily_goal_chars: 0,
-            idle_minutes: 0,
+            idle_minutes: default_idle_minutes(),
             day_start_hour: 0,
             week_start_day: None,
             auto_start: false,
             goal_listening: false,
             speed_audio: false,
             session_summary_popup: true,
+            session_merge_gap_minutes: None,
             reminders: None,
         }
     }

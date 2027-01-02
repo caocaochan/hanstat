@@ -37,7 +37,7 @@ internal data class ReadingTrackerSettings(
     val dailyGoalMinutes: Int = 25,
     /** Daily character/syllable goal (0 = disabled, max 200,000). */
     val dailyGoalChars: Int = 0,
-    /** Minutes without interaction before the reading timer pauses (1..60). */
+    /** Minutes without interaction before the reading timer pauses (`0` = off, max `60`). */
     val idleMinutes: Int = 10,
     /** Local hour (0..23) when a new reading day begins (default 04:00, matching desktop). */
     val dayStartHour: Int = 4,
@@ -51,6 +51,8 @@ internal data class ReadingTrackerSettings(
     val speedAudio: Boolean = false,
     /** Show the reading session summary popup when stopping tracking or leaving the reader after > 5 min. */
     val sessionSummaryPopup: Boolean = true,
+    /** Max gap in minutes to merge consecutive sessions of the same book (`0` = off, default `15`, max `120`). */
+    val sessionMergeGapMinutes: Int = 15,
     /** Optional break reminders during reading. */
     val remindOn: Boolean = false,
     /** Speak reminders aloud when a mascot is enabled. */
@@ -201,13 +203,14 @@ internal class ReadingTrackerSettingsStore(context: Context) {
         return ReadingTrackerSettings(
             dailyGoalMinutes = prefs.getInt("reading_goal_minutes", 25).coerceIn(0, 600),
             dailyGoalChars = prefs.getInt("reading_goal_chars", 0).coerceIn(0, 200_000),
-            idleMinutes = prefs.getInt("tracker_idle_minutes", 10).coerceIn(1, 60),
+            idleMinutes = prefs.getInt("tracker_idle_minutes", 10).coerceIn(0, 60),
             dayStartHour = prefs.getInt("tracker_day_start_hour", 4).coerceIn(0, 23),
             weekStartDay = prefs.getInt("tracker_week_start_day", 0).coerceIn(0, 6),
             autoStartTimer = prefs.getBoolean("tracker_auto_start", true),
             goalListening = prefs.getBoolean("tracker_goal_listening", false),
             speedAudio = prefs.getBoolean("tracker_speed_audio", false),
             sessionSummaryPopup = prefs.getBoolean("tracker_session_summary_popup", true),
+            sessionMergeGapMinutes = prefs.getInt("tracker_session_merge_gap_minutes", 15).coerceIn(0, 120),
             remindOn = prefs.getBoolean("remind_on", false),
             remindAloud = prefs.getBoolean("remind_aloud", true),
             remindCat = canonicalReminderCatId(prefs.getString("remind_cat", null)),
@@ -244,13 +247,14 @@ internal class ReadingTrackerSettingsStore(context: Context) {
         prefs.edit {
             putInt("reading_goal_minutes", settings.dailyGoalMinutes.coerceIn(0, 600))
             putInt("reading_goal_chars", settings.dailyGoalChars.coerceIn(0, 200_000))
-            putInt("tracker_idle_minutes", settings.idleMinutes.coerceIn(1, 60))
+            putInt("tracker_idle_minutes", settings.idleMinutes.coerceIn(0, 60))
             putInt("tracker_day_start_hour", settings.dayStartHour.coerceIn(0, 23))
             putInt("tracker_week_start_day", settings.weekStartDay.coerceIn(0, 6))
             putBoolean("tracker_auto_start", settings.autoStartTimer)
             putBoolean("tracker_goal_listening", settings.goalListening)
             putBoolean("tracker_speed_audio", settings.speedAudio)
             putBoolean("tracker_session_summary_popup", settings.sessionSummaryPopup)
+            putInt("tracker_session_merge_gap_minutes", settings.sessionMergeGapMinutes.coerceIn(0, 120))
             putBoolean("remind_on", settings.remindOn)
             putBoolean("remind_aloud", settings.remindAloud)
             putString("remind_cat", canonicalReminderCatId(settings.remindCat))
@@ -373,7 +377,7 @@ internal class ReadingTimerEngine(initialSeconds: Int = 0, nowMs: Long = 0L) {
     fun noteInteractionWhileRunning(nowMs: Long, idleMinutes: Int): ReadingTimerTickResult {
         val res = native.noteInteractionWhileRunning(
             nowMs.coerceAtLeast(0L).toULong(),
-            idleMinutes.coerceIn(1, 60).toUInt(),
+            idleMinutes.coerceIn(0, 60).toUInt(),
         )
         return ReadingTimerTickResult(
             seconds = res.seconds.toInt(),
@@ -403,7 +407,7 @@ internal class ReadingTimerEngine(initialSeconds: Int = 0, nowMs: Long = 0L) {
     fun tick(nowMs: Long, idleMinutes: Int): ReadingTimerTickResult {
         val res = native.tick(
             nowMs.coerceAtLeast(0L).toULong(),
-            idleMinutes.coerceIn(1, 60).toUInt(),
+            idleMinutes.coerceIn(0, 60).toUInt(),
         )
         return ReadingTimerTickResult(
             seconds = res.seconds.toInt(),

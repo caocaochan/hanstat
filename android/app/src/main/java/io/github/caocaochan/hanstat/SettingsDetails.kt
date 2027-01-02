@@ -624,16 +624,61 @@ private fun ReadingGoalAndSpeedSettings(
         settings.sessionSummaryPopup,
     ) { on -> onUpdate { it.copy(sessionSummaryPopup = on) } }
 
-    var idleDraft by remember(settings.idleMinutes) { mutableFloatStateOf(settings.idleMinutes.coerceIn(1, 60).toFloat()) }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text("Pause after no input", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-        Text("${idleDraft.roundToInt()} min", color = p.accentText, style = MaterialTheme.typography.labelLarge)
+    val mergeEnabled = settings.sessionMergeGapMinutes > 0
+    AnalysisCheckRow(
+        "Merge nearby reading sessions",
+        if (mergeEnabled) {
+            "Combine consecutive sessions of the same book when the gap is shorter than the limit below"
+        } else {
+            "Off — show every reading session separately"
+        },
+        mergeEnabled,
+    ) { on ->
+        onUpdate { it.copy(sessionMergeGapMinutes = if (on) 15 else 0) }
     }
-    YeduSlider(
-        state = rememberSyncedSliderState(idleDraft, 1f..60f),
-        onValueChange = { idleDraft = it.roundToInt().coerceIn(1, 60).toFloat() },
-        onValueChangeFinished = { onUpdate { it.copy(idleMinutes = idleDraft.roundToInt().coerceIn(1, 60)) } },
-    )
+    if (mergeEnabled) {
+        var mergeDraft by remember(settings.sessionMergeGapMinutes) {
+            mutableFloatStateOf(settings.sessionMergeGapMinutes.coerceIn(1, 120).toFloat())
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Maximum gap", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+            Text("${mergeDraft.roundToInt()} min", color = p.accentText, style = MaterialTheme.typography.labelLarge)
+        }
+        YeduSlider(
+            state = rememberSyncedSliderState(mergeDraft, 1f..120f),
+            onValueChange = { mergeDraft = it.roundToInt().coerceIn(1, 120).toFloat() },
+            onValueChangeFinished = {
+                onUpdate { it.copy(sessionMergeGapMinutes = mergeDraft.roundToInt().coerceIn(1, 120)) }
+            },
+        )
+    }
+
+    val idleEnabled = settings.idleMinutes > 0
+    AnalysisCheckRow(
+        "Pause after no input",
+        if (idleEnabled) {
+            "Automatically pause reading time after inactivity"
+        } else {
+            "Off — timer keeps running until you pause or leave the reader"
+        },
+        idleEnabled,
+    ) { on ->
+        onUpdate { it.copy(idleMinutes = if (on) 10 else 0) }
+    }
+    if (idleEnabled) {
+        var idleDraft by remember(settings.idleMinutes) {
+            mutableFloatStateOf(settings.idleMinutes.coerceIn(1, 60).toFloat())
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Idle timeout", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+            Text("${idleDraft.roundToInt()} min", color = p.accentText, style = MaterialTheme.typography.labelLarge)
+        }
+        YeduSlider(
+            state = rememberSyncedSliderState(idleDraft, 1f..60f),
+            onValueChange = { idleDraft = it.roundToInt().coerceIn(1, 60).toFloat() },
+            onValueChangeFinished = { onUpdate { it.copy(idleMinutes = idleDraft.roundToInt().coerceIn(1, 60)) } },
+        )
+    }
 
     var dayStartDraft by remember(settings.dayStartHour) { mutableFloatStateOf(settings.dayStartHour.coerceIn(0, 23).toFloat()) }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

@@ -84,6 +84,7 @@ internal data class SessionSummaryUiModel(
     val dayGoalChars: Int,
     val streakCurrent: Int,
     val streakLongest: Int,
+    val sessionMergeGapMinutes: Int = 15,
 ) {
     val effectiveSeconds: Int
         get() = if (goalListening) readSeconds + listenSeconds else readSeconds
@@ -122,6 +123,7 @@ internal data class RemoveSessionConfirmModel(
     val durationSeconds: Int,
     val chars: Long,
     val segmentCount: Int = sessionIds.size.coerceAtLeast(1),
+    val sessionMergeGapMinutes: Int = 15,
 )
 
 internal fun removeSessionConfirmFromMerged(
@@ -129,6 +131,7 @@ internal fun removeSessionConfirmFromMerged(
     language: BookLanguage,
     merged: MergedBookSessionRecord,
     goalListening: Boolean,
+    sessionMergeGapMinutes: Int = 15,
 ): RemoveSessionConfirmModel {
     val effSecs = (merged.readSecs.coerceAtLeast(0.0) +
         if (goalListening) merged.listenSecs.coerceAtLeast(0.0) else 0.0).roundToInt()
@@ -142,6 +145,7 @@ internal fun removeSessionConfirmFromMerged(
         durationSeconds = effSecs,
         chars = effChars,
         segmentCount = merged.segmentCount.toInt().coerceAtLeast(merged.sessionIds.size).coerceAtLeast(1),
+        sessionMergeGapMinutes = sessionMergeGapMinutes.coerceIn(0, 120),
     )
 }
 
@@ -602,7 +606,15 @@ internal fun ReadingSessionSummaryDialog(
                     Box(Modifier.weight(1f))
                 } else {
                     Text(
-                        if (model.isPastSession) "Merged < 15 min apart" else "Toggle in Settings",
+                        if (model.isPastSession) {
+                            if (model.sessionMergeGapMinutes > 0) {
+                                "Merged < ${model.sessionMergeGapMinutes} min apart"
+                            } else {
+                                "Past reading session"
+                            }
+                        } else {
+                            "Toggle in Settings"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = p.muted,
                         modifier = Modifier.weight(1f),
@@ -778,8 +790,15 @@ internal fun BookReadingSessionsCard(
                 ) {
                     Column {
                         Text("Reading sessions", style = MaterialTheme.typography.titleMedium, color = p.text)
+                        val gapMins = trackerSettings.sessionMergeGapMinutes.coerceIn(0, 120)
+                        val countLabel = "${sessions.size} ${if (sessions.size == 1) "session" else "sessions"}"
+                        val sheetSummary = if (gapMins > 0) {
+                            "$countLabel (merged < $gapMins min apart) · ${formatReadingDuration(totalSecs)} total"
+                        } else {
+                            "$countLabel · ${formatReadingDuration(totalSecs)} total"
+                        }
                         Text(
-                            "${sessions.size} merged sessions (< 15 min apart) · ${formatReadingDuration(totalSecs)} total",
+                            sheetSummary,
                             style = MaterialTheme.typography.bodySmall,
                             color = p.muted,
                         )
@@ -960,8 +979,15 @@ internal fun RemoveSessionConfirmDialog(
                     FactRow(unitLbl, charsText)
                 }
                 if (count > 1) {
+                    val gapMins = model.sessionMergeGapMinutes.coerceIn(0, 120)
+                    val mergeNote = if (gapMins > 0) {
+                        val unit = if (gapMins == 1) "minute" else "minutes"
+                        "This row combines $count sessions less than $gapMins $unit apart. All $count sessions will be removed. To remove a single session, open it in Progress."
+                    } else {
+                        "This row combines $count sessions. All $count sessions will be removed. To remove a single session, open it in Progress."
+                    }
                     Text(
-                        "This row combines $count sessions less than 15 minutes apart. All $count sessions will be removed. To remove a single session, open it in Progress.",
+                        mergeNote,
                         style = MaterialTheme.typography.bodySmall,
                         color = p.text,
                     )

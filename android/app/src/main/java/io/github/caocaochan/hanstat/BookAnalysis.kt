@@ -295,6 +295,7 @@ private fun RealBookAnalysisScreen(
         emptyList<io.github.caocaochan.hanstat.readerbridge.MergedBookSessionRecord>(),
         imported.id,
         offlineLibrary.statsVersion,
+        offlineLibrary.trackerSettings.sessionMergeGapMinutes,
     ) {
         value = offlineLibrary.loadMergedBookSessions(imported.id)
     }

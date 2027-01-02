@@ -750,6 +750,7 @@ fn persistent_tracker_and_custom_columns_validate() {
             goal_listening: true,
             speed_audio: true,
             session_summary_popup: false,
+            session_merge_gap_minutes: Some(30),
             reminders: Some(ReminderSync {
                 on: true,
                 aloud: false,
@@ -800,6 +801,29 @@ fn persistent_tracker_and_custom_columns_validate() {
     assert_eq!(
         persistent_auth_message("sync", "peer1", "desk1", 1234, "abcd"),
         "yedu-lan-v1|sync|peer1|desk1|1234|abcd"
+    );
+
+    // idle_minutes = 0 and session_merge_gap_minutes = 0 / 120 are valid; > 120 is rejected and sanitized.
+    let mut off = settings.clone();
+    off.tracker.as_mut().unwrap().idle_minutes = 0;
+    off.tracker.as_mut().unwrap().session_merge_gap_minutes = Some(0);
+    assert!(validate_settings(&off).is_ok());
+
+    let mut max_gap = settings.clone();
+    max_gap.tracker.as_mut().unwrap().session_merge_gap_minutes = Some(120);
+    assert!(validate_settings(&max_gap).is_ok());
+
+    let mut too_large = settings.clone();
+    too_large
+        .tracker
+        .as_mut()
+        .unwrap()
+        .session_merge_gap_minutes = Some(121);
+    assert!(validate_settings(&too_large).is_err());
+    sanitize_settings(&mut too_large);
+    assert_eq!(
+        too_large.tracker.as_ref().unwrap().session_merge_gap_minutes,
+        Some(120)
     );
 }
 

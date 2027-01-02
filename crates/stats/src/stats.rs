@@ -32,8 +32,16 @@ pub const HEATMAP_MINS: [u32; 3] = [15, 35, 75];
 pub const MIN_VALID_EPOCH_DAY: i32 = -25_567;
 /// Minimum effective reading duration (strictly greater than 5 minutes) to auto-show the session summary popup.
 pub const SESSION_SUMMARY_MIN_SECS: f64 = 300.0;
-/// Maximum gap (strictly less than 15 minutes) between consecutive book sessions to merge them in Book Overview.
-pub const SESSION_MERGE_GAP_SECS: u64 = 15 * 60;
+/// Default reading idle pause timeout in minutes (`0` disables idle pause).
+pub const DEFAULT_IDLE_MINS: u32 = 10;
+/// Maximum configurable idle pause timeout in minutes (kept at 60 for sync compatibility).
+pub const MAX_IDLE_MINS: u32 = 60;
+/// Default maximum gap in minutes between consecutive book sessions to merge them in Book Overview (`0` disables merging).
+pub const DEFAULT_SESSION_MERGE_GAP_MINS: u32 = 15;
+/// Maximum configurable gap in minutes for merging nearby book sessions (2 hours).
+pub const MAX_SESSION_MERGE_GAP_MINS: u32 = 120;
+/// Default maximum gap (strictly less than 15 minutes) between consecutive book sessions to merge them in Book Overview.
+pub const SESSION_MERGE_GAP_SECS: u64 = (DEFAULT_SESSION_MERGE_GAP_MINS as u64) * 60;
 /// Minimum active duration (seconds) before a single session's reading speed is shown.
 pub const SESSION_SPEED_MIN_SECS: f64 = 15.0;
 
@@ -664,7 +672,7 @@ impl SessionTimerCore {
         let max_dt_ms = if idle_mins > 0 {
             u64::from(idle_mins).saturating_mul(60_000)
         } else {
-            DEFAULT_MAX_TICK_MS
+            u64::MAX
         };
         self.tick_with_max_dt(now_ms, menus_or_paused, tts_playing, idle_mins, max_dt_ms)
     }
@@ -723,6 +731,11 @@ impl SessionTimerCore {
         }
 
         let idle_ms = u64::from(idle_mins).saturating_mul(60_000);
+        if idle_ms == 0 && self.idle_paused {
+            self.idle_paused = false;
+            self.idle_ticked_ms = 0;
+            self.last_activity_ms = now_ms;
+        }
         let since_activity = now_ms.saturating_sub(self.last_activity_ms);
         if !self.idle_paused && idle_ms > 0 && since_activity >= idle_ms {
             self.idle_paused = true;
@@ -784,6 +797,10 @@ pub fn tick_option_a_secs(
         return (true, false);
     }
     let mut trimmed = false;
+    if idle_mins == 0 && *idle_paused {
+        *idle_paused = false;
+        *idle_ticked_secs = 0.0;
+    }
     if !*idle_paused && idle_mins > 0 && since_activity_secs >= f64::from(idle_mins) * 60.0 {
         *idle_paused = true;
         let trim = idle_ticked_secs.min(*active_secs);
@@ -975,7 +992,8 @@ fn raw_session_empty(s: &RawBookSession) -> bool {
 
 /// Merge consecutive sessions of the same book whose gap (`next.start - cur.end`) is
 /// strictly less than `max_gap_secs` (typically [`SESSION_MERGE_GAP_SECS`] = 15 minutes).
-/// Returns merged sessions sorted newest-first.
+/// When `max_gap_secs == 0`, merging is disabled and each non-empty session is returned
+/// individually. Returns sessions sorted newest-first.
 pub fn merge_nearby_sessions(
     sessions: &[RawBookSession],
     max_gap_secs: u64,
@@ -1000,11 +1018,12 @@ pub fn merge_nearby_sessions(
 
     let mut merged: Vec<MergedBookSession> = Vec::with_capacity(items.len());
     for s in items {
-        let should_merge = merged.last().is_some_and(|cur| {
-            cur.start_secs > 0
-                && s.start_secs > 0
-                && s.start_secs.saturating_sub(cur.end_secs) < max_gap_secs
-        });
+        let should_merge = max_gap_secs > 0
+            && merged.last().is_some_and(|cur| {
+                cur.start_secs > 0
+                    && s.start_secs > 0
+                    && s.start_secs.saturating_sub(cur.end_secs) < max_gap_secs
+            });
         if should_merge {
             let cur = merged.last_mut().expect("checked above");
             if !s.id.is_empty() {
@@ -1429,16 +1448,108 @@ mod tests {
     }
 
     #[test]
+    fn merge_nearby_sessions_zero_disables_merging_and_custom_gaps_apply() {
+        let mk = |id: &str, start: u64, end: u64| RawBookSession {
+            id: id.to_owned(),
+            start_secs: start,
+            end_secs: end,
+            totals: SessionTotals {
+                read_secs: (end - start) as f64,
+                read_chars: 1_000,
+                ..Default::default()
+            },
+            page_turns: 2,
+            start_progress: Some(0.1),
+            end_progress: Some(0.2),
+        };
+        // s1 and s2 touch (0s gap); s3 is 20 minutes (1200s) after s2.
+        let input = vec![
+            mk("s1", 10_000, 10_300),
+            mk("s2", 10_300, 10_600),
+            mk("s3", 10_600 + 1_200, 10_600 + 1_500),
+        ];
+
+        // 0 disables merging completely, even for touching sessions.
+        let off = merge_nearby_sessions(&input, 0);
+        assert_eq!(off.len(), 3);
+        assert_eq!(off[0].session_ids, vec!["s3"]);
+        assert_eq!(off[1].session_ids, vec!["s2"]);
+        assert_eq!(off[2].session_ids, vec!["s1"]);
+        assert!(off.iter().all(|m| m.segment_count == 1));
+
+        // 30-minute gap merges all three into one sitting.
+        let wide = merge_nearby_sessions(&input, 30 * 60);
+        assert_eq!(wide.len(), 1);
+        assert_eq!(wide[0].segment_count, 3);
+        assert_eq!(wide[0].session_ids, vec!["s1", "s2", "s3"]);
+
+        // Exact 20-minute gap stays separate (strictly less than).
+        let exact = merge_nearby_sessions(&input, 20 * 60);
+        assert_eq!(exact.len(), 2);
+        assert_eq!(exact[0].session_ids, vec!["s3"]);
+        assert_eq!(exact[1].session_ids, vec!["s1", "s2"]);
+    }
+
+    #[test]
+    fn idle_zero_disables_idle_pause_and_preserves_foreground_time() {
+        let mut t = SessionTimerCore::new(0, 0);
+        // 30 minutes of foreground reading with throttled 90s ticks and no input: never idles or trims.
+        let mut now = 0u64;
+        for _ in 0..20 {
+            now += 90_000;
+            let r = t.tick_foreground(now, false, false, 0);
+            assert!(!r.idle_paused);
+            assert!(!r.trimmed_now);
+        }
+        assert_eq!(t.active_ms, 20 * 90_000);
+
+        // If already idle-paused and user disables idle pause (0), ticking clears idle_paused.
+        let r_idle = t.tick_foreground(now + 600_000, false, false, 1);
+        assert!(r_idle.idle_paused);
+        let r_off = t.tick_foreground(now + 601_000, false, false, 0);
+        assert!(!r_off.idle_paused);
+        assert_eq!(r_off.active_ms, r_idle.active_ms + 1_000);
+
+        // Desktop Option A helper also respects idle_mins == 0 and clears idle_paused.
+        let (mut active, mut listen, mut idle_ticked, mut idle_paused) = (100.0, 0.0, 50.0, true);
+        let (_, trimmed) = tick_option_a_secs(
+            &mut active,
+            &mut listen,
+            &mut idle_ticked,
+            &mut idle_paused,
+            1.0,
+            3_600.0,
+            false,
+            false,
+            0,
+        );
+        assert!(!trimmed);
+        assert!(!idle_paused);
+        assert_eq!(active, 101.0);
+    }
+
+    #[test]
     fn tracker_sync_settings_defaults_summary_popup_true_for_legacy_json() {
         let legacy: hanstat_sync::lan::TrackerSyncSettings = serde_json::from_str(
             r#"{"daily_goal_minutes":30,"daily_goal_chars":0,"idle_minutes":10,"day_start_hour":4,"auto_start":true,"goal_listening":false,"speed_audio":false}"#,
         )
         .unwrap();
         assert!(legacy.session_summary_popup);
+        assert_eq!(legacy.idle_minutes, 10);
+        assert_eq!(legacy.session_merge_gap_minutes, None);
 
         let disabled: hanstat_sync::lan::TrackerSyncSettings =
             serde_json::from_str(r#"{"daily_goal_minutes":30,"session_summary_popup":false}"#)
                 .unwrap();
         assert!(!disabled.session_summary_popup);
+        assert_eq!(disabled.idle_minutes, 10);
+        assert_eq!(disabled.session_merge_gap_minutes, None);
+
+        let explicit_off: hanstat_sync::lan::TrackerSyncSettings = serde_json::from_str(
+            r#"{"daily_goal_minutes":30,"idle_minutes":0,"session_merge_gap_minutes":0}"#,
+        )
+        .unwrap();
+        assert_eq!(explicit_off.idle_minutes, 0);
+        assert_eq!(explicit_off.session_merge_gap_minutes, Some(0));
     }
 }

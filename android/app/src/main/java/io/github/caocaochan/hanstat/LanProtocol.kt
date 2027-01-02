@@ -554,6 +554,8 @@ internal data class LanTrackerSettings(
     val goalListening: Boolean = false,
     val speedAudio: Boolean = false,
     val sessionSummaryPopup: Boolean = true,
+    /** Max gap in minutes to merge consecutive sessions (`0` = off, `1..120`); `null` when omitted by older peers. */
+    val sessionMergeGapMinutes: Int? = null,
     val reminders: LanReminderSettings? = null,
 ) {
     fun json(): JSONObject = JSONObject()
@@ -566,6 +568,7 @@ internal data class LanTrackerSettings(
         .put("goal_listening", goalListening)
         .put("speed_audio", speedAudio)
         .put("session_summary_popup", sessionSummaryPopup)
+        .apply { if (sessionMergeGapMinutes != null) put("session_merge_gap_minutes", sessionMergeGapMinutes.coerceIn(0, 120)) }
         .apply { if (reminders != null) put("reminders", reminders.json()) }
 }
 
@@ -2374,7 +2377,7 @@ internal fun JSONObject.readPortableSettings(leftOut: MutableList<String>? = nul
         LanTrackerSettings(
             dailyGoalMinutes = t.optInt("daily_goal_minutes", 25).coerceIn(0, 600),
             dailyGoalChars = t.optInt("daily_goal_chars", 0).coerceIn(0, 200_000),
-            idleMinutes = t.optInt("idle_minutes", 10).coerceIn(1, 60),
+            idleMinutes = t.optInt("idle_minutes", 10).coerceIn(0, 60),
             dayStartHour = t.optInt("day_start_hour", 4).coerceIn(0, 23),
             weekStartDay = if (t.has("week_start_day") && !t.isNull("week_start_day")) {
                 t.optInt("week_start_day", 0).coerceIn(0, 6)
@@ -2385,6 +2388,11 @@ internal fun JSONObject.readPortableSettings(leftOut: MutableList<String>? = nul
             goalListening = t.optBoolean("goal_listening", false),
             speedAudio = t.optBoolean("speed_audio", false),
             sessionSummaryPopup = t.optBoolean("session_summary_popup", true),
+            sessionMergeGapMinutes = if (t.has("session_merge_gap_minutes") && !t.isNull("session_merge_gap_minutes")) {
+                t.optInt("session_merge_gap_minutes", 15).coerceIn(0, 120)
+            } else {
+                null
+            },
             reminders = t.optJSONObject("reminders")?.let { r ->
                 val rawCat = if (r.isNull("cat") || !r.has("cat")) {
                     null

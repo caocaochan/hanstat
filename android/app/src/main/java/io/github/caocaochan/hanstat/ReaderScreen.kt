@@ -689,7 +689,10 @@ internal fun ReaderScreen(
         }
     }
     val previewing = peek != null
-    val sessionRolloverGapMs = 15L * 60_000L
+    fun sessionRolloverGapMs(): Long {
+        val gapMins = trackerSettingsRef[0].sessionMergeGapMinutes.takeIf { it > 0 } ?: 15
+        return gapMins.toLong() * 60_000L
+    }
     /**
      * Records active reading interaction. When the foreground timer loop is running,
      * catches up any CPU-sleep / timer-throttled reading time (or applies Option A idle trim)
@@ -704,19 +707,20 @@ internal fun ReaderScreen(
             timerEngine.noteInteraction(nowMono)
             return wasIdle
         }
+        val rolloverGapMs = sessionRolloverGapMs()
         val res = timerEngine.noteInteractionWhileRunning(nowMono, trackerSettingsRef[0].idleMinutes)
         if (res.trimmedNow) {
             hud.readingSeconds = res.seconds
             sessionLastActiveMs = (nowWall - res.idleElapsedMs).coerceAtLeast(sessionStartMs)
             breakReminders?.reportReaderTick(false, res.trimmedMs)
-            flushSessionRef[0](res.idleElapsedMs >= sessionRolloverGapMs)
+            flushSessionRef[0](res.idleElapsedMs >= rolloverGapMs)
         } else if (!res.idlePaused) {
             sessionLastActiveMs = nowWall
             if (showLiveTimerRef[0] && hud.readingSeconds != res.seconds) {
                 hud.readingSeconds = res.seconds
             }
         }
-        if (res.idlePaused && res.idleElapsedMs >= sessionRolloverGapMs) {
+        if (res.idlePaused && res.idleElapsedMs >= rolloverGapMs) {
             rolloverSessionRef[0](nowWall, nowMono)
         }
         return res.idlePaused
@@ -1758,7 +1762,7 @@ internal fun ReaderScreen(
                 val resumeWall = System.currentTimeMillis()
                 val pausedAt = sessionPausedAtMs
                 sessionPausedAtMs = 0L
-                if (pausedAt > 0L && resumeWall - pausedAt >= sessionRolloverGapMs) {
+                if (pausedAt > 0L && resumeWall - pausedAt >= sessionRolloverGapMs()) {
                     resetSessionForNewSitting(resumeWall, resumeMono)
                 } else if (!hasSessionData()) {
                     sessionStartMs = resumeWall

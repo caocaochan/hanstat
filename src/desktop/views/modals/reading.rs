@@ -26,10 +26,11 @@ pub(super) fn render_settings_reading(
         goal_glow,
         goal_sound,
         session_summary_popup,
+        session_merge_gap_mins,
     ) = rs::with(|st| {
         (
             st.settings.auto_start,
-            st.settings.idle_mins,
+            st.settings.idle_mins.min(hanstat_stats::stats::MAX_IDLE_MINS),
             st.settings.day_start_hour,
             st.settings.week_start_day.min(6),
             st.settings.goal_listening,
@@ -37,6 +38,9 @@ pub(super) fn render_settings_reading(
             st.settings.goal_glow,
             st.settings.goal_sound,
             st.settings.session_summary_popup,
+            st.settings
+                .session_merge_gap_mins
+                .min(hanstat_stats::stats::MAX_SESSION_MERGE_GAP_MINS),
         )
     });
 
@@ -74,67 +78,102 @@ pub(super) fn render_settings_reading(
                 ))
                 .child(setting_row(
                     "Pause timer after idle",
-                    "Automatically pause reading time after this many minutes without input",
+                    if idle_mins > 0 {
+                        "Automatically pause reading time after this many minutes without input"
+                    } else {
+                        "Off — timer keeps running until you pause or leave the reader"
+                    },
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(6.0))
-                        .child(
-                            button(
-                                "set-idle-dec",
-                                "",
-                                Some(Icon::Remove),
-                                ButtonVariant::Secondary,
-                                idle_mins <= 1,
-                                th,
+                        .gap(px(10.0))
+                        .when(idle_mins > 0, |row| {
+                            row.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(
+                                        button(
+                                            "set-idle-dec",
+                                            "",
+                                            Some(Icon::Remove),
+                                            ButtonVariant::Secondary,
+                                            idle_mins <= 1,
+                                            th,
+                                        )
+                                        .w(th.sz(26.0))
+                                        .h(th.sz(26.0))
+                                        .px(px(0.0))
+                                        .tooltip(tip("Decrease by 1 min (Shift+click for 5)", th.dark))
+                                        .when(idle_mins > 1, |b| {
+                                            b.on_click(cx.listener(|_, ev: &gpui::ClickEvent, _, cx| {
+                                                let step = if ev.modifiers().shift { 5 } else { 1 };
+                                                rs::update_meta(|st| {
+                                                    st.settings.idle_mins =
+                                                        st.settings.idle_mins.saturating_sub(step).max(1);
+                                                });
+                                                let _ = rs::save();
+                                                crate::sync_backend::touch_sync_settings(&["tracker"]);
+                                                cx.notify();
+                                            }))
+                                        }),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w(th.sz(54.0))
+                                            .text_center()
+                                            .text_size(th.sz(12.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(th.text)
+                                            .child(format!("{idle_mins} min")),
+                                    )
+                                    .child(
+                                        button(
+                                            "set-idle-inc",
+                                            "",
+                                            Some(Icon::Add),
+                                            ButtonVariant::Secondary,
+                                            idle_mins >= hanstat_stats::stats::MAX_IDLE_MINS,
+                                            th,
+                                        )
+                                        .w(th.sz(26.0))
+                                        .h(th.sz(26.0))
+                                        .px(px(0.0))
+                                        .tooltip(tip("Increase by 1 min (Shift+click for 5)", th.dark))
+                                        .when(idle_mins < hanstat_stats::stats::MAX_IDLE_MINS, |b| {
+                                            b.on_click(cx.listener(|_, ev: &gpui::ClickEvent, _, cx| {
+                                                let step = if ev.modifiers().shift { 5 } else { 1 };
+                                                rs::update_meta(|st| {
+                                                    st.settings.idle_mins = st
+                                                        .settings
+                                                        .idle_mins
+                                                        .saturating_add(step)
+                                                        .min(hanstat_stats::stats::MAX_IDLE_MINS);
+                                                });
+                                                let _ = rs::save();
+                                                crate::sync_backend::touch_sync_settings(&["tracker"]);
+                                                cx.notify();
+                                            }))
+                                        }),
+                                    ),
                             )
-                            .w(th.sz(26.0))
-                            .h(th.sz(26.0))
-                            .px(px(0.0))
-                            .when(idle_mins > 1, |b| {
-                                b.on_click(cx.listener(|_, _, _, cx| {
+                        })
+                        .child(
+                            toggle_switch("set-idle-on", idle_mins > 0, th).on_click(
+                                cx.listener(|_, _, _, cx| {
                                     rs::update_meta(|st| {
-                                        st.settings.idle_mins =
-                                            st.settings.idle_mins.saturating_sub(1).max(1);
+                                        st.settings.idle_mins = if st.settings.idle_mins > 0 {
+                                            0
+                                        } else {
+                                            hanstat_stats::stats::DEFAULT_IDLE_MINS
+                                        };
                                     });
                                     let _ = rs::save();
                                     crate::sync_backend::touch_sync_settings(&["tracker"]);
                                     cx.notify();
-                                }))
-                            }),
-                        )
-                        .child(
-                            div()
-                                .min_w(th.sz(54.0))
-                                .text_center()
-                                .text_size(th.sz(12.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(th.text)
-                                .child(format!("{idle_mins} min")),
-                        )
-                        .child(
-                            button(
-                                "set-idle-inc",
-                                "",
-                                Some(Icon::Add),
-                                ButtonVariant::Secondary,
-                                idle_mins >= 60,
-                                th,
-                            )
-                            .w(th.sz(26.0))
-                            .h(th.sz(26.0))
-                            .px(px(0.0))
-                            .when(idle_mins < 60, |b| {
-                                b.on_click(cx.listener(|_, _, _, cx| {
-                                    rs::update_meta(|st| {
-                                        st.settings.idle_mins =
-                                            (st.settings.idle_mins + 1).min(60);
-                                    });
-                                    let _ = rs::save();
-                                    crate::sync_backend::touch_sync_settings(&["tracker"]);
-                                    cx.notify();
-                                }))
-                            }),
+                                }),
+                            ),
                         ),
                     th,
                 ))
@@ -468,6 +507,122 @@ pub(super) fn render_settings_reading(
                             cx.notify();
                         }),
                     ),
+                    th,
+                ))
+                .child(setting_row(
+                    "Merge nearby reading sessions",
+                    if session_merge_gap_mins > 0 {
+                        "Combine consecutive sessions of the same book in Book Overview when the gap is shorter than this"
+                    } else {
+                        "Off — show every reading session separately in Book Overview"
+                    },
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .when(session_merge_gap_mins > 0, |row| {
+                            row.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(
+                                        button(
+                                            "set-merge-gap-dec",
+                                            "",
+                                            Some(Icon::Remove),
+                                            ButtonVariant::Secondary,
+                                            session_merge_gap_mins <= 1,
+                                            th,
+                                        )
+                                        .w(th.sz(26.0))
+                                        .h(th.sz(26.0))
+                                        .px(px(0.0))
+                                        .tooltip(tip("Decrease by 1 min (Shift+click for 5)", th.dark))
+                                        .when(session_merge_gap_mins > 1, |b| {
+                                            b.on_click(cx.listener(|_, ev: &gpui::ClickEvent, _, cx| {
+                                                let step = if ev.modifiers().shift { 5 } else { 1 };
+                                                rs::update_meta(|st| {
+                                                    st.settings.session_merge_gap_mins = st
+                                                        .settings
+                                                        .session_merge_gap_mins
+                                                        .saturating_sub(step)
+                                                        .max(1);
+                                                });
+                                                let _ = rs::save();
+                                                crate::sync_backend::touch_sync_settings(&["tracker"]);
+                                                cx.notify();
+                                            }))
+                                        }),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w(th.sz(54.0))
+                                            .text_center()
+                                            .text_size(th.sz(12.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(th.text)
+                                            .child(format!("{session_merge_gap_mins} min")),
+                                    )
+                                    .child(
+                                        button(
+                                            "set-merge-gap-inc",
+                                            "",
+                                            Some(Icon::Add),
+                                            ButtonVariant::Secondary,
+                                            session_merge_gap_mins
+                                                >= hanstat_stats::stats::MAX_SESSION_MERGE_GAP_MINS,
+                                            th,
+                                        )
+                                        .w(th.sz(26.0))
+                                        .h(th.sz(26.0))
+                                        .px(px(0.0))
+                                        .tooltip(tip("Increase by 1 min (Shift+click for 5)", th.dark))
+                                        .when(
+                                            session_merge_gap_mins
+                                                < hanstat_stats::stats::MAX_SESSION_MERGE_GAP_MINS,
+                                            |b| {
+                                                b.on_click(cx.listener(
+                                                    |_, ev: &gpui::ClickEvent, _, cx| {
+                                                        let step =
+                                                            if ev.modifiers().shift { 5 } else { 1 };
+                                                        rs::update_meta(|st| {
+                                                            st.settings.session_merge_gap_mins = st
+                                                                .settings
+                                                                .session_merge_gap_mins
+                                                                .saturating_add(step)
+                                                                .min(
+                                                                    hanstat_stats::stats::MAX_SESSION_MERGE_GAP_MINS,
+                                                                );
+                                                        });
+                                                        let _ = rs::save();
+                                                        crate::sync_backend::touch_sync_settings(&[
+                                                            "tracker",
+                                                        ]);
+                                                        cx.notify();
+                                                    },
+                                                ))
+                                            },
+                                        ),
+                                    ),
+                            )
+                        })
+                        .child(
+                            toggle_switch("set-merge-gap-on", session_merge_gap_mins > 0, th)
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    rs::update_meta(|st| {
+                                        st.settings.session_merge_gap_mins =
+                                            if st.settings.session_merge_gap_mins > 0 {
+                                                0
+                                            } else {
+                                                hanstat_stats::stats::DEFAULT_SESSION_MERGE_GAP_MINS
+                                            };
+                                    });
+                                    let _ = rs::save();
+                                    crate::sync_backend::touch_sync_settings(&["tracker"]);
+                                    cx.notify();
+                                })),
+                        ),
                     th,
                 ))
                 .children(app.visible_languages(&[]).into_iter().enumerate().map(|(li, lang)| {

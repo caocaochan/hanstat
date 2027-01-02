@@ -34,7 +34,7 @@ pub const DAY_READ_SECS: f64 = hanstat_stats::stats::DAY_READ_SECS;
 pub struct TrackerSettings {
     /// Start timing when a book opens; otherwise wait for P.
     pub auto_start: bool,
-    /// Pause after this many minutes with no input.
+    /// Pause after this many minutes with no input (`0` disables idle pause, max `60`).
     pub idle_mins: u32,
     /// The local hour a new day begins.
     pub day_start_hour: u32,
@@ -67,6 +67,10 @@ pub struct TrackerSettings {
     /// the reader after more than 5 minutes.
     #[serde(default = "default_true")]
     pub session_summary_popup: bool,
+    /// Maximum gap in minutes between consecutive sessions of the same book to
+    /// merge them in Book Overview (`0` disables merging, default `15`, max `120`).
+    #[serde(default = "default_session_merge_gap_mins")]
+    pub session_merge_gap_mins: u32,
     /// Optional break reminders during reading.
     #[serde(default)]
     pub remind_on: bool,
@@ -92,6 +96,10 @@ pub struct TrackerSettings {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_session_merge_gap_mins() -> u32 {
+    hanstat_stats::stats::DEFAULT_SESSION_MERGE_GAP_MINS
 }
 
 fn default_remind_eyes_mins() -> u16 {
@@ -121,7 +129,7 @@ impl Default for TrackerSettings {
     fn default() -> Self {
         TrackerSettings {
             auto_start: true,
-            idle_mins: 10,
+            idle_mins: hanstat_stats::stats::DEFAULT_IDLE_MINS,
             day_start_hour: 4,
             week_start_day: 0,
             live_line: true,
@@ -133,6 +141,7 @@ impl Default for TrackerSettings {
             goal_sound_text: String::new(),
             goal_sound_made: String::new(),
             session_summary_popup: true,
+            session_merge_gap_mins: hanstat_stats::stats::DEFAULT_SESSION_MERGE_GAP_MINS,
             remind_on: false,
             remind_aloud: true,
             remind_cat: ReminderCat::Ginger,
@@ -2060,13 +2069,23 @@ pub fn export_tracker_sync_settings() -> hanstat_sync::lan::TrackerSyncSettings 
     hanstat_sync::lan::TrackerSyncSettings {
         daily_goal_minutes: goal.map_or(0, |g| g.minutes),
         daily_goal_chars: goal.map_or(0, |g| g.chars.min(200_000) as u32),
-        idle_minutes: s.stats.settings.idle_mins.clamp(1, 60),
+        idle_minutes: s
+            .stats
+            .settings
+            .idle_mins
+            .min(hanstat_stats::stats::MAX_IDLE_MINS),
         day_start_hour: s.stats.settings.day_start_hour.min(23) as u8,
         week_start_day: Some(s.stats.settings.week_start_day.min(6)),
         auto_start: s.stats.settings.auto_start,
         goal_listening: s.stats.settings.goal_listening,
         speed_audio: s.stats.settings.speed_audio,
         session_summary_popup: s.stats.settings.session_summary_popup,
+        session_merge_gap_minutes: Some(
+            s.stats
+                .settings
+                .session_merge_gap_mins
+                .min(hanstat_stats::stats::MAX_SESSION_MERGE_GAP_MINS),
+        ),
         reminders: Some(hanstat_sync::lan::ReminderSync {
             on: s.stats.settings.remind_on,
             aloud: s.stats.settings.remind_aloud,
@@ -2103,7 +2122,9 @@ pub fn apply_tracker_sync_settings(
     {
         let mut s = store();
         let set = &mut s.stats.settings;
-        set.idle_mins = incoming.idle_minutes.clamp(1, 60);
+        set.idle_mins = incoming
+            .idle_minutes
+            .min(hanstat_stats::stats::MAX_IDLE_MINS);
         set.day_start_hour = u32::from(incoming.day_start_hour.min(23));
         if let Some(w) = incoming.week_start_day {
             set.week_start_day = w.min(6);
@@ -2112,6 +2133,9 @@ pub fn apply_tracker_sync_settings(
         set.goal_listening = incoming.goal_listening;
         set.speed_audio = incoming.speed_audio;
         set.session_summary_popup = incoming.session_summary_popup;
+        if let Some(m) = incoming.session_merge_gap_minutes {
+            set.session_merge_gap_mins = m.min(hanstat_stats::stats::MAX_SESSION_MERGE_GAP_MINS);
+        }
         set.apply_reminder_sync(incoming.reminders.as_ref());
         let today = local_day(now(), set.day_start_hour);
         let minutes = incoming.daily_goal_minutes.min(600);
@@ -3717,21 +3741,39 @@ pub fn local_calendar_day(t: u64) -> i32 {
     (ti + utc_offset(ti)).div_euclid(86_400) as i32
 }
 
-/// Merge all recorded sessions for `book_id` whose gap is strictly less than 15 minutes
-/// (`SESSION_MERGE_GAP_SECS`), returning newest-first.
+/// Merge all recorded sessions for `book_id` using the user's configured
+/// [`TrackerSettings::session_merge_gap_mins`] (`0` disables merging), returning newest-first.
 pub fn merged_book_sessions(book_id: &str) -> Vec<hanstat_stats::stats::MergedBookSession> {
     with(|st| {
         let Some(book) = st.books.get(book_id) else {
             return Vec::new();
         };
-        merged_sessions_of_book(book_id, book)
+        let gap_secs = u64::from(
+            st.settings
+                .session_merge_gap_mins
+                .min(hanstat_stats::stats::MAX_SESSION_MERGE_GAP_MINS),
+        ) * 60;
+        merged_sessions_of_book_with_gap(book_id, book, gap_secs)
     })
 }
 
-/// Merge all sessions in `book` whose gap is strictly less than 15 minutes, newest-first.
+/// Merge all sessions in `book` whose gap is strictly less than the default 15 minutes, newest-first.
 pub fn merged_sessions_of_book(
     book_id: &str,
     book: &BookStats,
+) -> Vec<hanstat_stats::stats::MergedBookSession> {
+    merged_sessions_of_book_with_gap(
+        book_id,
+        book,
+        hanstat_stats::stats::SESSION_MERGE_GAP_SECS,
+    )
+}
+
+/// Merge all sessions in `book` whose gap is strictly less than `max_gap_secs` (`0` disables merging), newest-first.
+pub fn merged_sessions_of_book_with_gap(
+    book_id: &str,
+    book: &BookStats,
+    max_gap_secs: u64,
 ) -> Vec<hanstat_stats::stats::MergedBookSession> {
     let raw: Vec<hanstat_stats::stats::RawBookSession> = book
         .sessions
@@ -3753,7 +3795,7 @@ pub fn merged_sessions_of_book(
             end_progress: s.end_progress,
         })
         .collect();
-    hanstat_stats::stats::merge_nearby_sessions(&raw, hanstat_stats::stats::SESSION_MERGE_GAP_SECS)
+    hanstat_stats::stats::merge_nearby_sessions(&raw, max_gap_secs)
 }
 
 /// Historical day reading snapshot for `lang` on reading `day`:
@@ -4082,12 +4124,18 @@ mod tests {
         assert!(s.goal_glow);
         assert!(s.goal_sound);
         assert!(s.session_summary_popup);
+        assert_eq!(s.session_merge_gap_mins, 15);
         assert!(!s.remind_on);
         assert!(s.remind_aloud);
         assert_eq!(s.remind_cat, ReminderCat::Ginger);
         assert_eq!(s.remind_eyes_mins, 20);
         assert_eq!(s.remind_posture_mins, 30);
         assert_eq!(s.remind_water_mins, 60);
+
+        let off: TrackerSettings =
+            serde_json::from_str(r#"{"idle_mins":0,"session_merge_gap_mins":0}"#).unwrap();
+        assert_eq!(off.idle_mins, 0);
+        assert_eq!(off.session_merge_gap_mins, 0);
     }
 
     #[test]
@@ -5476,5 +5524,47 @@ mod tests {
         assert!(merged_book_sessions(&book_id).is_empty());
         assert!(with(|st| !st.books.contains_key(&book_id)));
         reset_book(&book_id);
+    }
+
+    #[test]
+    fn merged_sessions_of_book_with_gap_supports_off_and_custom_thresholds() {
+        let book_id = "e".repeat(64);
+        let s1_start = 20_115 * 86_400 + 10 * 3600;
+        let s2_start = s1_start + 600 + 1_200; // 20 min gap after s1
+        let t = Day {
+            read_secs: 600.0,
+            read_chars: 1_000,
+            ..Default::default()
+        };
+        let book = BookStats {
+            title: "Gap Test".to_owned(),
+            lang: Lang::Zh,
+            sessions: vec![
+                Session {
+                    id: Some("s1".to_owned()),
+                    start: s1_start,
+                    end: s1_start + 600,
+                    totals: t,
+                    ..Default::default()
+                },
+                Session {
+                    id: Some("s2".to_owned()),
+                    start: s2_start,
+                    end: s2_start + 600,
+                    totals: t,
+                    ..Default::default()
+                },
+            ],
+            ..BookStats::default()
+        };
+
+        assert_eq!(merged_sessions_of_book_with_gap(&book_id, &book, 0).len(), 2);
+        assert_eq!(
+            merged_sessions_of_book_with_gap(&book_id, &book, 15 * 60).len(),
+            2
+        );
+        let wide = merged_sessions_of_book_with_gap(&book_id, &book, 30 * 60);
+        assert_eq!(wide.len(), 1);
+        assert_eq!(wide[0].segment_count, 2);
     }
 }

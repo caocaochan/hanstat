@@ -5924,6 +5924,14 @@ class ReaderNativeTest {
         assertEquals(150, wake.seconds)
         assertFalse(engine.idlePaused)
 
+        // idleMinutes = 0 disables idle pause and preserves throttled foreground reading time.
+        val noIdleEngine = ReadingTimerEngine(initialSeconds = 0, nowMs = nowMs)
+        nowMs += 20 * 60_000L
+        val noIdleTick = noIdleEngine.tick(nowMs, idleMinutes = 0)
+        assertFalse(noIdleTick.idlePaused)
+        assertFalse(noIdleTick.trimmedNow)
+        assertEquals(20 * 60, noIdleTick.seconds)
+
         // deleteSession removes both the primary row and any day-boundary-split `_d*` slices.
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
         val dbName = "reading_timer_test_${UUID.randomUUID().toString().take(8)}.db"

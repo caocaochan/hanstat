@@ -237,16 +237,39 @@ class SyncHardeningTest {
             assertFalse(statsShouldShowSessionSummary(180.0, 180.0, false))
             assertTrue(statsShouldShowSessionSummary(180.0, 180.0, true))
 
-            // 2. Wire sync JSON round-trip for LanTrackerSettings (including legacy default = true).
+            // 2. Wire sync JSON round-trip for LanTrackerSettings (including legacy defaults & off values).
             val legacyTracker = JSONObject()
                 .put("tracker", JSONObject().put("daily_goal_minutes", 30).put("auto_start", true))
                 .readPortableSettings()
             assertTrue(legacyTracker.tracker!!.sessionSummaryPopup)
+            assertEquals(10, legacyTracker.tracker.idleMinutes)
+            assertNull(legacyTracker.tracker.sessionMergeGapMinutes)
 
             val offTracker = JSONObject()
-                .put("tracker", LanTrackerSettings(sessionSummaryPopup = false).json())
+                .put(
+                    "tracker",
+                    LanTrackerSettings(
+                        idleMinutes = 0,
+                        sessionSummaryPopup = false,
+                        sessionMergeGapMinutes = 0,
+                    ).json(),
+                )
                 .readPortableSettings()
             assertFalse(offTracker.tracker!!.sessionSummaryPopup)
+            assertEquals(0, offTracker.tracker.idleMinutes)
+            assertEquals(0, offTracker.tracker.sessionMergeGapMinutes)
+
+            val customGapTracker = JSONObject()
+                .put(
+                    "tracker",
+                    LanTrackerSettings(
+                        idleMinutes = 25,
+                        sessionMergeGapMinutes = 45,
+                    ).json(),
+                )
+                .readPortableSettings()
+            assertEquals(25, customGapTracker.tracker!!.idleMinutes)
+            assertEquals(45, customGapTracker.tracker.sessionMergeGapMinutes)
 
             // 3. Wire sync JSON round-trip + SQLite merge preserving start/end progress bps.
             val wireA = LanSyncSession(
@@ -305,26 +328,29 @@ class SyncHardeningTest {
             assertEquals(0.10f, saved[0].startProgress!!, 0.001f)
             assertEquals(0.19f, saved[1].endProgress!!, 0.001f)
 
-            // 4. Proximity merge (< 15 minutes) combines synced sessions into one sitting.
-            val merged = statsMergeBookSessions(
-                saved.map {
-                    RawBookSessionRecord(
-                        id = it.id,
-                        startSecs = (it.startedMs / 1000L).toULong(),
-                        endSecs = (it.endedMs / 1000L).toULong(),
-                        readSecs = it.seconds.toDouble(),
-                        readChars = it.chars.toULong(),
-                        listenSecs = it.listenSeconds.toDouble(),
-                        listenChars = it.listenChars.toULong(),
-                        audioSecs = it.audioSeconds,
-                        audioChars = it.audioChars.toULong(),
-                        pageTurns = it.pageTurns.toUInt(),
-                        startProgress = it.startProgress,
-                        endProgress = it.endProgress,
-                    )
-                },
-                900uL,
-            )
+            // 4. Proximity merge (< 15 minutes) combines synced sessions into one sitting; 0 disables merging.
+            val rawForMerge = saved.map {
+                RawBookSessionRecord(
+                    id = it.id,
+                    startSecs = (it.startedMs / 1000L).toULong(),
+                    endSecs = (it.endedMs / 1000L).toULong(),
+                    readSecs = it.seconds.toDouble(),
+                    readChars = it.chars.toULong(),
+                    listenSecs = it.listenSeconds.toDouble(),
+                    listenChars = it.listenChars.toULong(),
+                    audioSecs = it.audioSeconds,
+                    audioChars = it.audioChars.toULong(),
+                    pageTurns = it.pageTurns.toUInt(),
+                    startProgress = it.startProgress,
+                    endProgress = it.endProgress,
+                )
+            }
+            val unmerged = statsMergeBookSessions(rawForMerge, 0uL)
+            assertEquals(2, unmerged.size)
+            assertEquals(1u, unmerged[0].segmentCount)
+            assertEquals(1u, unmerged[1].segmentCount)
+
+            val merged = statsMergeBookSessions(rawForMerge, 900uL)
             assertEquals(1, merged.size)
             assertEquals(2, merged[0].sessionIds.size)
             assertEquals(2u, merged[0].segmentCount)

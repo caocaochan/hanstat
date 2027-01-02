@@ -294,7 +294,7 @@ impl NativeReadingTimer {
 
     pub fn note_interaction_while_running(&self, now_ms: u64, idle_minutes: u32) -> NativeTimerTick {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let res = g.note_activity_while_running(now_ms, idle_minutes.clamp(1, 60));
+        let res = g.note_activity_while_running(now_ms, idle_minutes.min(stats::MAX_IDLE_MINS));
         NativeTimerTick {
             seconds: (res.active_ms / 1_000) as u32,
             trimmed_now: res.trimmed_now,
@@ -327,7 +327,7 @@ impl NativeReadingTimer {
 
     pub fn tick(&self, now_ms: u64, idle_minutes: u32) -> NativeTimerTick {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let res = g.tick_foreground(now_ms, false, false, idle_minutes.clamp(1, 60));
+        let res = g.tick_foreground(now_ms, false, false, idle_minutes.min(stats::MAX_IDLE_MINS));
         NativeTimerTick {
             seconds: (res.active_ms / 1_000) as u32,
             trimmed_now: res.trimmed_now,
@@ -416,5 +416,50 @@ mod tests {
         assert_eq!(merged[0].page_turns, 11);
         assert_eq!(merged[0].start_progress, Some(0.1));
         assert_eq!(merged[0].end_progress, Some(0.22));
+
+        // Gap = 0 disables merging completely.
+        let unmerged = stats_merge_book_sessions(
+            vec![
+                RawBookSessionRecord {
+                    id: "sess-1".into(),
+                    start_secs: 1_000,
+                    end_secs: 1_400,
+                    read_secs: 360.0,
+                    read_chars: 1_200,
+                    listen_secs: 0.0,
+                    listen_chars: 0,
+                    audio_secs: 0.0,
+                    audio_chars: 0,
+                    page_turns: 5,
+                    start_progress: Some(0.1),
+                    end_progress: Some(0.15),
+                },
+                RawBookSessionRecord {
+                    id: "sess-2".into(),
+                    start_secs: 1_400,
+                    end_secs: 1_800,
+                    read_secs: 380.0,
+                    read_chars: 1_400,
+                    listen_secs: 0.0,
+                    listen_chars: 0,
+                    audio_secs: 0.0,
+                    audio_chars: 0,
+                    page_turns: 6,
+                    start_progress: Some(0.15),
+                    end_progress: Some(0.22),
+                },
+            ],
+            0,
+        );
+        assert_eq!(unmerged.len(), 2);
+        assert_eq!(unmerged[0].session_ids, vec!["sess-2"]);
+        assert_eq!(unmerged[1].session_ids, vec!["sess-1"]);
+
+        // NativeReadingTimer with idle_minutes = 0 never pauses on idle.
+        let timer = NativeReadingTimer::new(0, 0);
+        let tick = timer.tick(20 * 60_000, 0);
+        assert!(!tick.idle_paused);
+        assert!(!tick.trimmed_now);
+        assert_eq!(tick.seconds, 20 * 60);
     }
 }
