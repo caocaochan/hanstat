@@ -23,8 +23,9 @@ internal fun StatsScreen(
     spoke: (BookLanguage) -> Unit = {},
     go: (String, org.json.JSONObject) -> Unit = { _, _ -> },
     passage: suspend (org.json.JSONObject) -> Unit = {},
+    handleBack: Boolean = true,
 ) {
-    androidx.activity.compose.BackHandler(page != StatsPage.Overview) { onPage(StatsPage.Overview) }
+    androidx.activity.compose.BackHandler(handleBack && page != StatsPage.Overview) { onPage(StatsPage.Overview) }
     Column(Modifier.fillMaxSize()) {
         when (page) {
             StatsPage.Overview -> ProgressHome(offlineLibrary, selectedLang, active, spoke, go, passage)

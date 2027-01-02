@@ -2,11 +2,12 @@ package io.github.caocaochan.hanstat
 
 import android.content.Context
 import android.graphics.BitmapFactory
+import androidx.activity.BackEventCompat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -87,6 +88,7 @@ internal fun SetupWizardScreen(
     onOpenDropbox: () -> Unit,
     onOpenLanSync: () -> Unit,
     onFinish: (commitLanguages: Boolean, selectedCodes: List<String>) -> Unit,
+    onPredictiveClose: (suspend (Flow<BackEventCompat>, () -> Unit) -> Unit)? = null,
 ) {
     val p = LocalYedu.current
     val surface = LocalYeduSurface.current
@@ -328,6 +330,15 @@ internal fun SetupWizardScreen(
     }
 
     val motion = LocalYeduMotion.current
+    val animatedWizard = !BuildConfig.EREADER_BUILD && !surface.eink && motion.enabled
+    val stepController = if (!BuildConfig.EREADER_BUILD) {
+        rememberScreenTransitionController(stepIndex)
+    } else {
+        null
+    }
+    if (stepController != null && !animatedWizard) {
+        stepController.snapImmediate(stepIndex)
+    }
     val canHandleBack = !downloadsStarted && (stepIndex > 0 || mode != SetupWizardMode.FirstRun)
     val onSystemBack: () -> Unit = {
         if (stepIndex > 0) {
@@ -336,14 +347,24 @@ internal fun SetupWizardScreen(
             onFinish(false, selectedLangCodes)
         }
     }
-    if (surface.eink || !motion.enabled) {
+    if (!animatedWizard || stepController == null) {
         BackHandler(enabled = canHandleBack, onBack = onSystemBack)
     } else {
         PredictiveBackHandler(enabled = canHandleBack) { progress ->
-            try {
-                progress.collect { }
-                onSystemBack()
-            } catch (_: CancellationException) {
+            if (stepIndex > 0) {
+                stepController.handlePredictiveBack(
+                    progressFlow = progress,
+                    predictTarget = { (stepIndex - 1).coerceAtLeast(0) },
+                    onCommit = onSystemBack,
+                )
+            } else if (onPredictiveClose != null) {
+                onPredictiveClose(progress, onSystemBack)
+            } else {
+                stepController.handlePredictiveBack(
+                    progressFlow = progress,
+                    predictTarget = { null },
+                    onCommit = onSystemBack,
+                )
             }
         }
     }
@@ -363,8 +384,9 @@ internal fun SetupWizardScreen(
         }
     }
 
-    val contentColumn: @Composable (Modifier) -> Unit = { mod ->
-        Column(mod.fillMaxSize()) {
+    val renderStepColumn: @Composable (Int, Modifier) -> Unit = { displayIndex, mod ->
+        val displayStep = steps[displayIndex.coerceIn(0, steps.lastIndex)]
+        Column(mod.fillMaxSize().background(p.base)) {
             // Compact top bar with step progress
             if (!win.useRail) {
                 Column(
@@ -380,7 +402,7 @@ internal fun SetupWizardScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            "Step ${stepIndex + 1} of ${steps.size} · ${currentStep.label}",
+                            "Step ${displayIndex + 1} of ${steps.size} · ${displayStep.label}",
                             style = MaterialTheme.typography.labelLarge,
                             color = p.muted,
                         )
@@ -401,7 +423,7 @@ internal fun SetupWizardScreen(
                         }
                     }
                     LinearProgressIndicator(
-                        progress = { (stepIndex + 1).toFloat() / steps.size.coerceAtLeast(1).toFloat() },
+                        progress = { (displayIndex + 1).toFloat() / steps.size.coerceAtLeast(1).toFloat() },
                         modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(99.dp)),
                         color = p.accent,
                         trackColor = p.surface,
@@ -417,7 +439,7 @@ internal fun SetupWizardScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        "Step ${stepIndex + 1} of ${steps.size}",
+                        "Step ${displayIndex + 1} of ${steps.size}",
                         style = MaterialTheme.typography.labelMedium,
                         color = p.muted,
                     )
@@ -445,7 +467,7 @@ internal fun SetupWizardScreen(
                     .padding(horizontal = if (win.useRail) 28.dp else 20.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                when (currentStep) {
+                when (displayStep) {
                     SetupWizardStep.Welcome -> WizardWelcomeBody(
                         isFirstRun = mode == SetupWizardMode.FirstRun,
                         appearance = appearance,
@@ -603,9 +625,9 @@ internal fun SetupWizardScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (stepIndex > 0 && !downloadsStarted) {
+                    if (displayIndex > 0 && !downloadsStarted) {
                         OutlinedButton(
-                            onClick = { stepIndex-- },
+                            onClick = { stepIndex = (displayIndex - 1).coerceAtLeast(0) },
                             modifier = Modifier.heightIn(min = 44.dp),
                         ) { Text("Back") }
                     } else {
@@ -615,7 +637,7 @@ internal fun SetupWizardScreen(
                     val primaryLabel: String
                     val primaryEnabled: Boolean
                     val primaryAction: () -> Unit
-                    when (currentStep) {
+                    when (displayStep) {
                         SetupWizardStep.Welcome -> {
                             primaryLabel = "Get started"
                             primaryEnabled = true
@@ -668,6 +690,29 @@ internal fun SetupWizardScreen(
                         Text(primaryLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
+            }
+        }
+    }
+
+    val contentColumn: @Composable (Modifier) -> Unit = { mod ->
+        if (!animatedWizard || stepController == null) {
+            renderStepColumn(stepIndex, mod)
+        } else {
+            ScreenTransitionHost(
+                targetScreen = stepIndex,
+                controller = stepController,
+                classify = { from, to ->
+                    when {
+                        to > from -> ScreenTransitionKind.Push
+                        to < from -> ScreenTransitionKind.Pop
+                        else -> ScreenTransitionKind.Instant
+                    }
+                },
+                backdropColor = p.base,
+                cardOutlineColor = p.border,
+                modifier = mod,
+            ) { idx, _ ->
+                renderStepColumn(idx, Modifier.fillMaxSize())
             }
         }
     }
